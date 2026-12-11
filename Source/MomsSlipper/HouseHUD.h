@@ -5,6 +5,7 @@
 
 class AHouseHider;
 class AHouseSeeker;
+class IOnlineExternalUI;
 class SHouseLobbyWidget;
 class UAnimSequence;
 class UAudioComponent;
@@ -12,6 +13,7 @@ class UMaterialInterface;
 class USkeletalMesh;
 class USoundBase;
 class UStaticMeshComponent;
+enum class EHouseLobbyView : uint8;
 
 UCLASS()
 class AHouseHUD : public AHUD
@@ -22,13 +24,21 @@ public:
     AHouseHUD();
 
     virtual void DrawHUD() override;
+    virtual void BeginPlay() override;
+    virtual void Tick(float DeltaSeconds) override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
     void PlayUiClick();
     void PlayUiTab();
+    void PlayUiHover();
+    EHouseLobbyView GetLobbyView() const;
 
 private:
     void SetLobbyVisible(bool bVisible);
+    void OnAppActivation(bool bActive);
+    void OnSteamOverlayChanged(bool bOverlayOpen);
+    void ApplyLobbyInput();
+    void StopLobbyAudio();
     void UpdateLobbyAudio(bool bPlay, bool bImmediateStop = false);
     void UpdateLobbyDiorama(bool bShow);
     void Text(const FString& Value, float X, float Y, float Size, const FLinearColor& Color);
@@ -64,7 +74,7 @@ private:
     TObjectPtr<UAnimSequence> DioramaKidSnackAnim;
 
     UPROPERTY()
-    TObjectPtr<UAnimSequence> DioramaKidKissAnim;
+    TObjectPtr<UAnimSequence> DioramaKidPeekAnim;
 
     UPROPERTY(EditDefaultsOnly, Category = "Skin")
     TObjectPtr<UMaterialInterface> SkinSolidMaterial;
@@ -79,6 +89,14 @@ private:
     TArray<TObjectPtr<AActor>> DioramaActors;
 
     TSharedPtr<SHouseLobbyWidget> LobbyWidget;
+    FDelegateHandle ActivationHandle;
+    FDelegateHandle SteamOverlayHandle;
+    TSharedPtr<IOnlineExternalUI, ESPMode::ThreadSafe> SteamExternalUI;
+    FTimerHandle LobbyFadeTimer;
+    double NextDioramaAttempt = 0.0;
+    double LastUiHover = -1.0;
+    bool bLobbyShown = false;
+    bool bRestoreLobbyInput = false;
     bool bLobbyInputActive = false;
     float Scale = 1.f;
 };

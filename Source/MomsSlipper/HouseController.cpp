@@ -5,6 +5,8 @@
 #include "HouseGameInstance.h"
 #include "HouseGameMode.h"
 #include "HouseGameState.h"
+#include "HouseHUD.h"
+#include "HouseLobbyWidget.h"
 #include "HousePlayerState.h"
 #include "InputCoreTypes.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -17,16 +19,17 @@ AHouseController::AHouseController()
 void AHouseController::SetupInputComponent()
 {
     Super::SetupInputComponent();
-    InputComponent->BindKey(EKeys::Enter, IE_Pressed, this, &ThisClass::StartRound);
-    InputComponent->BindKey(EKeys::F1, IE_Pressed, this, &ThisClass::HostLobby);
-    InputComponent->BindKey(EKeys::F2, IE_Pressed, this, &ThisClass::FindLobbies);
-    InputComponent->BindKey(EKeys::I, IE_Pressed, this, &ThisClass::InviteFriends);
-    InputComponent->BindKey(EKeys::F4, IE_Pressed, this, &ThisClass::LeaveLobby);
-    InputComponent->BindKey(EKeys::Up, IE_Pressed, this, &ThisClass::PreviousLobby);
-    InputComponent->BindKey(EKeys::Down, IE_Pressed, this, &ThisClass::NextLobby);
-    InputComponent->BindKey(EKeys::J, IE_Pressed, this, &ThisClass::JoinLobby);
     InputComponent->BindKey(EKeys::V, IE_Pressed, this, &ThisClass::StartVoice);
     InputComponent->BindKey(EKeys::V, IE_Released, this, &ThisClass::StopVoice);
+}
+
+void AHouseController::EndPlay(const EEndPlayReason::Type Reason)
+{
+    if (IsValid(LobbyCamera))
+    {
+        LobbyCamera->Destroy();
+    }
+    Super::EndPlay(Reason);
 }
 
 void AHouseController::PlayerTick(float DeltaSeconds)
@@ -41,8 +44,10 @@ void AHouseController::PlayerTick(float DeltaSeconds)
     {
         return;
     }
-    if (!GlanceCamera || !SpectatorCamera || !BlackoutCamera)
+    if ((!GlanceCamera || !SpectatorCamera || !BlackoutCamera || !LobbyCameraAnchor) &&
+        GetWorld()->GetRealTimeSeconds() >= NextCameraSearch)
     {
+        NextCameraSearch = GetWorld()->GetRealTimeSeconds() + .35;
         for (TActorIterator<ACameraActor> It(GetWorld()); It; ++It)
         {
             if (It->ActorHasTag(TEXT("GlanceCamera")))
@@ -71,7 +76,7 @@ void AHouseController::PlayerTick(float DeltaSeconds)
         const bool bMom = RoleState && RoleState->HouseRole == EHouseRole::Seeker;
         if (State->Round.Phase == EHousePhase::Lobby)
         {
-            UpdateLobbyCamera();
+            UpdateLobbyCamera(DeltaSeconds);
             Target = LobbyCamera ? LobbyCamera.Get() : GlanceCamera.Get();
         }
         else if (State->Round.Phase == EHousePhase::Glance && bMom)
@@ -87,8 +92,9 @@ void AHouseController::PlayerTick(float DeltaSeconds)
             Target = SpectatorCamera;
         }
     }
-    if (Target && GetViewTarget() != Target)
+    if (Target && RequestedViewTarget.Get() != Target)
     {
+        RequestedViewTarget = Target;
         const bool bBlendFromLobby = GetViewTarget() == LobbyCamera && Target == GlanceCamera;
         if (bBlendFromLobby)
         {
@@ -101,7 +107,7 @@ void AHouseController::PlayerTick(float DeltaSeconds)
     }
 }
 
-void AHouseController::UpdateLobbyCamera()
+void AHouseController::UpdateLobbyCamera(float DeltaSeconds)
 {
     UWorld* World = GetWorld();
     if (!World)
@@ -110,35 +116,61 @@ void AHouseController::UpdateLobbyCamera()
     }
 
     const double Time = World->GetRealTimeSeconds();
-    const FVector BaseLoc = LobbyCameraAnchor ? LobbyCameraAnchor->GetActorLocation() : FVector(40, -2195, 1860);
+    const FVector BaseLoc = LobbyCameraAnchor ? LobbyCameraAnchor->GetActorLocation() : FVector(-206, -850, 197);
     const FRotator BaseRot = LobbyCameraAnchor ? LobbyCameraAnchor->GetActorRotation()
-        : (FVector(40, 190, 90) - BaseLoc).Rotation();
-    const FVector CamLoc = BaseLoc + BaseRot.RotateVector(FVector(
-        FMath::Cos(Time * 0.19) * 8.0,
-        FMath::Sin(Time * 0.23) * 22.0,
-        FMath::Sin(Time * 0.27) * 7.0));
+        : (FVector(-510, 925, 192) - BaseLoc).Rotation();
+    const AHouseHUD* HUD = GetHUD<AHouseHUD>();
+    const EHouseLobbyView View = HUD ? HUD->GetLobbyView() : EHouseLobbyView::Title;
+    FVector TargetOffset = FVector::ZeroVector;
+    float TargetYaw = 0.f;
+    switch (View)
+    {
+    case EHouseLobbyView::Browser: TargetOffset = FVector(29, -26, 4); TargetYaw = -.45f; break;
+    case EHouseLobbyView::Connected: TargetOffset = FVector(47, 18, 0); TargetYaw = .35f; break;
+    case EHouseLobbyView::Options: TargetOffset = FVector(77, -16, 7); TargetYaw = -.70f; break;
+    default: break;
+    }
+    LobbyCameraOffset = FMath::VInterpTo(LobbyCameraOffset, TargetOffset, DeltaSeconds, 2.4f);
+    LobbyCameraYaw = FMath::FInterpTo(LobbyCameraYaw, TargetYaw, DeltaSeconds, 2.4f);
+    const FVector CamLoc = BaseLoc + BaseRot.RotateVector(LobbyCameraOffset +
+        FVector(FMath::Cos(Time * .24) * 5.0, FMath::Sin(Time * .23) * 12.0, FMath::Sin(Time * .29) * 4.0));
     const FRotator CamRot = BaseRot + FRotator(
-        FMath::Sin(Time * 0.23) * 0.28, FMath::Cos(Time * 0.19) * 0.38, 0.0);
+        FMath::Sin(Time * .23) * .18, LobbyCameraYaw + FMath::Cos(Time * .19) * .26, 0.0);
 
+    bool bNewCamera = false;
     if (!LobbyCamera)
     {
         FActorSpawnParameters Params;
         Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
         Params.ObjectFlags |= RF_Transient;
+        Params.Owner = this;
         LobbyCamera = World->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), CamLoc, CamRot, Params);
-        if (LobbyCamera)
-        {
-            UCameraComponent* Camera = LobbyCamera->GetCameraComponent();
-            const UCameraComponent* Anchor = LobbyCameraAnchor ? LobbyCameraAnchor->GetCameraComponent() : nullptr;
-            Camera->SetFieldOfView(Anchor ? Anchor->FieldOfView : 61.f);
-            Camera->bConstrainAspectRatio = false;
-            if (Anchor)
-            {
-                Camera->PostProcessSettings = Anchor->PostProcessSettings;
-                Camera->PostProcessBlendWeight = Anchor->PostProcessBlendWeight;
-            }
-        }
+        bNewCamera = LobbyCamera != nullptr;
+    }
+    if (!LobbyCamera)
+    {
         return;
+    }
+    if (bNewCamera || AppliedLobbyCameraAnchor.Get() != LobbyCameraAnchor)
+    {
+        AppliedLobbyCameraAnchor = LobbyCameraAnchor;
+        UCameraComponent* Camera = LobbyCamera->GetCameraComponent();
+        const UCameraComponent* Anchor = LobbyCameraAnchor ? LobbyCameraAnchor->GetCameraComponent() : nullptr;
+        Camera->SetFieldOfView(Anchor ? Anchor->FieldOfView : 64.f);
+        Camera->bConstrainAspectRatio = false;
+        Camera->bOverrideAspectRatioAxisConstraint = true;
+        Camera->SetAspectRatioAxisConstraint(AspectRatio_MaintainXFOV);
+        if (Anchor)
+        {
+            Camera->PostProcessSettings = Anchor->PostProcessSettings;
+            Camera->PostProcessBlendWeight = Anchor->PostProcessBlendWeight;
+        }
+    }
+    if (LobbyCameraAnchor)
+    {
+        const float AnchorFocus = LobbyCameraAnchor->GetCameraComponent()->PostProcessSettings.DepthOfFieldFocalDistance;
+        LobbyCamera->GetCameraComponent()->PostProcessSettings.DepthOfFieldFocalDistance =
+            FMath::Max(100.f, AnchorFocus - static_cast<float>(LobbyCameraOffset.X));
     }
 
     LobbyCamera->SetActorLocationAndRotation(CamLoc, CamRot);
@@ -146,7 +178,7 @@ void AHouseController::UpdateLobbyCamera()
 
 void AHouseController::LobbyStartRound()
 {
-    StartRound();
+    ServerStartRound();
 }
 
 void AHouseController::LobbyAssignMom(int32 TargetPlayerId)
@@ -156,35 +188,51 @@ void AHouseController::LobbyAssignMom(int32 TargetPlayerId)
 
 void AHouseController::LobbyHost()
 {
-    HostLobby();
+    if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
+    {
+        Instance->HostLobby();
+    }
 }
 
 void AHouseController::LobbyFind()
 {
-    FindLobbies();
+    if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
+    {
+        SelectedLobby = 0;
+        Instance->FindLobbies();
+    }
 }
 
 void AHouseController::LobbyJoin(int32 Index)
 {
-    LobbySelect(Index);
-    JoinLobby();
+    if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
+    {
+        LobbySelect(Index);
+        Instance->JoinLobby(SelectedLobby);
+    }
 }
 
 void AHouseController::LobbyInvite()
 {
-    InviteFriends();
+    if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
+    {
+        Instance->InviteFriends();
+    }
 }
 
 void AHouseController::LobbyLeave()
 {
-    LeaveLobby();
+    if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>(); Instance && !GetWorld()->IsPlayInEditor())
+    {
+        Instance->LeaveLobby();
+    }
 }
 
 void AHouseController::LobbySelect(int32 Index)
 {
     if (const UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
     {
-        const int32 Count = Instance->GetLobbyNames().Num();
+        const int32 Count = Instance->GetLobbyCount();
         SelectedLobby = Count > 0 ? FMath::Clamp(Index, 0, Count - 1) : 0;
     }
     else
@@ -196,11 +244,6 @@ void AHouseController::LobbySelect(int32 Index)
 void AHouseController::LobbyQuit()
 {
     UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
-}
-
-void AHouseController::StartRound()
-{
-    ServerStartRound();
 }
 
 void AHouseController::ServerStartRound_Implementation()
@@ -216,63 +259,6 @@ void AHouseController::ServerAssignMom_Implementation(int32 TargetPlayerId)
     if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
     {
         Mode->RequestSetMom(this, TargetPlayerId);
-    }
-}
-
-void AHouseController::HostLobby()
-{
-    if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
-    {
-        Instance->HostLobby();
-    }
-}
-
-void AHouseController::FindLobbies()
-{
-    if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
-    {
-        SelectedLobby = 0;
-        Instance->FindLobbies();
-    }
-}
-
-void AHouseController::JoinLobby()
-{
-    if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
-    {
-        Instance->JoinLobby(SelectedLobby);
-    }
-}
-
-void AHouseController::InviteFriends()
-{
-    if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
-    {
-        Instance->InviteFriends();
-    }
-}
-
-void AHouseController::LeaveLobby()
-{
-    if (!GetWorld()->IsPlayInEditor())
-    {
-        if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
-        {
-            Instance->LeaveLobby();
-        }
-    }
-}
-
-void AHouseController::PreviousLobby()
-{
-    SelectedLobby = FMath::Max(0, SelectedLobby - 1);
-}
-
-void AHouseController::NextLobby()
-{
-    if (const UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
-    {
-        SelectedLobby = FMath::Clamp(SelectedLobby + 1, 0, FMath::Max(0, Instance->GetLobbyNames().Num() - 1));
     }
 }
 

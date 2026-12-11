@@ -2,7 +2,6 @@
 
 #include "CoreMinimal.h"
 #include "GenericPlatform/GenericWindow.h"
-#include "Styling/SlateBrush.h"
 #include "Styling/SlateTypes.h"
 #include "Widgets/SCompoundWidget.h"
 
@@ -10,9 +9,14 @@ class AHouseController;
 class AHouseGameState;
 class AHouseHUD;
 class AHousePlayerState;
+class SButton;
 class SEditableTextBox;
+class SScrollBox;
 class SVerticalBox;
+class SWidgetSwitcher;
 class UHouseGameInstance;
+
+enum class EHouseLobbyView : uint8 { Title, Browser, Connected, Options };
 
 class SHouseLobbyWidget : public SCompoundWidget
 {
@@ -22,156 +26,115 @@ public:
     SLATE_END_ARGS()
 
     void Construct(const FArguments& InArgs);
-    virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+    void Show();
+    void Hide();
+    void RestoreFocus();
+    EHouseLobbyView GetView() const { return View; }
+    virtual void Tick(const FGeometry& Geometry, double CurrentTime, float DeltaTime) override;
     virtual bool SupportsKeyboardFocus() const override { return true; }
-    virtual FReply OnPreviewKeyDown(const FGeometry& MyGeometry, const FKeyEvent& KeyEvent) override;
-    virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+    virtual FReply OnPreviewKeyDown(const FGeometry& Geometry, const FKeyEvent& Event) override;
+    virtual FReply OnMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& Event) override;
 
 private:
-    enum class EHomeSubView : uint8
-    {
-        MainMenu,
-        Browser,
-        Options
-    };
-
-    enum class EOptionsTab : uint8
-    {
-        Sound,
-        Video,
-        Controls
-    };
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
+    friend class FHouseLobbySlateTest;
+#endif
+    enum class EOptionsTab : uint8 { Sound, Video, Controls };
+    enum class EConfirmation : uint8 { None, Quit, Leave };
 
     void InitStyles();
-    void LoadSavedSettings();
-    void ApplyAudioSettings();
-    void ApplyVideoSettings();
-    void SetSubView(EHomeSubView NewView);
-    void SetOptionsTab(EOptionsTab NewTab);
-    void FocusActiveView();
-    float GetStaggerAlpha(float Elapsed, float Delay, float Duration = 0.38f) const;
+    void LoadSettings();
+    void PreviewAudio();
+    void SaveAudio();
+    void ReadResolutions();
+    void ApplyVideo();
+    bool IsVideoDirty() const;
+    void SetView(EHouseLobbyView Next);
+    void SetTab(EOptionsTab Next);
+    void SetConfirmation(EConfirmation Next);
+    void Back();
+    void OpenBrowser();
+    void RefreshLists();
+    void SelectLobby(int32 Index, bool bFocus);
+    void JoinSelected();
+    void JoinCode();
 
-    TSharedRef<SWidget> BuildTopBar();
-    TSharedRef<SWidget> BuildStatusBadge();
-    TSharedRef<SWidget> BuildSlipperEmblem();
-    TSharedRef<SWidget> BuildHeroHeader();
-    TSharedRef<SWidget> BuildStandaloneMainView();
-    TSharedRef<SWidget> BuildBrowserView();
-    TSharedRef<SWidget> BuildJoinCodeRow();
-    TSharedRef<SWidget> BuildOptionsView();
-    TSharedRef<SWidget> BuildOptionsTabButton(const FString& Label, EOptionsTab Tab);
-    TSharedRef<SWidget> BuildSoundOptionsTab();
-    TSharedRef<SWidget> BuildVideoOptionsTab();
-    TSharedRef<SWidget> BuildControlsOptionsTab();
-    TSharedRef<SWidget> BuildSettingCycleRow(const FString& Label, TAttribute<FText> ValueText, FOnClicked OnCycle);
-    TSharedRef<SWidget> BuildControlBindingRow(const FString& KeyText, const FString& ActionText) const;
-    TSharedRef<SWidget> BuildConnectedPanel();
-    TSharedRef<SWidget> BuildLobbyPrivacyRow();
-    TSharedRef<SWidget> BuildCenteredMenuButton(
-        const FButtonStyle& Style,
-        TAttribute<FText> Label,
-        const FString& KeyBadge,
-        const FLinearColor& TextColor,
-        const FLinearColor& BadgeBg,
-        const FLinearColor& BadgeFg,
-        const FLinearColor& GlowColor,
-        TAttribute<bool> bEnabled,
-        bool bPrimaryPulse,
-        float StaggerDelay,
-        FOnClicked OnClicked);
-
-    void RefreshDynamicLists();
-    void RebuildLobbyList(UHouseGameInstance* Instance, AHouseController* Player);
-    void RebuildRosterList(const AHouseGameState* State, const AHousePlayerState* LocalState);
-
-    AHouseController* GetLocalController() const;
-    const AHouseGameState* GetHouseGameState() const;
-    const AHousePlayerState* GetLocalPlayerState() const;
-    UHouseGameInstance* GetHouseGameInstance() const;
-    bool IsStandaloneTitle() const;
-    bool IsHostPlayer() const;
-    bool IsMomPlayer() const;
-    bool CanAssignMom() const;
+    AHouseController* Controller() const;
+    const AHouseGameState* State() const;
+    const AHousePlayerState* LocalState() const;
+    UHouseGameInstance* Instance() const;
+    bool IsTitle() const;
+    bool IsHost() const;
     bool IsSteamHost() const;
-    bool CanLeaveLobby() const;
+    bool CanLeave() const;
+    bool IsBusy() const;
+    bool IsEditingCode() const;
+    bool NavigateFocus(int32 Step, uint32 UserIndex);
 
-    FReply HandleHostClicked();
-    FReply HandleFindClicked();
-    FReply HandleRefreshBrowserClicked();
-    FReply HandleOptionsClicked();
-    FReply HandleBackToMainClicked();
-    FReply HandleJoinSelectedClicked();
-    FReply HandleJoinCodeClicked();
-    FReply HandleSelectAndJoinLobby(int32 Index);
-    FReply HandleStartRoundClicked();
-    FReply HandleAssignMomClicked(int32 TargetPlayerId);
-    FReply HandleInviteClicked();
-    FReply HandleToggleLobbyVisibilityClicked();
-    FReply HandleCopyLobbyCodeClicked();
-    FReply HandleLeaveClicked();
-    FReply HandleQuitClicked();
-
-    FReply HandleToggleMuteClicked();
-    FReply HandleCycleWindowMode();
-    FReply HandleCycleQuality();
-    FReply HandleToggleVSync();
-    FReply HandleCycleFrameRate();
-    FReply HandleApplyVideoClicked();
+    FText GetNetworkLabel() const;
+    FText GetLegend() const;
+    FText GetStatus() const;
+    TSharedRef<SWidget> BuildTitle();
+    TSharedRef<SWidget> BuildBrowser();
+    TSharedRef<SWidget> BuildOptions();
+    TSharedRef<SWidget> BuildConnected();
+    TSharedRef<SWidget> BuildModal();
+    TSharedRef<SWidget> BuildSound();
+    TSharedRef<SWidget> BuildVideo();
+    TSharedRef<SWidget> BuildControls();
+    TSharedRef<SButton> Button(TAttribute<FText> Label, TFunction<void()> Action,
+        TAttribute<bool> Enabled = true, bool bTabSound = false, const FButtonStyle* Style = nullptr);
+    TSharedRef<SWidget> RailAction(TAttribute<FText> Label, TFunction<void()> Action, int32 Order,
+        TAttribute<bool> Enabled = true);
+    TSharedRef<SWidget> Heading(const TCHAR* Text);
+    TSharedRef<SWidget> Drawer(TSharedRef<SWidget> Content);
+    TSharedRef<SWidget> Setting(const TCHAR* Label, TAttribute<FText> Value, TFunction<void(int32)> Change);
+    void RebuildBrowser();
+    void RebuildRoster();
+    TSharedPtr<SWidget> FirstFocusable(const TSharedPtr<SWidget>& Root) const;
 
     TWeakObjectPtr<AHouseHUD> OwnerHUD;
-
-    EHomeSubView ActiveSubView = EHomeSubView::MainMenu;
-    EOptionsTab ActiveOptionsTab = EOptionsTab::Sound;
-    double AnimTime = 0.0;
-    float IntroElapsed = 0.f;
-    float SubViewElapsed = 0.f;
-    bool bWasVisible = false;
-    bool bWasStandalone = true;
-    bool bWasLobbyBusy = false;
-    bool bFocusActiveView = true;
-    int32 LastLobbyCount = 0;
-
-    // Sound & Video settings state
-    float MasterVolume = 1.0f;
+    EHouseLobbyView View = EHouseLobbyView::Title;
+    EOptionsTab Tab = EOptionsTab::Sound;
+    EConfirmation Confirmation = EConfirmation::None;
+    bool bNeedsFocus = true;
+    bool bOnlineServiceReady = false;
+    bool bGamepad = false;
     bool bAudioMuted = false;
-    EWindowMode::Type PendingWindowMode = EWindowMode::WindowedFullscreen;
-    int32 PendingQualityLevel = 2;
+    bool bAudioDirty = false;
     bool bPendingVSync = true;
-    float PendingFrameRateLimit = 120.f;
-    FString OptionsFeedback;
-
-    TSharedPtr<SVerticalBox> LobbyListBox;
-    TSharedPtr<SVerticalBox> RosterListBox;
+    float MasterVolume = 1.f;
+    float PendingFrameRate = 0.f;
+    float IntroElapsed = 0.f;
+    float RailWidth = 510.f;
+    double NextOnlineCheck = 0.0;
+    double NextListRefresh = 0.0;
+    double CopiedUntil = 0.0;
+    int32 PendingQuality = 2;
+    EWindowMode::Type PendingMode = EWindowMode::WindowedFullscreen;
+    FIntPoint PendingResolution = FIntPoint(1920, 1080);
+    TArray<FIntPoint> Resolutions;
+    FString Version;
+    FString LobbyListKey;
+    FString RosterKey;
+    TSharedPtr<SWidgetSwitcher> Views;
+    TSharedPtr<SWidgetSwitcher> OptionPages;
+    TSharedPtr<SWidget> ModalContent;
+    TSharedPtr<SButton> ModalCancel;
     TSharedPtr<SEditableTextBox> JoinCodeInput;
-    TWeakPtr<SWidget> RestoredListFocus;
-    FString LastCopiedCode;
-    FString CachedLobbyKey;
-    FString CachedRosterKey;
-
-    TSharedPtr<FSlateBrush> MainCardBrush;
-    TSharedPtr<FSlateBrush> SubPanelBrush;
-    TSharedPtr<FSlateBrush> GoldPillBrush;
-    TSharedPtr<FSlateBrush> MintPillBrush;
-    TSharedPtr<FSlateBrush> RosePillBrush;
-    TSharedPtr<FSlateBrush> DarkPillBrush;
-    TSharedPtr<FSlateBrush> KeyCapBrush;
-    TSharedPtr<FSlateBrush> StatusDotBrush;
-    TSharedPtr<FSlateBrush> CalloutBrush;
-    TSharedPtr<FSlateBrush> ScoreBoxBrush;
-
-    TSharedPtr<FSlateBrush> EmblemHaloBrush;
-    TSharedPtr<FSlateBrush> SlipperSoleBrush;
-    TSharedPtr<FSlateBrush> SlipperStrapBrush;
-    TSharedPtr<FSlateBrush> SlipperHighlightBrush;
-    TSharedPtr<FSlateBrush> SpeedStreakBrush;
-
-    FButtonStyle GoldButtonStyle;
-    FButtonStyle MintButtonStyle;
-    FButtonStyle SecondaryButtonStyle;
-    FButtonStyle SubtleButtonStyle;
-    FButtonStyle TabActiveButtonStyle;
+    TSharedPtr<SVerticalBox> LobbyList;
+    TSharedPtr<SVerticalBox> Roster;
+    TSharedPtr<SScrollBox> LobbyScroll;
+    TArray<TSharedPtr<SButton>> BrowserRows;
+    TArray<TSharedPtr<SButton>> Tabs;
+    TWeakPtr<SWidget> PreviousFocus;
+    FSlateBrush DrawerBrush;
+    FSlateBrush RuleBrush;
+    FButtonStyle ActionStyle;
+    FButtonStyle RailStyle;
     FButtonStyle TabInactiveButtonStyle;
-    FButtonStyle LobbyRowStyle;
-    FButtonStyle LobbyRowSelectedStyle;
-    FButtonStyle RoleAssignButtonStyle;
+    FButtonStyle TabActiveButtonStyle;
+    FButtonStyle RowSelectedStyle;
+    FEditableTextBoxStyle CodeStyle;
+    FSliderStyle VolumeStyle;
 };

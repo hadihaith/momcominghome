@@ -840,6 +840,11 @@ TArray<FString> UHouseGameInstance::GetLobbyNames() const
     return Names;
 }
 
+int32 UHouseGameInstance::GetLobbyCount() const
+{
+    return Search && Search->SearchState == EOnlineAsyncTaskState::Done ? Search->SearchResults.Num() : 0;
+}
+
 bool UHouseGameInstance::IsOnlineServiceReady()
 {
     return GetSessions().IsValid();

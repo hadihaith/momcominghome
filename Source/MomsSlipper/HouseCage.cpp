@@ -281,12 +281,21 @@ void AHouseCage::ReleasePrisoners()
         {
             continue;
         }
+        FCollisionQueryParams FloorQuery(SCENE_QUERY_STAT(HouseCageExitFloor), false, this);
+        FloorQuery.AddIgnoredActor(*It);
         for (int32 Row = 0; Row < 4; ++Row)
         {
             bool bReleased = false;
             for (int32 Seat = -2; Seat <= 2; ++Seat)
             {
-                const FVector Floor = GetActorTransform().TransformPosition({225.0 + Row * 61.0, Seat * 56.0, 0});
+                FVector Floor = GetActorTransform().TransformPosition({225.0 + Row * 61.0, Seat * 56.0, 0});
+                FHitResult Surface;
+                // Sample the house floor at the exit instead of assuming it is level with the playpen origin.
+                if (GetWorld()->LineTraceSingleByChannel(Surface, Floor + FVector(0, 0, 28), Floor - FVector(0, 0, 28),
+                        ECC_Visibility, FloorQuery) && !Surface.bStartPenetrating && Surface.ImpactNormal.Z >= .65)
+                {
+                    Floor.Z = Surface.ImpactPoint.Z;
+                }
                 if (It->LeaveCage(Floor))
                 {
                     ++Released;

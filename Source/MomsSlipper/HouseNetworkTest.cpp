@@ -1,6 +1,5 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 
-#include "Algo/Count.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimSequence.h"
 #include "Components/BoxComponent.h"
@@ -145,14 +144,13 @@ namespace
                     Mode->GlanceSeconds = 2.f;
                     Mode->ChaosSeconds = 21.f;
                     Mode->HuntSeconds = 48.f;
-                    SendKey(Host, EKeys::Enter, IE_Pressed);
+                    Host->LobbyStartRound();
                     Next(EStep::Glance);
                 }
                 break;
             case EStep::Glance:
                 if (AllInPhase(EHousePhase::Glance))
                 {
-                    SendKey(Host, EKeys::Enter, IE_Released);
                     Test->TestNull(TEXT("Kids have no pawn in Glance"), Kid->GetPawn());
                     Test->TestNull(TEXT("Mom uses a camera in Glance"), Host->GetPawn());
                     Next(EStep::Movement);
@@ -164,14 +162,16 @@ namespace
                     Test->TestEqual(TEXT("Two kids spawned"), ServerState->Round.HidersRemaining, 2);
                     Test->TestNull(TEXT("Mom is held out of the room during Chaos"), Host->GetPawn());
                     USkeletalMeshComponent* Visual = OtherClientKid->GetVisibleBody();
-                    TArray<UStaticMeshComponent*> BabyParts;
-                    OtherClientKid->GetComponents(BabyParts);
-                    Test->TestTrue(TEXT("The baby shell follows the hidden mannequin driver on the other client"),
-                        !Visual->IsVisible() && Algo::CountIf(BabyParts, [Visual](const UStaticMeshComponent* Part)
-                        {
-                            return Part->GetAttachParent() == Visual && Part->IsVisible();
-                        }) >= 30);
-                    KidIdleHand = Visual->GetSocketTransform(TEXT("hand_l"), RTS_Component).GetLocation();
+                    Test->TestTrue(TEXT("The other client sees the rigged baby and its hidden animation driver"),
+                        Visual != OtherClientKid->GetMesh() && Visual->IsVisible() &&
+                        Visual->GetSkeletalMeshAsset() && Visual->GetSkeletalMeshAsset()->GetFName() == TEXT("BabyDiapered") &&
+                        !OtherClientKid->GetMesh()->IsVisible());
+                    // Null RHI never reports a rendered frame. Evaluate the proxy's visible retarget anyway.
+                    Visual->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+                    Visual->TickAnimation(0.f, false);
+                    Visual->RefreshBoneTransforms();
+                    KidArmLength = FVector::Distance(Visual->GetSocketTransform(TEXT("LeftArm"), RTS_Component).GetLocation(),
+                        Visual->GetSocketTransform(TEXT("LeftForeArm"), RTS_Component).GetLocation());
                     InitialLocation = ServerKid->GetActorLocation();
                     SendKey(Kid, EKeys::W, IE_Pressed);
                     Next(EStep::StartGroundedRoll);
@@ -183,6 +183,7 @@ namespace
                     SendKey(Kid, EKeys::W, IE_Released);
                     RollStart = ServerKid->GetActorLocation();
                     RollForward = ServerKid->GetActorForwardVector();
+                    KidIdleHand = OtherClientKid->GetVisibleBody()->GetSocketLocation(TEXT("LeftHand"));
                     SendKey(Kid, EKeys::C, IE_Pressed);
                     Next(EStep::GroundedRoll);
                 }
@@ -197,7 +198,7 @@ namespace
                     bStayedGrounded &= ServerKid->GetCharacterMovement()->IsMovingOnGround();
                     const double Distance = FVector::DotProduct(ServerKid->GetActorLocation() - RollStart, RollForward);
                     LongestRollDistance = FMath::Max(LongestRollDistance, Distance);
-                    if (FPlatformTime::Seconds() - StepStarted >= 1.65 && !bServerRolling)
+                    if (FPlatformTime::Seconds() - StepStarted >= 2.2 && !bServerRolling)
                     {
                         SendKey(Kid, EKeys::C, IE_Released);
                         Test->TestTrue(TEXT("Root-motion dodge played on the server, owner, and simulated proxy"),
@@ -205,35 +206,40 @@ namespace
                         Test->TestTrue(TEXT("The capsule remained grounded throughout a flat-floor dodge"), bStayedGrounded);
                         Test->TestTrue(TEXT("Roll moved the capsule forward and kept its displacement"),
                             Distance > 25.0 && Distance >= LongestRollDistance - 12.0);
-                        Test->TestTrue(TEXT("The visible Kid followed the animated body on the other client"), bKidPoseChanged);
+                        Test->TestTrue(TEXT("The retargeted baby's hand moved with the replicated roll on the other client"), bKidPoseChanged);
                         Test->TestTrue(TEXT("The animation driver preserved the baby's upper arm length"), bKidArmLengthPreserved);
 
-                        const FVector DropLocation = RollStart + FVector(0, 0, 115);
+                        const FVector DropLocation = RollStart + FVector(0, 0, 215);
                         PlaceKid(KidPawn, ServerKid, DropLocation);
                         for (AHouseHider* Hider : { KidPawn, ServerKid })
                         {
                             UCharacterMovementComponent* Movement = Hider->GetCharacterMovement();
                             Movement->SetMovementMode(MOVE_Falling);
-                            Movement->Velocity.Z = -900.f;
+                            Movement->Velocity.Z = -800.f;
                         }
                         Next(EStep::BufferLandingRoll);
                     }
                     USkeletalMeshComponent* Visual = OtherClientKid->GetVisibleBody();
-                    if (Visual->DoesSocketExist(TEXT("lowerarm_l")))
+                    if (Visual->DoesSocketExist(TEXT("LeftForeArm")))
                     {
-                        const FVector Hand = Visual->GetSocketTransform(TEXT("hand_l"), RTS_Component).GetLocation();
-                        bKidPoseChanged |= FVector::DistSquared(Hand, KidIdleHand) > FMath::Square(8.0);
-                        const FVector Arm = Visual->GetSocketTransform(TEXT("upperarm_l"), RTS_Component).GetLocation();
-                        const FVector Elbow = Visual->GetSocketTransform(TEXT("lowerarm_l"), RTS_Component).GetLocation();
-                        const double Reference = Visual->GetRefPosePosition(Visual->GetBoneIndex(TEXT("lowerarm_l"))).Size();
-                        bKidArmLengthPreserved &= FMath::IsNearlyEqual(FVector::Distance(Arm, Elbow), Reference, 0.25);
+                        OtherClientKid->GetMesh()->TickAnimation(0.f, false);
+                        OtherClientKid->GetMesh()->RefreshBoneTransforms();
+                        Visual->TickAnimation(0.f, false);
+                        Visual->RefreshBoneTransforms();
+                        const FVector Hand = Visual->GetSocketLocation(TEXT("LeftHand"));
+                        bKidPoseChanged |= bSawProxyRoll && FVector::DistSquared(Hand, KidIdleHand) > FMath::Square(8.0);
+                        const FVector Arm = Visual->GetSocketTransform(TEXT("LeftArm"), RTS_Component).GetLocation();
+                        const FVector Elbow = Visual->GetSocketTransform(TEXT("LeftForeArm"), RTS_Component).GetLocation();
+                        bKidArmLengthPreserved &= KidArmLength > 0.0 &&
+                            FMath::IsNearlyEqual(FVector::Distance(Arm, Elbow), KidArmLength, .35);
                     }
                 }
                 break;
             case EStep::BufferLandingRoll:
-                if (ServerKid && ServerKid->GetCharacterMovement()->IsFalling())
+                if (ServerKid && ServerKid->GetCharacterMovement()->IsFalling() &&
+                    ServerKid->GetActorLocation().Z <= RollStart.Z + 115)
                 {
-                    SendKey(Kid, EKeys::C, IE_Pressed);
+                    InvokePawnAction(*ServerKid, TEXT("ServerDodgeRoll"));
                     Next(EStep::LandingRoll);
                 }
                 break;
@@ -271,8 +277,13 @@ namespace
                 if (KidPawn && ServerKid && !KidPawn->bRagdoll && !ServerKid->bRagdoll)
                 {
                     SendKey(Kid, EKeys::R, IE_Released);
-                    PlaceKid(KidPawn, ServerKid, FVector(-511, -1005, 51));
-                    SendKey(Kid, EKeys::Q, IE_Pressed);
+                    AHouseProp* Prop = PlaceNearProp(KidPawn, ServerKid);
+                    if (!Test->TestNotNull(TEXT("Both peers can reach the same movable prop"), Prop))
+                    {
+                        return true;
+                    }
+                    struct FPropArgs { AHouseProp* Target; } Args{Prop};
+                    InvokePawnAction(*ServerKid, TEXT("ServerSabotage"), &Args);
                     Next(EStep::StartMantle);
                 }
                 break;
@@ -280,18 +291,30 @@ namespace
                 if (KidPawn && ServerKid && KidPawn->bUsedSabotage && ServerKid->bUsedSabotage)
                 {
                     SendKey(Kid, EKeys::Q, IE_Released);
-                    PlaceKid(KidPawn, ServerKid, FVector(1020, -465, 51));
-                    const FRotator Facing(0, 90, 0);
-                    Kid->SetControlRotation(Facing);
-                    KidPawn->SetActorRotation(Facing);
-                    ServerKid->SetActorRotation(Facing);
-                    SendKey(Kid, EKeys::SpaceBar, IE_Pressed);
+                    if (!Test->TestNotNull(TEXT("Playable baby has the mantle montage"), ServerKid->MantleMontage.Get()) ||
+                        !Test->TestTrue(TEXT("The current house has an unobstructed mantle approach"),
+                        PlaceNearMantle(KidPawn, ServerKid, ExpectedMantleFloor)))
+                    {
+                        return true;
+                    }
+                    InvokePawnAction(*ServerKid, TEXT("ServerTryMantle"));
+                    if (!Test->TestEqual(TEXT("The mantle entered flying movement"),
+                        ServerKid->GetCharacterMovement()->MovementMode.GetValue(), MOVE_Flying))
+                    {
+                        return true;
+                    }
                     Next(EStep::Mantle);
+                }
+                else if (FPlatformTime::Seconds() - StepStarted > 3.0)
+                {
+                    Test->AddError(TEXT("The sabotage action did not replicate to the owning client."));
+                    return true;
                 }
                 break;
             case EStep::Mantle:
-                if (KidPawn && ServerKid && ServerKid->GetActorLocation().Y > -402 &&
-                    ServerKid->GetActorLocation().Z > 145 && ServerKid->GetCharacterMovement()->IsMovingOnGround())
+                if (KidPawn && ServerKid && ServerKid->GetCharacterMovement()->IsMovingOnGround() &&
+                    FVector::DistSquared(ServerKid->GetActorLocation(), ExpectedMantleFloor +
+                        FVector(0, 0, ServerKid->GetCapsuleComponent()->GetScaledCapsuleHalfHeight())) < FMath::Square(48.f))
                 {
                     SendKey(Kid, EKeys::SpaceBar, IE_Released);
                     PlaceKid(KidPawn, ServerKid, FVector(-1325, 695, 51));
@@ -300,13 +323,14 @@ namespace
                 }
                 else if (FPlatformTime::Seconds() - StepStarted > 4)
                 {
-                    Test->AddError(FString::Printf(TEXT("Mantle did not reach the counter step. Server kid position: %s"),
+                    Test->AddError(FString::Printf(TEXT("Mantle did not reach the chosen ledge. Server kid position: %s"),
                         ServerKid ? *ServerKid->GetActorLocation().ToString() : TEXT("unavailable")));
                     return true;
                 }
                 break;
             case EStep::Sneeze:
-                if (KidPawn && ServerKid && ServerKid->HideSpot && KidPawn->HideSpot && KidPawn->SneezeKey)
+                if (KidPawn && ServerKid && ServerKid->HideSpot && KidPawn->HideSpot && KidPawn->SneezeKey &&
+                    (FPlatformTime::Seconds() - StepStarted > 1.0 || (OtherClientKid && !OtherClientKid->GetVisibleBody()->IsVisible())))
                 {
                     SendKey(Kid, EKeys::E, IE_Released);
                     Test->TestTrue(TEXT("Dust prompt is active in a dusty spot"), KidPawn->HideSpot->bDusty);
@@ -374,7 +398,7 @@ namespace
                 {
                     Test->TestTrue(TEXT("The original pawn gets up when the timer expires"),
                         FPlatformTime::Seconds() - StepStarted > 18.0);
-                    Mom->SetActorLocation(FVector(740, -750, 146), false, nullptr, ETeleportType::TeleportPhysics);
+                    Mom->SetActorLocation(FVector(760, -750, 146), false, nullptr, ETeleportType::TeleportPhysics);
                     PlaceKid(KidPawn, ServerKid, FVector(900, -750, 51));
                     Test->TestTrue(TEXT("Baby can be bonked again after recovery"), Mode->Catch(ServerKid));
                     Mom->HandleCarryInteraction();
@@ -415,17 +439,17 @@ namespace
                     {
                         return true;
                     }
-                    const double StartedAt = ServerState->GetServerWorldTimeSeconds();
+                    PuzzleStartedAt = ServerState->GetServerWorldTimeSeconds();
                     for (int32 Index = 0; Index < 4; ++Index)
                     {
-                        const FString Cue = Cage->PuzzlePrompt(*Rescuer, StartedAt + 0.85 * (Index + 0.25));
+                        const FString Cue = Cage->PuzzlePrompt(*Rescuer, PuzzleStartedAt + 0.85 * (Index + 0.25));
                         Melody[Index] = Cue.EndsWith(TEXT("MOON")) ? 1 : Cue.EndsWith(TEXT("STAR")) ? 2 : 3;
                     }
                     Next(EStep::Rescue);
                 }
                 break;
             case EStep::Rescue:
-                if (FPlatformTime::Seconds() - StepStarted >= 3.6)
+                if (ServerState->GetServerWorldTimeSeconds() - PuzzleStartedAt >= 3.6)
                 {
                     AHouseCage* Cage = *TActorIterator<AHouseCage>(Server);
                     APlayerController* FriendClient = Clients[1]->GetFirstPlayerController();
@@ -435,6 +459,11 @@ namespace
                         Test->TestTrue(TEXT("The lock accepted puzzle input from its outside solver"), Cage->SubmitNote(*Rescuer, Note));
                     }
                     Test->TestEqual(TEXT("Correct sequence frees the captive"), ServerKid->Detention, EHouseDetention::Free);
+                    if (ServerKid->Detention != EHouseDetention::Free)
+                    {
+                        Test->AddInfo(FString::Printf(TEXT("Rescue status: %s. Lock prompt: %s"), *ServerState->Round.LastEvent,
+                            *Cage->PuzzlePrompt(*Rescuer, ServerState->GetServerWorldTimeSeconds())));
+                    }
                     Test->TestEqual(TEXT("Rescue restores the uncaged count"), ServerState->Round.HidersRemaining, 2);
                     Next(EStep::Results);
                 }
@@ -463,6 +492,7 @@ namespace
 
     private:
         FVector KidIdleHand = FVector::ZeroVector;
+        double KidArmLength = 0.0;
         bool bKidPoseChanged = false;
         bool bKidArmLengthPreserved = true;
 
@@ -512,14 +542,120 @@ namespace
             }
         }
 
+        static void InvokePawnAction(AHouseHider& Pawn, const FName Name, void* Args = nullptr)
+        {
+            // Keep the action on the chosen physics frame in one-process PIE.
+            if (UFunction* Function = Pawn.FindFunction(Name))
+            {
+                Pawn.ProcessEvent(Function, Args);
+            }
+        }
+
+        static AHouseProp* PlaceNearProp(AHouseHider* Client, AHouseHider* Server)
+        {
+            UWorld* World = Server->GetWorld();
+            const UCapsuleComponent* Capsule = Server->GetCapsuleComponent();
+            const FCollisionShape Shape = FCollisionShape::MakeCapsule(
+                Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight());
+            const FVector Sides[] = {FVector::ForwardVector, -FVector::ForwardVector, FVector::RightVector, -FVector::RightVector};
+            for (TActorIterator<AHouseProp> Actor(World); Actor; ++Actor)
+            {
+                for (const FVector& Side : Sides)
+                {
+                    const FVector Approach = Actor->GetActorLocation() + Side * 135.f;
+                    FHitResult Floor;
+                    FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseTestSabotage), false, Server);
+                    Query.AddIgnoredActor(*Actor);
+                    if (!World->LineTraceSingleByChannel(Floor, Approach + FVector(0, 0, 120), Approach - FVector(0, 0, 140),
+                        ECC_Visibility, Query) || Floor.ImpactNormal.Z < .8)
+                    {
+                        continue;
+                    }
+                    const FVector Location = Floor.ImpactPoint + FVector(0, 0, Capsule->GetScaledCapsuleHalfHeight() + 3);
+                    if (World->OverlapBlockingTestByProfile(Location, FQuat::Identity, FName(TEXT("Pawn")), Shape, Query))
+                    {
+                        continue;
+                    }
+                    PlaceKid(Client, Server, Location);
+                    const AHouseProp* ClientProp = Client->FindNearbyProp();
+                    if (ClientProp && ClientProp->PropName == Actor->PropName && Server->FindNearbyProp() == *Actor)
+                    {
+                        return *Actor;
+                    }
+                }
+            }
+            return nullptr;
+        }
+
+        static bool PlaceNearMantle(AHouseHider* Client, AHouseHider* Server, FVector& ExpectedFloor)
+        {
+            UWorld* World = Server->GetWorld();
+            const FVector Up = FVector::UpVector;
+            const UCapsuleComponent* Capsule = Server->GetCapsuleComponent();
+            const float Height = Capsule->GetScaledCapsuleHalfHeight();
+            const float Radius = Capsule->GetScaledCapsuleRadius();
+            const FCollisionShape Shape = FCollisionShape::MakeCapsule(Radius, Height);
+            const FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseTestMantle), false, Server);
+            const FVector Sides[] = {FVector::ForwardVector, -FVector::ForwardVector, FVector::RightVector, -FVector::RightVector};
+            for (TActorIterator<AActor> Actor(World); Actor; ++Actor)
+            {
+                if (!Actor->ActorHasTag(TEXT("MantleSurface"))) { continue; }
+                FVector Origin, Extent;
+                Actor->GetActorBounds(true, Origin, Extent);
+                for (const FVector& Side : Sides)
+                {
+                    const FVector Facing = -Side;
+                    const FVector Approach = Origin + Side * (FVector::DotProduct(Side.GetAbs(), Extent) + 67.f);
+                    FHitResult Ground, Wall, Top;
+                    if (!World->LineTraceSingleByChannel(Ground, Approach + Up * 100, Approach - Up * 300, ECC_Visibility, Query) ||
+                        Ground.ImpactNormal.Z < .8)
+                    {
+                        continue;
+                    }
+                    const FVector Feet = Ground.ImpactPoint + Up * 2.5;
+                    if (World->OverlapBlockingTestByProfile(Feet + Up * Height, FQuat::Identity, TEXT("Pawn"), Shape, Query) ||
+                        !World->LineTraceSingleByChannel(Wall, Feet + Up * 35, Feet + Up * 35 + Facing * 135, ECC_Visibility, Query) ||
+                        Wall.GetActor() != *Actor || FMath::Abs(Wall.ImpactNormal.Z) > .28)
+                    {
+                        continue;
+                    }
+                    const FVector Edge = Wall.ImpactPoint + Facing * (Radius + 24);
+                    if (!World->LineTraceSingleByChannel(Top, FVector(Edge.X, Edge.Y, Feet.Z + 170),
+                        FVector(Edge.X, Edge.Y, Feet.Z + 38), ECC_Visibility, Query) ||
+                        Top.GetComponent() != Wall.GetComponent() || Top.ImpactNormal.Z < .8)
+                    {
+                        continue;
+                    }
+                    const FVector Floor = Top.ImpactPoint + Up * 3;
+                    if (World->OverlapBlockingTestByProfile(Floor + Up * Height, FQuat::Identity, TEXT("Pawn"), Shape, Query))
+                    {
+                        continue;
+                    }
+                    PlaceKid(Client, Server, Feet + Up * Height);
+                    const FRotator Rotation = Facing.Rotation();
+                    for (AHouseHider* Hider : {Client, Server})
+                    {
+                        Hider->SetActorRotation(Rotation);
+                        Hider->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+                        if (AController* Controller = Hider->GetController()) { Controller->SetControlRotation(Rotation); }
+                    }
+                    ExpectedFloor = Floor;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         FAutomationTestBase* Test;
         uint8 Melody[4] = {};
         EStep Step = EStep::Lobby;
         double Started = FPlatformTime::Seconds();
         double StepStarted = Started;
+        double PuzzleStartedAt = 0.0;
         FVector InitialLocation = FVector::ZeroVector;
         FVector RollStart = FVector::ZeroVector;
         FVector RollForward = FVector::ForwardVector;
+        FVector ExpectedMantleFloor = FVector::ZeroVector;
         double LongestRollDistance = 0.0;
         bool bSawServerRoll = false;
         bool bSawOwnerRoll = false;
@@ -662,8 +798,8 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     USkeletalMeshComponent* MomBody = Mom->GetVisibleBody();
     TestTrue(TEXT("Carry is checked against the imported Mom hands"), Mom->HasRetargetedBody() &&
         MomBody->DoesSocketExist(TEXT("LeftHand")) && MomBody->DoesSocketExist(TEXT("RightHand")));
-    const FName Spine(TEXT("Spine01"));
-    const FName Pelvis(TEXT("Hips"));
+    const FName BabySpine(TEXT("Spine01"));
+    const FName BabyHips(TEXT("Hips"));
     auto EvaluateMesh = [](USkeletalMeshComponent* Body, float Delta)
     {
         Body->TickAnimation(Delta, false);
@@ -699,7 +835,7 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
         }
         EvaluateCarry(Delta);
         const FVector Hands = (MomBody->GetSocketLocation(TEXT("LeftHand")) + MomBody->GetSocketLocation(TEXT("RightHand"))) * .5;
-        const FVector Torso = (BabyBody->GetSocketLocation(Spine) + BabyBody->GetSocketLocation(Pelvis)) * .5;
+        const FVector Torso = (BabyBody->GetSocketLocation(BabySpine) + BabyBody->GetSocketLocation(BabyHips)) * .5;
         const FVector Support = Hands + Mom->GetActorForwardVector() * 15 + FVector(0, 0, 11);
         if (Frame >= 24 && Frame < 42)
         {

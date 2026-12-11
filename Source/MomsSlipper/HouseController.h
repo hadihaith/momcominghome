@@ -14,6 +14,7 @@ public:
     AHouseController();
 
     virtual void PlayerTick(float DeltaSeconds) override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     int32 SelectedLobby = 0;
 
     void LobbyStartRound();
@@ -30,15 +31,7 @@ protected:
     virtual void SetupInputComponent() override;
 
 private:
-    void UpdateLobbyCamera();
-    void StartRound();
-    void HostLobby();
-    void FindLobbies();
-    void InviteFriends();
-    void JoinLobby();
-    void LeaveLobby();
-    void PreviousLobby();
-    void NextLobby();
+    void UpdateLobbyCamera(float DeltaSeconds);
     void StartVoice();
     void StopVoice();
 
@@ -62,4 +55,10 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<ACameraActor> LobbyCameraAnchor;
+
+    TWeakObjectPtr<ACameraActor> AppliedLobbyCameraAnchor;
+    TWeakObjectPtr<AActor> RequestedViewTarget;
+    FVector LobbyCameraOffset = FVector::ZeroVector;
+    float LobbyCameraYaw = 0.f;
+    double NextCameraSearch = 0.0;
 };

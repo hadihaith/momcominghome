@@ -237,24 +237,25 @@ def tune_lighting(actors, by_label):
 
 
 def tune_menu_camera(actors, by_label):
-    location = ue.Vector(130, -2080, 1320)
-    center = ue.Vector(-60, 420, 260)
+    location = ue.Vector(-206, -850, 197)
+    center = ue.Vector(-510, 925, 192)
     rotation = ue.MathLibrary.find_look_at_rotation(location, center)
     camera = get_or_spawn(actors, by_label, ue.CameraActor, "Lobby Camera", location, rotation)
     camera.tags = [ue.Name("LobbyCamera")]
     component = camera.get_component_by_class(ue.CameraComponent)
     component.modify()
-    component.set_editor_property("field_of_view", 68.0)
+    component.set_editor_property("field_of_view", 64.0)
     component.set_editor_property("constrain_aspect_ratio", False)
     component.set_editor_property("post_process_blend_weight", 1.0)
     settings = component.get_editor_property("post_process_settings")
-    override(settings, depth_of_field_enabled=True, depth_of_field_sensor_width=54.0,
-             depth_of_field_focal_distance=2500.0, depth_of_field_fstop=2.2,
-             vignette_intensity=0.24, bloom_intensity=0.13, motion_blur_amount=0.0)
+    override(settings, depth_of_field_enabled=True, depth_of_field_sensor_width=36.0,
+             depth_of_field_focal_distance=1375.0, depth_of_field_fstop=1.6,
+             depth_of_field_min_fstop=1.2, vignette_intensity=0.11,
+             bloom_intensity=0.13, lens_flare_intensity=0.0, motion_blur_amount=0.0)
     component.set_editor_property("post_process_settings", settings)
 
 
-def main():
+def main(camera_only=False):
     levels = ue.get_editor_subsystem(ue.LevelEditorSubsystem)
     actors = ue.get_editor_subsystem(ue.EditorActorSubsystem)
     assets = ue.get_editor_subsystem(ue.EditorAssetSubsystem)
@@ -263,6 +264,12 @@ def main():
         raise RuntimeError(f"Could not open {MAP}")
     level_actors = actors.get_all_level_actors()
     by_label = {actor.get_actor_label(): actor for actor in level_actors}
+    if camera_only:
+        tune_menu_camera(actors, by_label)
+        if not levels.save_current_level():
+            raise RuntimeError(f"Could not save lobby camera in {MAP}")
+        ue.log("House presentation: saved low-eye-level lobby camera")
+        return
     mesh_actors = [actor for actor in level_actors if isinstance(actor, ue.StaticMeshActor)]
     new_assets = apply_surfaces(assets, tools, mesh_actors)
     for actor in mesh_actors:

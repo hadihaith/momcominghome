@@ -51,6 +51,14 @@ public:
     FString GetLobbyStatus() const { return LobbyStatus; }
     bool IsLanPlay() const { return bUsingLan; }
     bool IsLobbyBusy() const { return Operation != EOperation::Idle; }
+    bool IsHosting() const { return Operation == EOperation::Hosting || bOpeningHost; }
+    bool IsSearching() const
+    {
+        return Operation == EOperation::Searching || Operation == EOperation::ReadingFriends ||
+            Operation == EOperation::SearchingFriend;
+    }
+    bool IsJoining() const { return Operation == EOperation::Joining || Operation == EOperation::Connecting; }
+    int32 GetLobbyCount() const;
     bool IsOnlineServiceReady();
     TArray<FString> GetLobbyNames() const;
     TArray<FHouseLobbyInfo> GetLobbyInfos() const;

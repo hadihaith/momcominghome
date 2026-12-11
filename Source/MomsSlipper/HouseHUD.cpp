@@ -3,11 +3,16 @@
 #include "Animation/SkeletalMeshActor.h"
 #include "Components/AudioComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/SpotLightComponent.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/SpotLight.h"
 #include "EngineUtils.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/Application/SlateUser.h"
 #include "HouseCage.h"
 #include "HouseController.h"
 #include "HouseGameInstance.h"
@@ -21,13 +26,18 @@
 #include "HouseSkins.h"
 #include "HouseSlipper.h"
 #include "HouseSpot.h"
+#include "Interfaces/OnlineExternalUIInterface.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInterface.h"
+#include "OnlineSubsystem.h"
+#include "OnlineSubsystemUtils.h"
 #include "Sound/SoundBase.h"
+#include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 
 AHouseHUD::AHouseHUD()
 {
+    PrimaryActorTick.bCanEverTick = true;
     static ConstructorHelpers::FObjectFinder<USoundBase> ThemeAsset(TEXT("/Game/House/Audio/S_HomeTheme"));
     static ConstructorHelpers::FObjectFinder<USoundBase> AmbienceAsset(TEXT("/Game/Free_Sounds_Pack/cue/Ambient_Birds_Loop_04_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> ClickAsset(TEXT("/Game/Free_Sounds_Pack/cue/Interface_1-1_Cue"));
@@ -39,16 +49,16 @@ AHouseHUD::AHouseHUD()
 
     static ConstructorHelpers::FObjectFinder<USkeletalMesh> MomMeshAsset(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Quinn_Simple"));
     static ConstructorHelpers::FObjectFinder<USkeletalMesh> KidMeshAsset(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple"));
-    static ConstructorHelpers::FObjectFinder<UAnimSequence> MomAnimAsset(TEXT("/Game/FreeAnimationLibrary/Animations/Update_2/Computer/AS_Angry_People_Computer_02"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> MomAnimAsset(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/MM_Idle"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> DeadAnimAsset(TEXT("/Game/DeadBodies_Poses_nikoff/Animations/AS_DeadBody_Pose_Lie_05"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> SnackAnimAsset(TEXT("/Game/FreeAnimationsPack/Animations/AS_EatingOnParty"));
-    static ConstructorHelpers::FObjectFinder<UAnimSequence> KissAnimAsset(TEXT("/Game/FreeAnimationsPack/Animations/AS_AirKiss"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> PeekAnimAsset(TEXT("/Game/FreeAnimationLibrary/Animations/Crouch/anim_Crouch_Idle"));
     DioramaMomMesh = MomMeshAsset.Object;
     DioramaKidMesh = KidMeshAsset.Object;
     DioramaMomAnim = MomAnimAsset.Object;
     DioramaKidDeadAnim = DeadAnimAsset.Object;
     DioramaKidSnackAnim = SnackAnimAsset.Object;
-    DioramaKidKissAnim = KissAnimAsset.Object;
+    DioramaKidPeekAnim = PeekAnimAsset.Object;
 
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> SkinMatAsset(TEXT("/Game/House/Materials/M_SkinSolid"));
     SkinSolidMaterial = SkinMatAsset.Object;
@@ -74,19 +84,77 @@ void AHouseHUD::Center(const FString& Value, float Y, float Size, const FLinearC
     Text(Value, (Canvas->ClipX - Width) * .5f, Y, Size, Color);
 }
 
+void AHouseHUD::BeginPlay()
+{
+    Super::BeginPlay();
+    if (FSlateApplication::IsInitialized() && PlayerOwner && PlayerOwner->IsLocalController())
+    {
+        ActivationHandle = FSlateApplication::Get().OnApplicationActivationStateChanged().AddUObject(this, &ThisClass::OnAppActivation);
+        if (IOnlineSubsystem* Steam = Online::GetSubsystem(GetWorld(), STEAM_SUBSYSTEM))
+        {
+            SteamExternalUI = Steam->GetExternalUIInterface();
+            if (SteamExternalUI)
+            {
+                SteamOverlayHandle = SteamExternalUI->AddOnExternalUIChangeDelegate_Handle(
+                    FOnExternalUIChangeDelegate::CreateUObject(this, &ThisClass::OnSteamOverlayChanged));
+            }
+        }
+    }
+}
+
+void AHouseHUD::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (!PlayerOwner || !PlayerOwner->IsLocalController())
+    {
+        return;
+    }
+    const UWorld* World = GetWorld();
+    const AHouseGameState* State = World ? World->GetGameState<AHouseGameState>() : nullptr;
+    const bool bShouldShow = State && State->Round.Phase == EHousePhase::Lobby;
+    if (bShouldShow != bLobbyShown || (bShouldShow && !LobbyWidget))
+    {
+        SetLobbyVisible(bShouldShow);
+    }
+    if (bRestoreLobbyInput)
+    {
+        bRestoreLobbyInput = false;
+        if (bLobbyShown && LobbyWidget && FSlateApplication::IsInitialized())
+        {
+            FSlateApplication& Slate = FSlateApplication::Get();
+            const TSharedPtr<SWindow> Active = Slate.GetActiveTopLevelWindow();
+            if (!Active || Active == Slate.FindWidgetWindow(LobbyWidget.ToSharedRef()))
+            {
+                ApplyLobbyInput();
+            }
+        }
+    }
+    if (bLobbyShown && DioramaActors.IsEmpty() && World->GetTimeSeconds() >= NextDioramaAttempt)
+    {
+        NextDioramaAttempt = World->GetTimeSeconds() + .35;
+        UpdateLobbyDiorama(true);
+    }
+}
+
 void AHouseHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+    if (ActivationHandle.IsValid() && FSlateApplication::IsInitialized())
+    {
+        FSlateApplication::Get().OnApplicationActivationStateChanged().Remove(ActivationHandle);
+    }
+    if (SteamExternalUI && SteamOverlayHandle.IsValid())
+    {
+        SteamExternalUI->ClearOnExternalUIChangeDelegate_Handle(SteamOverlayHandle);
+        SteamExternalUI.Reset();
+    }
     SetLobbyVisible(false);
     UpdateLobbyAudio(false, true);
-    UpdateLobbyDiorama(false);
     if (LobbyWidget.IsValid())
     {
-        if (UWorld* World = GetWorld())
+        ULocalPlayer* Local = PlayerOwner ? PlayerOwner->GetLocalPlayer() : nullptr;
+        if (UGameViewportClient* Viewport = Local ? Local->ViewportClient.Get() : nullptr)
         {
-            if (UGameViewportClient* Viewport = World->GetGameViewport())
-            {
-                Viewport->RemoveViewportWidgetContent(LobbyWidget.ToSharedRef());
-            }
+            Viewport->RemoveViewportWidgetForPlayer(Local, LobbyWidget.ToSharedRef());
         }
         LobbyWidget.Reset();
     }
@@ -109,6 +177,22 @@ void AHouseHUD::PlayUiTab()
     }
 }
 
+void AHouseHUD::PlayUiHover()
+{
+    const double Now = FPlatformTime::Seconds();
+    if (GetNetMode() != NM_DedicatedServer && UiTabSound && Now - LastUiHover >= .115)
+    {
+        LastUiHover = Now;
+        UGameplayStatics::PlaySound2D(this, UiTabSound, .15f, 1.12f, 0.f, nullptr, nullptr, true);
+    }
+}
+
+void AHouseHUD::StopLobbyAudio()
+{
+    if (HomeThemeAudio) { HomeThemeAudio->Stop(); }
+    if (HomeAmbienceAudio) { HomeAmbienceAudio->Stop(); }
+}
+
 void AHouseHUD::UpdateLobbyAudio(bool bPlay, bool bImmediateStop)
 {
     if (GetNetMode() == NM_DedicatedServer)
@@ -116,7 +200,13 @@ void AHouseHUD::UpdateLobbyAudio(bool bPlay, bool bImmediateStop)
         return;
     }
 
-    auto SyncLoop = [this, bPlay, bImmediateStop](TObjectPtr<UAudioComponent>& Comp, USoundBase* Sound, float TargetVol)
+    GetWorldTimerManager().ClearTimer(LobbyFadeTimer);
+    if (bImmediateStop)
+    {
+        StopLobbyAudio();
+        return;
+    }
+    auto SyncLoop = [this, bPlay](TObjectPtr<UAudioComponent>& Comp, USoundBase* Sound, float TargetVol)
     {
         if (bPlay)
         {
@@ -129,26 +219,24 @@ void AHouseHUD::UpdateLobbyAudio(bool bPlay, bool bImmediateStop)
                     Comp->bAutoDestroy = false;
                 }
             }
-            if (Comp && !Comp->IsPlaying())
+            if (Comp)
             {
-                Comp->FadeIn(1.2f, TargetVol);
+                if (Comp->IsPlaying()) { Comp->AdjustVolume(.7f, TargetVol); }
+                else { Comp->FadeIn(1.1f, TargetVol); }
             }
         }
         else if (Comp && Comp->IsPlaying())
         {
-            if (bImmediateStop)
-            {
-                Comp->Stop();
-            }
-            else
-            {
-                Comp->FadeOut(0.7f, 0.f);
-            }
+            Comp->AdjustVolume(.62f, .001f);
         }
     };
 
     SyncLoop(HomeThemeAudio, HomeThemeSound, 0.42f);
     SyncLoop(HomeAmbienceAudio, HomeAmbienceSound, 0.20f);
+    if (!bPlay)
+    {
+        GetWorldTimerManager().SetTimer(LobbyFadeTimer, this, &ThisClass::StopLobbyAudio, .65f);
+    }
 }
 
 void AHouseHUD::UpdateLobbyDiorama(bool bShow)
@@ -192,6 +280,7 @@ void AHouseHUD::UpdateLobbyDiorama(bool bShow)
         }
         FActorSpawnParameters Params;
         Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+        Params.Owner = this;
         Params.ObjectFlags |= RF_Transient;
         if (ASkeletalMeshActor* Actor = World->SpawnActor<ASkeletalMeshActor>(Loc, FRotator(0.f, Yaw, 0.f), Params))
         {
@@ -232,56 +321,105 @@ void AHouseHUD::UpdateLobbyDiorama(bool bShow)
         }
     };
 
-    SpawnPoser(DioramaMomMesh, DioramaMomAnim, FVector(760.f, -450.f, 0.f), -135.f, 1.5f, true, 0);
-    SpawnPoser(DioramaKidMesh, DioramaKidDeadAnim, FVector(-680.f, -380.f, 0.f), 20.f, 0.55f, false, 0);
-    SpawnPoser(DioramaKidMesh, DioramaKidSnackAnim, FVector(-1030.f, 36.f, 262.f), -75.f, 0.55f, false, 1);
-    SpawnPoser(DioramaKidMesh, DioramaKidKissAnim, FVector(420.f, 320.f, 0.f), -110.f, 0.55f, false, 2);
+    SpawnPoser(DioramaMomMesh, DioramaMomAnim, FVector(-847, 515, 4), -63.f, 1.5f, true, 0);
+    SpawnPoser(DioramaKidMesh, DioramaKidDeadAnim, FVector(-578, 25, 5), -36.f, .55f, false, 0);
+    SpawnPoser(DioramaKidMesh, DioramaKidSnackAnim, FVector(-795, 105, 264), -56.f, .55f, false, 1);
+    SpawnPoser(DioramaKidMesh, DioramaKidPeekAnim, FVector(-900, 749, 4), -77.f, .55f, false, 2);
+    auto StageLight = [this, World](const FVector& Location, const FVector& Target, FLinearColor Color, float Intensity)
+    {
+        FActorSpawnParameters Params;
+        Params.Owner = this;
+        Params.ObjectFlags |= RF_Transient;
+        if (ASpotLight* Actor = World->SpawnActor<ASpotLight>(Location, (Target - Location).Rotation(), Params))
+        {
+            USpotLightComponent* Spot = CastChecked<USpotLightComponent>(Actor->GetLightComponent());
+            Spot->SetMobility(EComponentMobility::Movable);
+            Spot->SetIntensityUnits(ELightUnits::Lumens);
+            Spot->SetIntensity(Intensity);
+            Spot->SetLightColor(Color, false);
+            Spot->SetAttenuationRadius(1200.f);
+            Spot->SetInnerConeAngle(23.f);
+            Spot->SetOuterConeAngle(47.f);
+            DioramaActors.Add(Actor);
+        }
+    };
+    StageLight(FVector(-505, 82, 462), FVector(-900, 465, 140), FLinearColor(1.f, .76f, .51f), 2100.f);
+    StageLight(FVector(-1530, 735, 348), FVector(-889, 505, 150), FLinearColor(.53f, .72f, 1.f), 1200.f);
 }
 
 void AHouseHUD::SetLobbyVisible(bool bVisible)
 {
+    if (bVisible && !LobbyWidget && PlayerOwner)
+    {
+        if (ULocalPlayer* Local = PlayerOwner->GetLocalPlayer(); Local && Local->ViewportClient)
+        {
+            SAssignNew(LobbyWidget, SHouseLobbyWidget).OwnerHUD(this);
+            Local->ViewportClient->AddViewportWidgetForPlayer(Local, LobbyWidget.ToSharedRef(), 10);
+        }
+    }
+    if (bVisible == bLobbyShown || (bVisible && !LobbyWidget))
+    {
+        return;
+    }
+    bLobbyShown = bVisible;
     UpdateLobbyAudio(bVisible);
-    UpdateLobbyDiorama(bVisible);
-
     if (bVisible)
     {
-        if (!LobbyWidget.IsValid() && PlayerOwner && PlayerOwner->IsLocalController())
-        {
-            if (UGameViewportClient* Viewport = GetWorld() ? GetWorld()->GetGameViewport() : nullptr)
-            {
-                SAssignNew(LobbyWidget, SHouseLobbyWidget).OwnerHUD(this);
-                Viewport->AddViewportWidgetContent(LobbyWidget.ToSharedRef(), 10);
-            }
-        }
-        if (LobbyWidget.IsValid())
-        {
-            LobbyWidget->SetVisibility(EVisibility::Visible);
-        }
-        if (!bLobbyInputActive && LobbyWidget.IsValid() && PlayerOwner && PlayerOwner->IsLocalController())
-        {
-            PlayerOwner->SetShowMouseCursor(true);
-            FInputModeGameAndUI Mode;
-            Mode.SetWidgetToFocus(LobbyWidget);
-            Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
-            Mode.SetHideCursorDuringCapture(false);
-            PlayerOwner->SetInputMode(Mode);
-            bLobbyInputActive = true;
-        }
+        LobbyWidget->Show();
+        NextDioramaAttempt = 0.0;
+        ApplyLobbyInput();
     }
     else
     {
-        if (LobbyWidget.IsValid())
-        {
-            LobbyWidget->SetVisibility(EVisibility::Collapsed);
-        }
-        if (bLobbyInputActive && PlayerOwner && PlayerOwner->IsLocalController())
+        if (LobbyWidget) { LobbyWidget->Hide(); }
+        UpdateLobbyDiorama(false);
+        if (bLobbyInputActive && PlayerOwner)
         {
             PlayerOwner->SetShowMouseCursor(false);
-            FInputModeGameOnly Mode;
-            PlayerOwner->SetInputMode(Mode);
-            bLobbyInputActive = false;
+            PlayerOwner->SetInputMode(FInputModeGameOnly());
         }
+        bLobbyInputActive = false;
     }
+}
+
+void AHouseHUD::OnAppActivation(bool bActive)
+{
+    if (bActive && bLobbyShown)
+    {
+        bRestoreLobbyInput = true;
+    }
+}
+
+void AHouseHUD::OnSteamOverlayChanged(bool bOverlayOpen)
+{
+    OnAppActivation(!bOverlayOpen);
+}
+
+void AHouseHUD::ApplyLobbyInput()
+{
+    if (!LobbyWidget || !PlayerOwner || !PlayerOwner->IsLocalController())
+    {
+        return;
+    }
+    const ULocalPlayer* Local = PlayerOwner->GetLocalPlayer();
+    const TSharedPtr<const FSlateUser> User = Local ? Local->GetSlateUser() : nullptr;
+    TSharedPtr<SWidget> Focus = User && LobbyWidget->HasFocusedDescendants() ? User->GetFocusedWidget() : nullptr;
+    PlayerOwner->SetShowMouseCursor(true);
+    FInputModeGameAndUI Mode;
+    Mode.SetWidgetToFocus(Focus ? Focus : LobbyWidget);
+    Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+    Mode.SetHideCursorDuringCapture(false);
+    PlayerOwner->SetInputMode(Mode);
+    if (!Focus) { LobbyWidget->RestoreFocus(); }
+    bLobbyInputActive = true;
+}
+
+EHouseLobbyView AHouseHUD::GetLobbyView() const
+{
+    if (LobbyWidget) { return LobbyWidget->GetView(); }
+    const UWorld* World = GetWorld();
+    return World && World->GetNetMode() == NM_Standalone && !World->IsPlayInEditor()
+        ? EHouseLobbyView::Title : EHouseLobbyView::Connected;
 }
 
 void AHouseHUD::DrawHUD()
@@ -290,9 +428,8 @@ void AHouseHUD::DrawHUD()
     const AHouseController* Player = Cast<AHouseController>(PlayerOwner);
     const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
     const AHousePlayerState* LocalState = Player ? Player->GetPlayerState<AHousePlayerState>() : nullptr;
-    if (!Canvas || !State || !LocalState)
+    if (!Canvas || !State || !LocalState || State->Round.Phase == EHousePhase::Lobby)
     {
-        SetLobbyVisible(false);
         return;
     }
 
@@ -300,14 +437,6 @@ void AHouseHUD::DrawHUD()
     const float Margin = 26 * Scale;
     const float Mid = Canvas->ClipY * .5f;
     const EHousePhase Phase = State->Round.Phase;
-
-    if (Phase == EHousePhase::Lobby)
-    {
-        SetLobbyVisible(true);
-        return;
-    }
-
-    SetLobbyVisible(false);
 
     const bool bMom = LocalState->HouseRole == EHouseRole::Seeker;
     const bool bBlackout = (Phase == EHousePhase::Chaos && bMom) || (Phase == EHousePhase::Glance && !bMom);
