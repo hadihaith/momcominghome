@@ -1,0 +1,5 @@
+Baby Toddler by Grab3D
+https://grab3d.com/models/characters/baby-character/
+License: CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/)
+
+The project uses the rigged GLB, modified with a padded diaper and a mint waistband.

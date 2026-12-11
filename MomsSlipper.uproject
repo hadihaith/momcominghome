@@ -1,0 +1,22 @@
+{
+  "FileVersion": 3,
+  "EngineAssociation": "5.8",
+  "Category": "Games",
+  "Description": "Mom's Coming Home, a chaotic multiplayer meme hide-and-seek game.",
+  "TargetPlatforms": ["Windows"],
+  "Modules": [
+    {"Name": "MomsSlipper", "Type": "Runtime", "LoadingPhase": "Default"}
+  ],
+  "Plugins": [
+    {"Name": "EnhancedInput", "Enabled": true},
+    {"Name": "MotionWarping", "Enabled": true},
+    {"Name": "OnlineSubsystemSteam", "Enabled": true, "PlatformAllowList": ["Win64"]},
+    {"Name": "SteamSockets", "Enabled": true, "PlatformAllowList": ["Win64"]},
+    {"Name": "OnlineSubsystemNull", "Enabled": true},
+    {"Name": "Synthesis", "Enabled": true},
+    {"Name": "PythonScriptPlugin", "Enabled": true, "TargetAllowList": ["Editor"]},
+    {"Name": "EditorScriptingUtilities", "Enabled": true, "TargetAllowList": ["Editor"]},
+    {"Name": "ControlRig", "Enabled": true},
+    {"Name": "IKRig", "Enabled": true}
+  ]
+}

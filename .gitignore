@@ -1,0 +1,35 @@
+# Unreal Engine generated files
+/Binaries/
+/DerivedDataCache/
+/Intermediate/
+/Saved/
+Plugins/**/Binaries/
+Plugins/**/Intermediate/
+Plugins/**/Saved/
+Build/**/FileOpenOrder/
+
+# Packaged builds and archives
+*.zip
+*.7z
+*.rar
+*.pak
+*.ucas
+*.utoc
+
+# Local tooling and credentials
+/.agents/
+/.vs/
+/.idea/
+*.sln
+*.VC.db
+*.VC.opendb
+*.user
+*.suo
+*.pdb
+*.log
+*.local
+.env
+.env.*
+!.env.example
+Thumbs.db
+.DS_Store
