@@ -14,6 +14,7 @@
 #include "HouseGameInstance.h"
 #include "HouseGameState.h"
 #include "HouseHUD.h"
+#include "HouseKeycapWidget.h"
 #include "HousePlayerState.h"
 #include "InputCoreTypes.h"
 #include "Misc/ConfigCacheIni.h"
@@ -195,7 +196,7 @@ namespace
                 Highlight->Invalidate(EInvalidateWidgetReason::Paint);
             }
             SetRenderOpacity(1.f - Residual);
-            SetRenderTransform(FSlateRenderTransform(FVector2D(-16.f * Residual + 8.f * Emphasis, 9.f * Residual)));
+            SetRenderTransform(FSlateRenderTransform(FVector2f(-16.f * Residual + 8.f * Emphasis, 9.f * Residual)));
         }
     private:
         TAttribute<float> Elapsed;
@@ -327,7 +328,7 @@ void SHouseLobbyWidget::Hide()
 void SHouseLobbyWidget::Tick(const FGeometry& Geometry, double Time, float Delta)
 {
     SCompoundWidget::Tick(Geometry, Time, Delta);
-    const FVector2D Size = Geometry.GetLocalSize();
+    const FVector2f Size = Geometry.GetLocalSize();
     // Limit the rail by both axes so a 21:9 viewport still gives the room most of its width.
     RailWidth = FMath::Clamp(FMath::Min(Size.X * .377f - 52.f, Size.Y * .70f), 210.f, 770.f);
     IntroElapsed += FMath::Min(Delta, .06f);
@@ -1020,31 +1021,56 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildVideo()
 
 TSharedRef<SWidget> SHouseLobbyWidget::BuildControls()
 {
-    struct FBinding { const TCHAR* Key; const TCHAR* Action; };
+    struct FBinding
+    {
+        const TCHAR* Keys[4];
+        EHouseMouseButton MouseButton;
+        const TCHAR* Action;
+    };
     const FBinding Bindings[] = {
-        {TEXT("WASD"), TEXT("Move")}, {TEXT("Mouse"), TEXT("Look")},
-        {TEXT("Space"), TEXT("Jump / mantle")}, {TEXT("Left Ctrl"), TEXT("Crouch")},
-        {TEXT("C"), TEXT("Dodge roll")}, {TEXT("R"), TEXT("Faint / play dead")},
-        {TEXT("E"), TEXT("Hide, carry, deposit or play the lock")},
-        {TEXT("1 / 2 / 3"), TEXT("Moon / Star / Cloud")},
-        {TEXT("Q"), TEXT("YEET a prop")}, {TEXT("F / G / H"), TEXT("Suppress a sneeze")},
-        {TEXT("LMB"), TEXT("Throw tactical slipper")}, {TEXT("Hold V"), TEXT("Proximity voice")}
+        {{TEXT("W"), TEXT("A"), TEXT("S"), TEXT("D")}, EHouseMouseButton::None, TEXT("Move")},
+        {{TEXT("MOUSE"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Look")},
+        {{TEXT("SPACE"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Jump / mantle")},
+        {{TEXT("CTRL"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Crouch")},
+        {{TEXT("C"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Dodge roll")},
+        {{TEXT("R"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Faint / play dead")},
+        {{TEXT("E"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Hide, carry, deposit or lock")},
+        {{TEXT("1"), TEXT("2"), TEXT("3"), nullptr}, EHouseMouseButton::None, TEXT("Moon / Star / Cloud")},
+        {{TEXT("Q"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("YEET a prop")},
+        {{TEXT("F"), TEXT("G"), TEXT("H"), nullptr}, EHouseMouseButton::None, TEXT("Suppress a sneeze")},
+        {{nullptr, nullptr, nullptr, nullptr}, EHouseMouseButton::Left, TEXT("Throw tactical slipper")},
+        {{TEXT("V"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Proximity voice")}
     };
     const TSharedRef<SVerticalBox> Left = SNew(SVerticalBox);
     const TSharedRef<SVerticalBox> Right = SNew(SVerticalBox);
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(Bindings); ++Index)
     {
         const FBinding& Entry = Bindings[Index];
-        (Index < 6 ? Left : Right)->AddSlot().AutoHeight().Padding(0, 0, 0, 12)
+        const TSharedRef<SHorizontalBox> KeysRow = SNew(SHorizontalBox);
+        if (Entry.MouseButton != EHouseMouseButton::None)
+        {
+            KeysRow->AddSlot().AutoWidth().VAlign(VAlign_Center)
+            [SNew(SKeycapBadge).MouseButton(Entry.MouseButton).Style(EHouseKeycapStyle::Highlight).Compact(true)];
+        }
+        else
+        {
+            for (const TCHAR* KeyText : Entry.Keys)
+            {
+                if (!KeyText) { break; }
+                KeysRow->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 4, 0)
+                [SNew(SKeycapBadge).KeyLabel(Text(KeyText)).Compact(true)];
+            }
+        }
+        (Index < 6 ? Left : Right)->AddSlot().AutoHeight().Padding(0, 0, 0, 9)
         [
             SNew(SVerticalBox)
-            + SVerticalBox::Slot().AutoHeight()[Label(Text(Entry.Key), 15, LobbyGold, true)]
-            + SVerticalBox::Slot().AutoHeight()[Label(Text(Entry.Action), 16)]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 2)[KeysRow]
+            + SVerticalBox::Slot().AutoHeight()[Label(Text(Entry.Action), 15)]
         ];
     }
     return SNew(SHorizontalBox)
-        + SHorizontalBox::Slot().FillWidth(.45f).Padding(0, 0, 15, 0)[Left]
-        + SHorizontalBox::Slot().FillWidth(.55f)[Right];
+        + SHorizontalBox::Slot().FillWidth(.44f).Padding(0, 0, 12, 0)[Left]
+        + SHorizontalBox::Slot().FillWidth(.56f)[Right];
 }
 
 TSharedRef<SWidget> SHouseLobbyWidget::BuildConnected()
@@ -1087,40 +1113,60 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildConnected()
         [
             SNew(SBorder).Visibility(SteamHostOnly).BorderImage(&DrawerBrush).Padding(FMargin(11, 8))
             [
-                SNew(SHorizontalBox)
-                + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+                SNew(SVerticalBox)
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
                 [
-                    SNew(STextBlock).Font(Font(15, true)).ColorAndOpacity(LobbyGold).Text_Lambda([this]
+                    SNew(SHorizontalBox)
+                    + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 10, 0)
+                    [
+                        SNew(STextBlock).Font(Font(14, true, false, 90)).ColorAndOpacity(LobbyGold).Text_Lambda([this]
+                        {
+                            const UHouseGameInstance* Service = Instance();
+                            return Service ? Text(Service->IsHostedLobbyPublic() ? TEXT("PUBLIC") : TEXT("PRIVATE")) : FText::GetEmpty();
+                        })
+                    ]
+                    + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+                    [
+                        SNew(STextBlock).Font(Font(14, true)).ColorAndOpacity(LobbyCream)
+                        .OverflowPolicy(ETextOverflowPolicy::Ellipsis).Clipping(EWidgetClipping::ClipToBounds)
+                        .Text_Lambda([this]
+                        {
+                            const UHouseGameInstance* Service = Instance();
+                            return Service ? FText::FromString(Service->GetHostedLobbyCode()) : FText::GetEmpty();
+                        })
+                        .Visibility_Lambda([this]
+                        {
+                            const UHouseGameInstance* Service = Instance();
+                            return Service && !Service->GetHostedLobbyCode().IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed;
+                        })
+                    ]
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(SHorizontalBox)
+                    + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 6, 0)
+                    [Button(TAttribute<FText>::CreateLambda([this]
                     {
                         const UHouseGameInstance* Service = Instance();
-                        if (!Service) { return FText::GetEmpty(); }
-                        const TCHAR* Privacy = Service->IsHostedLobbyPublic() ? TEXT("PUBLIC") : TEXT("PRIVATE");
-                        const FString& Code = Service->GetHostedLobbyCode();
-                        return FText::FromString(Code.IsEmpty() ? FString(Privacy) : FString::Printf(TEXT("%s   /   %s"), Privacy, *Code));
-                    })
-                ]
-                + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
-                [Button(TAttribute<FText>::CreateLambda([this]
-                {
-                    const UHouseGameInstance* Service = Instance();
-                    return Text(Service && Service->IsHostedLobbyPublic() ? TEXT("Make private") : TEXT("Make public"));
-                }), [this] { if (UHouseGameInstance* Service = Instance()) { Service->ToggleLobbyVisibility(); } }, NotBusy)]
-                + SHorizontalBox::Slot().AutoWidth()
-                [Button(TAttribute<FText>::CreateLambda([this]
-                {
-                    return Text(FPlatformTime::Seconds() < CopiedUntil ? TEXT("Code copied") : TEXT("Copy join code"));
-                }), [this]
-                {
-                    if (const UHouseGameInstance* Service = Instance(); Service && !Service->GetHostedLobbyCode().IsEmpty())
+                        return Text(Service && Service->IsHostedLobbyPublic() ? TEXT("Make private") : TEXT("Make public"));
+                    }), [this] { if (UHouseGameInstance* Service = Instance()) { Service->ToggleLobbyVisibility(); } }, NotBusy)]
+                    + SHorizontalBox::Slot().FillWidth(1.f)
+                    [Button(TAttribute<FText>::CreateLambda([this]
                     {
-                        FPlatformApplicationMisc::ClipboardCopy(*Service->GetHostedLobbyCode());
-                        CopiedUntil = FPlatformTime::Seconds() + 2.5;
-                    }
-                }, TAttribute<bool>::CreateLambda([this]
-                {
-                    const UHouseGameInstance* Service = Instance();
-                    return Service && !Service->GetHostedLobbyCode().IsEmpty();
-                }))]
+                        return Text(FPlatformTime::Seconds() < CopiedUntil ? TEXT("Code copied") : TEXT("Copy join code"));
+                    }), [this]
+                    {
+                        if (const UHouseGameInstance* Service = Instance(); Service && !Service->GetHostedLobbyCode().IsEmpty())
+                        {
+                            FPlatformApplicationMisc::ClipboardCopy(*Service->GetHostedLobbyCode());
+                            CopiedUntil = FPlatformTime::Seconds() + 2.5;
+                        }
+                    }, TAttribute<bool>::CreateLambda([this]
+                    {
+                        const UHouseGameInstance* Service = Instance();
+                        return Service && !Service->GetHostedLobbyCode().IsEmpty();
+                    }))]
+                ]
             ]
         ]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 7, 0, 2)
@@ -1529,7 +1575,7 @@ bool FHouseLobbySlateTest::RunTest(const FString& Parameters)
     FSlateApplication& App = FSlateApplication::Get();
     TSharedRef<SHouseLobbyWidget> Widget = SNew(SHouseLobbyWidget).OwnerHUD(HUD);
     TSharedRef<SWindow> Window = SNew(SWindow)
-        .Title(Text(TEXT("Lobby input automation"))).ClientSize(FVector2D(1280, 720))[Widget];
+        .Title(Text(TEXT("Lobby input automation"))).ClientSize(FVector2f(1280.f, 720.f))[Widget];
     App.AddWindow(Window);
     ON_SCOPE_EXIT { Window->RequestDestroyWindow(); };
     Widget->bOnlineServiceReady = true;

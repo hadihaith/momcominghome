@@ -27,6 +27,12 @@ enum class EHouseDetention : uint8
     Free, Downed, Carried, Caged
 };
 
+UENUM()
+enum class EPlaypenLockState : uint8
+{
+    Idle, ShowingCues, AwaitingInput, CooldownPenalty, UnlockedBurst
+};
+
 namespace HousePlaypenTiming
 {
     inline constexpr float Knockdown = 20.f;
@@ -35,6 +41,16 @@ namespace HousePlaypenTiming
     inline constexpr float GateRise = 0.26f;
     inline constexpr float Rescue = 0.53f;
     inline constexpr float Wriggle = 0.47f;
+    inline constexpr float CueOnSeconds = 0.45f;
+    inline constexpr float CueGapSeconds = 0.18f;
+    inline constexpr float CueStepSeconds = CueOnSeconds + CueGapSeconds;
+    inline constexpr float InputWindowSeconds = 8.0f;
+    inline constexpr float WrongCooldownSeconds = 1.5f;
+    inline constexpr float UnlockBurstSeconds = 2.2f;
+    inline constexpr float JailbreakGrace = 2.25f;
+    inline constexpr float JailbreakSpeedMultiplier = 1.28f;
+    inline constexpr float CarryForward = 19.f;
+    inline constexpr float CarryUp = 14.f;
 }
 
 USTRUCT(BlueprintType)

@@ -2,9 +2,11 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "EngineUtils.h"
+#include "HouseCage.h"
 #include "HouseGameInstance.h"
 #include "HouseGameMode.h"
 #include "HouseGameState.h"
+#include "HouseHider.h"
 #include "HouseHUD.h"
 #include "HouseLobbyWidget.h"
 #include "HousePlayerState.h"
@@ -259,6 +261,68 @@ void AHouseController::ServerAssignMom_Implementation(int32 TargetPlayerId)
     if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
     {
         Mode->RequestSetMom(this, TargetPlayerId);
+    }
+}
+
+void AHouseController::RequestStartRescue()
+{
+    if (IsLocalController())
+    {
+        ServerRequestStartRescue();
+    }
+}
+
+void AHouseController::SubmitRescueInput(uint8 Note)
+{
+    if (IsLocalController())
+    {
+        ServerSubmitRescueInput(Note);
+    }
+}
+
+void AHouseController::CancelRescue()
+{
+    if (IsLocalController())
+    {
+        ServerCancelRescue();
+    }
+}
+
+void AHouseController::ServerRequestStartRescue_Implementation()
+{
+    if (AHouseHider* Kid = Cast<AHouseHider>(GetPawn()))
+    {
+        if (AHouseCage* Cage = AHouseCage::FindReachable(*Kid))
+        {
+            Cage->StartPuzzle(*Kid);
+        }
+    }
+}
+
+void AHouseController::ServerSubmitRescueInput_Implementation(uint8 Note)
+{
+    if (AHouseHider* Kid = Cast<AHouseHider>(GetPawn()))
+    {
+        AHouseCage* Cage = AHouseCage::FindActiveFor(*Kid);
+        if (!Cage)
+        {
+            Cage = AHouseCage::FindReachable(*Kid);
+        }
+        if (Cage)
+        {
+            Cage->SubmitNote(*Kid, Note);
+        }
+    }
+}
+
+void AHouseController::ServerCancelRescue_Implementation()
+{
+    if (AHouseHider* Kid = Cast<AHouseHider>(GetPawn()))
+    {
+        if (AHouseCage* Cage = AHouseCage::FindActiveFor(*Kid))
+        {
+            Cage->CancelPuzzle(Kid);
+        }
     }
 }
 

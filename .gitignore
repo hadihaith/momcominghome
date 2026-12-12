@@ -20,6 +20,8 @@ Build/**/FileOpenOrder/
 /.agents/
 /.vs/
 /.idea/
+__pycache__/
+*.pyc
 *.sln
 *.VC.db
 *.VC.opendb

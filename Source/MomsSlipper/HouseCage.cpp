@@ -5,31 +5,37 @@
 #include "Components/TextRenderComponent.h"
 #include "Engine/StaticMesh.h"
 #include "EngineUtils.h"
+#include "GameFramework/PlayerState.h"
 #include "HouseGameMode.h"
 #include "HouseGameState.h"
 #include "HouseHider.h"
 #include "HouseSeeker.h"
 #include "Kismet/GameplayStatics.h"
-#include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "Net/UnrealNetwork.h"
+#include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
 #include "UObject/ConstructorHelpers.h"
 
 namespace
 {
-    constexpr double CueSeconds = 0.85;
-    constexpr int32 NoteCount = 4;
-    constexpr double StudySeconds = NoteCount * CueSeconds;
-    constexpr double AnswerSeconds = 9.0;
-    constexpr double RetryPause = 0.24;
     const FVector LockPosition(160, 0, 93);
     const TCHAR* const NoteLabels[] = { TEXT("1  MOON"), TEXT("2  STAR"), TEXT("3  CLOUD") };
-    const FLinearColor NoteColors[] = {{1.f, .78f, .32f}, {1.f, .44f, .66f}, {.35f, .87f, .95f}};
+    const FLinearColor NoteColors[] = {
+        { 0.48f, 0.56f, 1.00f },
+        { 1.00f, 0.80f, 0.25f },
+        { 0.32f, 0.86f, 0.98f }
+    };
+    const FLinearColor WrongFlashColor(1.0f, 0.14f, 0.18f);
+    const FLinearColor GoldFlashColor(1.0f, 0.84f, 0.28f);
     const FVector SeatFloors[] = {
         { -97, -56, 0 }, { -97, 0, 0 }, { -97, 56, 0 },
         { -17, -56, 0 }, { -17, 0, 0 }, { -17, 56, 0 }, { 63, 0, 0 }
     };
+    constexpr int32 BurstParticleCount = 12;
+    constexpr float BurstDurationSeconds = 1.35f;
+    constexpr float MomAlertDurationSeconds = 3.2f;
 }
 
 AHouseCage::AHouseCage()
@@ -37,22 +43,27 @@ AHouseCage::AHouseCage()
     bReplicates = true;
     bAlwaysRelevant = true;
     PrimaryActorTick.bCanEverTick = true;
-    PrimaryActorTick.TickInterval = 0.04f;
+    PrimaryActorTick.TickInterval = 0.f;
     SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("Root")));
     GateVisual = CreateDefaultSubobject<USceneComponent>(TEXT("Gate"));
     GateVisual->SetupAttachment(RootComponent);
 
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Cube(TEXT("/Engine/BasicShapes/Cube"));
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Cylinder(TEXT("/Engine/BasicShapes/Cylinder"));
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Sphere(TEXT("/Engine/BasicShapes/Sphere"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Mint(TEXT("/Game/House/Materials/M_Mint"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Wood(TEXT("/Game/House/Materials/M_Wood"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Ink(TEXT("/Game/House/Materials/M_Ink"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Pink(TEXT("/Game/House/Materials/M_Rug"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> ButtonMaterial(TEXT("/Game/House/Materials/M_SkinSolid"));
     static ConstructorHelpers::FObjectFinder<USoundBase> Chime(TEXT("/Game/Free_Sounds_Pack/cue/Interface_3-3_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> Wrong(TEXT("/Game/Free_Sounds_Pack/cue/Cash_Register_1-2_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> Unlock(TEXT("/Game/Free_Sounds_Pack/cue/Magical_Interface_5-1_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> Celebrate(TEXT("/Game/Free_Sounds_Pack/cue/Special_Collectible_26-1_Cue"));
     NoteSound = Chime.Object;
+    WrongSound = Wrong.Object;
     UnlockSound = Unlock.Object;
+    CelebrationSound = Celebrate.Object;
 
     auto Piece = [this](FName Name, USceneComponent* Parent, UStaticMesh* Shape, UMaterialInterface* Material,
         const FVector& Center, const FVector& Size)
@@ -116,14 +127,31 @@ AHouseCage::AHouseCage()
         Piece(FName(*FString::Printf(TEXT("TopSlat%d"), Side)), RootComponent, Cube.Object, Mint.Object,
             {0, Side * 112.0, 165}, {312, 10, 8});
     }
-    Piece(TEXT("LockPlate"), GateVisual, Cube.Object, Ink.Object, {155, 0, 95}, {8, 99, 49});
-    NoteButtons.Add(Piece(TEXT("MoonButton"), GateVisual, Cube.Object, ButtonMaterial.Object, {161, -31, 90}, {7, 20, 15}));
-    NoteButtons.Add(Piece(TEXT("StarButton"), GateVisual, Cube.Object, ButtonMaterial.Object, {161, 0, 90}, {7, 20, 15}));
-    NoteButtons.Add(Piece(TEXT("CloudButton"), GateVisual, Cube.Object, ButtonMaterial.Object, {161, 31, 90}, {7, 20, 15}));
+    Piece(TEXT("LockPlate"), GateVisual, Cube.Object, Ink.Object, {155, 0, 95}, {8, 99, 54});
+    NoteButtons.Add(Piece(TEXT("MoonButton"), GateVisual, Cube.Object, ButtonMaterial.Object, {161, -31, 92}, {7, 20, 15}));
+    NoteButtons.Add(Piece(TEXT("StarButton"), GateVisual, Cube.Object, ButtonMaterial.Object, {161, 0, 92}, {7, 20, 15}));
+    NoteButtons.Add(Piece(TEXT("CloudButton"), GateVisual, Cube.Object, ButtonMaterial.Object, {161, 31, 92}, {7, 20, 15}));
+
+    for (int32 Index = 0; Index < 4; ++Index)
+    {
+        UStaticMeshComponent* Pip = Piece(FName(*FString::Printf(TEXT("ProgressPip%d"), Index)), GateVisual,
+            Cube.Object, ButtonMaterial.Object, {160, (Index - 1.5) * 14.0, 75}, {5, 9, 4});
+        Pip->SetCastShadow(false);
+        ProgressPips.Add(Pip);
+    }
+
+    for (int32 Index = 0; Index < BurstParticleCount; ++Index)
+    {
+        UStaticMeshComponent* Particle = Piece(FName(*FString::Printf(TEXT("BurstParticle%d"), Index)), RootComponent,
+            (Index % 2 == 0) ? Cube.Object : Sphere.Object, ButtonMaterial.Object, LockPosition, {5, 5, 5});
+        Particle->SetCastShadow(false);
+        Particle->SetVisibility(false);
+        BurstParticles.Add(Particle);
+    }
 
     UTextRenderComponent* Sign = CreateDefaultSubobject<UTextRenderComponent>(TEXT("Sign"));
     Sign->SetupAttachment(GateVisual);
-    Sign->SetRelativeLocation({161, 0, 111});
+    Sign->SetRelativeLocation({161, 0, 113});
     Sign->SetHorizontalAlignment(EHTA_Center);
     Sign->SetWorldSize(10.f);
     Sign->SetText(FText::FromString(TEXT("LULLABY LOCK")));
@@ -138,34 +166,87 @@ void AHouseCage::BeginPlay()
         {
             NoteMaterials.Add(Button->CreateDynamicMaterialInstance(0));
         }
+        for (UStaticMeshComponent* Pip : ProgressPips)
+        {
+            PipMaterials.Add(Pip->CreateDynamicMaterialInstance(0));
+        }
+        for (int32 Index = 0; Index < BurstParticles.Num(); ++Index)
+        {
+            if (UMaterialInstanceDynamic* Mat = BurstParticles[Index]->CreateDynamicMaterialInstance(0))
+            {
+                const FLinearColor Palette[] = { NoteColors[0], NoteColors[1], NoteColors[2], FLinearColor(1.f, .44f, .66f) };
+                Mat->SetVectorParameterValue(TEXT("Color"), Palette[Index % UE_ARRAY_COUNT(Palette)]);
+                Mat->SetScalarParameterValue(TEXT("Roughness"), 0.35f);
+            }
+        }
+        if (!LockAttenuation)
+        {
+            LockAttenuation = NewObject<USoundAttenuation>(this);
+            LockAttenuation->Attenuation.AttenuationShape = EAttenuationShape::Sphere;
+            LockAttenuation->Attenuation.AttenuationShapeExtents = FVector(180.f, 0.f, 0.f);
+            LockAttenuation->Attenuation.FalloffDistance = 1800.f;
+        }
+        if (!AlarmAttenuation)
+        {
+            AlarmAttenuation = NewObject<USoundAttenuation>(this);
+            AlarmAttenuation->Attenuation.AttenuationShape = EAttenuationShape::Sphere;
+            AlarmAttenuation->Attenuation.AttenuationShapeExtents = FVector(320.f, 0.f, 0.f);
+            AlarmAttenuation->Attenuation.FalloffDistance = 3000.f;
+        }
     }
+    OnLockDataUpdated();
 }
 
-double AHouseCage::Now() const
+double AHouseCage::ServerNow() const
 {
-    const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
-    return State ? State->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
+    const AHouseGameState* State = GetWorld() ? GetWorld()->GetGameState<AHouseGameState>() : nullptr;
+    return State ? State->GetServerWorldTimeSeconds() : (GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
 }
 
-bool AHouseCage::CanReach(const AActor& Player) const
+double AHouseCage::ClientLocalNow() const
+{
+    return GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+}
+
+FVector AHouseCage::GetLockWorldLocation() const
+{
+    return GetActorTransform().TransformPosition(LockPosition);
+}
+
+bool AHouseCage::CanReach(const AActor& Player, bool bMaintaining) const
 {
     const FTransform Transform = GetActorTransform();
     const FVector Local = Transform.InverseTransformPosition(Player.GetActorLocation());
-    const FVector Lock = Transform.TransformPosition(LockPosition);
-    if (Local.X < 158 || FVector::DistSquared(Player.GetActorLocation(), Lock) > FMath::Square(235.0))
+    if (Local.X < 155.0 && FMath::Abs(Local.Y) < 116.0)
     {
         return false;
     }
+    const double MinX = bMaintaining ? 80.0 : 115.0;
+    const double MaxDist2D = bMaintaining ? 340.0 : 265.0;
+    if (Local.X < MinX || FMath::Abs(Local.Z - 50.0) > 150.0)
+    {
+        return false;
+    }
+    if (FVector2D::DistSquared(FVector2D(Local.X, Local.Y), FVector2D(LockPosition.X, LockPosition.Y)) > FMath::Square(MaxDist2D))
+    {
+        return false;
+    }
+    const FVector Eye = Player.GetActorLocation() + FVector(0.0, 0.0, 25.0);
+    const FVector Lock = GetLockWorldLocation();
     FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseCageReach), false, &Player);
     Query.AddIgnoredActor(this);
-    return !GetWorld()->LineTraceTestByChannel(Player.GetActorLocation(), Lock, ECC_Visibility, Query);
+    return !GetWorld()->LineTraceTestByChannel(Eye, Lock, ECC_WorldStatic, Query);
 }
 
 AHouseCage* AHouseCage::FindReachable(const AActor& Player)
 {
+    if (!Player.GetWorld())
+    {
+        return nullptr;
+    }
     for (TActorIterator<AHouseCage> It(Player.GetWorld()); It; ++It)
     {
-        if (It->CanReach(Player))
+        if (It->CanReach(Player, false))
         {
             return *It;
         }
@@ -173,21 +254,73 @@ AHouseCage* AHouseCage::FindReachable(const AActor& Player)
     return nullptr;
 }
 
-bool AHouseCage::HasPrisoner() const
+AHouseCage* AHouseCage::FindActiveFor(const AHouseHider& Kid)
 {
+    if (!Kid.GetWorld())
+    {
+        return nullptr;
+    }
+    for (TActorIterator<AHouseCage> It(Kid.GetWorld()); It; ++It)
+    {
+        if (It->LockData.ActiveRescuer == &Kid &&
+            (It->LockData.State == EPlaypenLockState::ShowingCues ||
+             It->LockData.State == EPlaypenLockState::AwaitingInput ||
+             It->LockData.State == EPlaypenLockState::CooldownPenalty))
+        {
+            return *It;
+        }
+    }
+    return nullptr;
+}
+
+AHouseCage* AHouseCage::FindAny(const UWorld* World)
+{
+    if (!World)
+    {
+        return nullptr;
+    }
+    for (TActorIterator<AHouseCage> It(World); It; ++It)
+    {
+        return *It;
+    }
+    return nullptr;
+}
+
+int32 AHouseCage::GetPrisonerCount() const
+{
+    int32 Count = 0;
+    if (!GetWorld())
+    {
+        return 0;
+    }
     for (TActorIterator<AHouseHider> It(GetWorld()); It; ++It)
     {
         if (It->Detention == EHouseDetention::Caged)
         {
-            return true;
+            ++Count;
         }
     }
-    return false;
+    return Count;
+}
+
+bool AHouseCage::HasPrisoner() const
+{
+    return GetPrisonerCount() > 0;
+}
+
+bool AHouseCage::IsSolver(const AHouseHider& Kid) const
+{
+    return LockData.ActiveRescuer == &Kid && LockData.State != EPlaypenLockState::Idle;
+}
+
+bool AHouseCage::HasActiveMomAlert(double LocalTime) const
+{
+    return LocalAlertAt > -50.0 && (LocalTime - LocalAlertAt) >= 0.0 && (LocalTime - LocalAlertAt) < MomAlertDurationSeconds;
 }
 
 bool AHouseCage::Deposit(AHouseSeeker& Mom)
 {
-    if (!HasAuthority() || !CanReach(Mom) || !IsValid(Mom.CarriedKid))
+    if (!HasAuthority() || !CanReach(Mom, false) || !IsValid(Mom.CarriedKid))
     {
         return false;
     }
@@ -208,72 +341,212 @@ bool AHouseCage::Deposit(AHouseSeeker& Mom)
     return false;
 }
 
+void AHouseCage::StartNewSequence(double Time)
+{
+    const int32 Count = GetPrisonerCount() >= 2 ? 4 : 3;
+    LockData.Sequence.SetNum(Count);
+    for (int32 Index = 0; Index < Count; ++Index)
+    {
+        LockData.Sequence[Index] = static_cast<uint8>(FMath::RandRange(1, 3));
+    }
+    ++LockData.SequenceGenerationId;
+    LockData.State = EPlaypenLockState::ShowingCues;
+    LockData.CurrentStepIndex = 0;
+    LockData.CurrentHighlightIndex = 0;
+    LockData.PhaseStartedAt = Time;
+    LockData.LockoutEndTime = 0.0;
+}
+
 bool AHouseCage::StartPuzzle(AHouseHider& Kid)
 {
-    if (!HasAuthority() || !Kid.CanSolveCage() || !CanReach(Kid) || !HasPrisoner() ||
-        (IsValid(Puzzle.Solver) && Puzzle.Solver != &Kid))
+    if (!HasAuthority() || !Kid.CanSolveCage() || !CanReach(Kid, false) || !HasPrisoner())
     {
         return false;
     }
-    if (!Puzzle.Solver)
+    if (LockData.State == EPlaypenLockState::CooldownPenalty || LockData.State == EPlaypenLockState::UnlockedBurst)
     {
-        Puzzle.Solver = &Kid;
-        Puzzle.MelodySeed = FMath::RandRange(1, MAX_int32 - 1);
-        Puzzle.StartedAt = Now();
-        Puzzle.Progress = 0;
-        Kid.PlayLockPress();
-        ForceNetUpdate();
+        return false;
     }
-    return true;
-}
+    if (LockData.State == EPlaypenLockState::ShowingCues || LockData.State == EPlaypenLockState::AwaitingInput)
+    {
+        return LockData.ActiveRescuer == &Kid;
+    }
 
-uint8 AHouseCage::GetNote(int32 Index) const
-{
-    FRandomStream Melody(Puzzle.MelodySeed);
-    int32 Note = Melody.RandRange(0, 2);
-    for (int32 Step = 0; Step < Index; ++Step)
-    {
-        Note = (Note + Melody.RandRange(1, 2)) % 3;
-    }
-    return Note + 1;
+    LockData.ActiveRescuer = &Kid;
+    StartNewSequence(ServerNow());
+    Kid.PlayLockPress();
+    OnLockDataUpdated();
+    ForceNetUpdate();
+    return true;
 }
 
 bool AHouseCage::SubmitNote(AHouseHider& Kid, uint8 Note)
 {
-    if (!HasAuthority() || Puzzle.Solver != &Kid)
+    if (!HasAuthority() || LockData.ActiveRescuer != &Kid)
     {
         return false;
     }
-    const double ServerTime = Now();
-    const double Elapsed = ServerTime - Puzzle.StartedAt;
-    if (!Kid.CanSolveCage() || !CanReach(Kid) || Elapsed > StudySeconds + AnswerSeconds)
+    if (!Kid.CanSolveCage() || !CanReach(Kid, true) || !HasPrisoner())
     {
         ResetPuzzle();
         return true;
     }
-    if (Note >= 1 && Note <= 3 && Elapsed >= StudySeconds)
+    if (Note < 1 || Note > 3)
     {
-        LockPress.At = ServerTime;
-        LockPress.Note = Note;
-        LockPress.bCorrect = Note == GetNote(Puzzle.Progress);
-        Kid.PlayLockPress();
-        if (!LockPress.bCorrect)
+        return true;
+    }
+
+    const double Time = ServerNow();
+    if (LockData.State == EPlaypenLockState::ShowingCues)
+    {
+        const double FinalCueOff = (LockData.Sequence.Num() - 1) * HousePlaypenTiming::CueStepSeconds +
+            HousePlaypenTiming::CueOnSeconds;
+        if (Time - LockData.PhaseStartedAt >= FinalCueOff)
         {
-            Puzzle.Progress = 0;
-            Puzzle.StartedAt = ServerTime + RetryPause;
+            LockData.State = EPlaypenLockState::AwaitingInput;
+            LockData.CurrentHighlightIndex = INDEX_NONE;
+            LockData.PhaseStartedAt = Time;
         }
-        else if (++Puzzle.Progress == NoteCount)
+        else
         {
-            ReleasePrisoners();
-            ResetPuzzle();
+            return true;
         }
+    }
+
+    if (LockData.State != EPlaypenLockState::AwaitingInput || !LockData.Sequence.IsValidIndex(LockData.CurrentStepIndex))
+    {
+        return true;
+    }
+
+    LockData.LastPressedNote = Note;
+    ++LockData.PressEventId;
+    Kid.PlayLockPress();
+
+    if (Note == LockData.Sequence[LockData.CurrentStepIndex])
+    {
+        LockData.LastPressResult = 1;
+        ++LockData.CurrentStepIndex;
+        if (LockData.CurrentStepIndex >= LockData.Sequence.Num())
+        {
+            ReleasePrisoners(&Kid);
+        }
+        else
+        {
+            OnLockDataUpdated();
+            ForceNetUpdate();
+        }
+    }
+    else
+    {
+        LockData.LastPressResult = 2;
+        LockData.State = EPlaypenLockState::CooldownPenalty;
+        LockData.CurrentStepIndex = 0;
+        LockData.CurrentHighlightIndex = INDEX_NONE;
+        LockData.PhaseStartedAt = Time;
+        LockData.LockoutEndTime = Time + HousePlaypenTiming::WrongCooldownSeconds;
+        ++LockData.AlertEventId;
+        if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
+        {
+            Mode->PostEvent(TEXT("PLAYPEN ALARM! SOMEONE IS MESSING WITH THE LULLABY LOCK!"), 2.8f);
+        }
+        OnLockDataUpdated();
         ForceNetUpdate();
     }
     return true;
 }
 
-void AHouseCage::ReleasePrisoners()
+void AHouseCage::CancelPuzzle(AHouseHider* ExpectedSolver)
 {
+    if (!HasAuthority())
+    {
+        return;
+    }
+    if (ExpectedSolver && LockData.ActiveRescuer != ExpectedSolver)
+    {
+        return;
+    }
+    if (LockData.State == EPlaypenLockState::CooldownPenalty)
+    {
+        LockData.ActiveRescuer = nullptr;
+        OnLockDataUpdated();
+        ForceNetUpdate();
+    }
+    else if (LockData.State == EPlaypenLockState::ShowingCues || LockData.State == EPlaypenLockState::AwaitingInput)
+    {
+        ResetPuzzle();
+    }
+}
+
+void AHouseCage::ResetForNewRound()
+{
+    if (!HasAuthority())
+    {
+        return;
+    }
+    GateOpenedAt = 0.0;
+    ResetPuzzle();
+}
+
+void AHouseCage::ForceSequenceForTest(const TArray<uint8>& CustomSequence)
+{
+    if (!HasAuthority() || CustomSequence.IsEmpty())
+    {
+        return;
+    }
+    LockData.Sequence = CustomSequence;
+    ++LockData.SequenceGenerationId;
+    LockData.State = EPlaypenLockState::ShowingCues;
+    LockData.CurrentStepIndex = 0;
+    LockData.CurrentHighlightIndex = 0;
+    LockData.PhaseStartedAt = ServerNow();
+    LockData.LockoutEndTime = 0.0;
+    OnLockDataUpdated();
+    ForceNetUpdate();
+}
+
+void AHouseCage::ReleasePrisoners(AHouseHider* Rescuer)
+{
+    TArray<FVector> Candidates;
+    for (int32 Row = 0; Row < 5; ++Row)
+    {
+        for (int32 Seat : { 0, -1, 1, -2, 2 })
+        {
+            Candidates.Emplace(225.0 + Row * 58.0, Seat * 58.0, 0.0);
+        }
+    }
+    for (double SideSign : { -1.0, 1.0 })
+    {
+        Candidates.Emplace(185.0, SideSign * 160.0, 0.0);
+        Candidates.Emplace(120.0, SideSign * 165.0, 0.0);
+    }
+
+    auto TryFreeKid = [this](AHouseHider* Kid, const TArray<FVector>& LocalPoints, bool bIgnorePawns)
+    {
+        FCollisionQueryParams FloorQuery(SCENE_QUERY_STAT(HouseCageExitFloor), false, this);
+        FloorQuery.AddIgnoredActor(Kid);
+        for (const FVector& LocalPt : LocalPoints)
+        {
+            FVector Floor = GetActorTransform().TransformPosition(LocalPt);
+            FHitResult Surface;
+            if (GetWorld()->LineTraceSingleByChannel(Surface, Floor + FVector(0, 0, 32), Floor - FVector(0, 0, 48),
+                    ECC_WorldStatic, FloorQuery) && !Surface.bStartPenetrating && Surface.ImpactNormal.Z >= .65)
+            {
+                Floor.Z = Surface.ImpactPoint.Z;
+            }
+            if (Kid->LeaveCage(Floor, bIgnorePawns))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    TArray<FVector> FallbackCandidates;
+    for (int32 Seat : { 0, -1, 1, -2, 2 })
+    {
+        FallbackCandidates.Emplace(230.0, Seat * 58.0, 0.0);
+    }
+
     int32 Released = 0;
     for (TActorIterator<AHouseHider> It(GetWorld()); It; ++It)
     {
@@ -281,170 +554,428 @@ void AHouseCage::ReleasePrisoners()
         {
             continue;
         }
-        FCollisionQueryParams FloorQuery(SCENE_QUERY_STAT(HouseCageExitFloor), false, this);
-        FloorQuery.AddIgnoredActor(*It);
-        for (int32 Row = 0; Row < 4; ++Row)
+        if (TryFreeKid(*It, Candidates, false) || TryFreeKid(*It, FallbackCandidates, true))
         {
-            bool bReleased = false;
-            for (int32 Seat = -2; Seat <= 2; ++Seat)
-            {
-                FVector Floor = GetActorTransform().TransformPosition({225.0 + Row * 61.0, Seat * 56.0, 0});
-                FHitResult Surface;
-                // Sample the house floor at the exit instead of assuming it is level with the playpen origin.
-                if (GetWorld()->LineTraceSingleByChannel(Surface, Floor + FVector(0, 0, 28), Floor - FVector(0, 0, 28),
-                        ECC_Visibility, FloorQuery) && !Surface.bStartPenetrating && Surface.ImpactNormal.Z >= .65)
-                {
-                    Floor.Z = Surface.ImpactPoint.Z;
-                }
-                if (It->LeaveCage(Floor))
-                {
-                    ++Released;
-                    bReleased = true;
-                    break;
-                }
-            }
-            if (bReleased)
-            {
-                break;
-            }
+            ++Released;
         }
     }
+
+    const double Time = ServerNow();
+    LockData.State = EPlaypenLockState::UnlockedBurst;
+    LockData.ActiveRescuer = nullptr;
+    LockData.CurrentHighlightIndex = INDEX_NONE;
+    LockData.PhaseStartedAt = Time;
+    LockData.LockoutEndTime = 0.0;
+    ++LockData.UnlockEventId;
+    GateOpenedAt = Time;
+
     if (Released > 0)
     {
-        GateOpenedAt = Now();
         if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
         {
-            Mode->PostEvent(TEXT("LULLABY LOCK OPEN! THE PLAYPEN BABIES ARE OUT!"));
+            const APlayerState* PS = Rescuer ? Rescuer->GetPlayerState() : nullptr;
+            const FString RescuerName = (PS && !PS->GetPlayerName().IsEmpty()) ? PS->GetPlayerName().ToUpper() : TEXT("A BABY");
+            const TCHAR* Unit = Released == 1 ? TEXT("BABY") : TEXT("BABIES");
+            Mode->PostEvent(FString::Printf(TEXT("JAILBREAK! %s FREED %d %s!"), *RescuerName, Released, Unit), 3.2f);
             Mode->UpdateCageScore();
         }
     }
-    else if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
-    {
-        Mode->PostEvent(TEXT("THE GATE IS BLOCKED. CLEAR THE EXIT AND TRY AGAIN."));
-    }
+    OnLockDataUpdated();
+    ForceNetUpdate();
 }
 
 void AHouseCage::ResetPuzzle()
 {
-    Puzzle = FHouseCagePuzzle();
+    LockData.State = EPlaypenLockState::Idle;
+    LockData.ActiveRescuer = nullptr;
+    LockData.Sequence.Reset();
+    LockData.CurrentStepIndex = 0;
+    LockData.CurrentHighlightIndex = INDEX_NONE;
+    LockData.PhaseStartedAt = -1.0;
+    LockData.LockoutEndTime = 0.0;
+    OnLockDataUpdated();
     ForceNetUpdate();
 }
 
-FString AHouseCage::PuzzlePrompt(const AHouseHider& Kid, double ServerTime) const
+FString AHouseCage::PuzzlePrompt(const AHouseHider& Kid, double) const
 {
-    if (!Puzzle.Solver)
+    const double LocalTime = ClientLocalNow();
+    if (LockData.State == EPlaypenLockState::Idle)
     {
-        return TEXT("E  Play Lullaby Lock");
+        return TEXT("E  Pick Lullaby Lock");
     }
-    if (Puzzle.Solver != &Kid)
+    if (LockData.State == EPlaypenLockState::CooldownPenalty)
     {
-        return TEXT("Another baby is playing the lock");
+        const float Left = FMath::Max(0.f, HousePlaypenTiming::WrongCooldownSeconds - static_cast<float>(LocalTime - LocalPhaseAt));
+        return FString::Printf(TEXT("Lock jammed!  %.1fs"), Left);
     }
-    const double Elapsed = ServerTime - Puzzle.StartedAt;
-    if (Elapsed < 0.0)
+    if (LockData.State == EPlaypenLockState::UnlockedBurst)
     {
-        return TEXT("Watch again after the missed note");
+        return TEXT("JAILBREAK!");
     }
-    if (Elapsed < StudySeconds)
+    if (LockData.ActiveRescuer != &Kid)
     {
-        const int32 Index = FMath::FloorToInt(Elapsed / CueSeconds);
-        return FString::Printf(TEXT("Watch %d/%d     %s"), Index + 1, NoteCount, NoteLabels[GetNote(Index) - 1]);
+        return TEXT("Another baby is picking the lock");
     }
-    return FString::Printf(TEXT("Replay the tune     %ds"),
-        FMath::Max(0, FMath::CeilToInt(StudySeconds + AnswerSeconds - Elapsed)));
+    if (LockData.State == EPlaypenLockState::ShowingCues)
+    {
+        if (LockData.Sequence.IsValidIndex(LockData.CurrentHighlightIndex))
+        {
+            const uint8 Note = LockData.Sequence[LockData.CurrentHighlightIndex];
+            return FString::Printf(TEXT("Watch %d/%d     %s"), LockData.CurrentHighlightIndex + 1, LockData.Sequence.Num(), NoteLabels[Note - 1]);
+        }
+        return TEXT("Watch carefully...");
+    }
+    const float Left = FMath::Max(0.f, HousePlaypenTiming::InputWindowSeconds - static_cast<float>(LocalTime - LocalPhaseAt));
+    return FString::Printf(TEXT("Repeat now!  %d/%d   %ds"), LockData.CurrentStepIndex, LockData.Sequence.Num(), FMath::CeilToInt32(Left));
 }
 
 const FLinearColor& AHouseCage::NoteColor(int32 Index)
 {
-    return NoteColors[Index];
+    return NoteColors[FMath::Clamp(Index, 0, UE_ARRAY_COUNT(NoteColors) - 1)];
 }
 
-FHouseLockVisual AHouseCage::LockVisual(double ServerTime) const
+FHouseLockVisual AHouseCage::LockVisual(double LocalTime) const
 {
     FHouseLockVisual Visual;
-    Visual.Progress = Puzzle.Progress;
-    const double SincePress = ServerTime - LockPress.At;
-    const double PressDuration = LockPress.bCorrect ? .32 : RetryPause;
-    if (LockPress.Note && SincePress >= 0.0 && SincePress < PressDuration)
+    Visual.State = LockData.State;
+    Visual.Progress = LockData.CurrentStepIndex;
+    Visual.SequenceLength = static_cast<uint8>(FMath::Max(3, LockData.Sequence.Num()));
+    Visual.CurrentHighlightIndex = LockData.CurrentHighlightIndex;
+    Visual.bAlertActive = HasActiveMomAlert(LocalTime);
+
+    const double PhaseAge = FMath::Max(0.0, LocalTime - LocalPhaseAt);
+    if (LockData.State == EPlaypenLockState::AwaitingInput)
     {
-        Visual.Note = LockPress.Note;
-        Visual.Pulse = 1.f - FMath::SmoothStep(0.f, 1.f, static_cast<float>(SincePress / PressDuration));
-        Visual.bWrong = !LockPress.bCorrect;
+        Visual.TimeRemaining = FMath::Max(0.f, HousePlaypenTiming::InputWindowSeconds - static_cast<float>(PhaseAge));
+        Visual.TimeRatio = FMath::Clamp(Visual.TimeRemaining / HousePlaypenTiming::InputWindowSeconds, 0.f, 1.f);
+    }
+    else if (LockData.State == EPlaypenLockState::CooldownPenalty)
+    {
+        Visual.TimeRemaining = FMath::Max(0.f, HousePlaypenTiming::WrongCooldownSeconds - static_cast<float>(PhaseAge));
+        Visual.TimeRatio = FMath::Clamp(Visual.TimeRemaining / HousePlaypenTiming::WrongCooldownSeconds, 0.f, 1.f);
+        Visual.bWrong = true;
+    }
+    else if (LockData.State == EPlaypenLockState::ShowingCues)
+    {
+        const float TotalCue = static_cast<float>(Visual.SequenceLength) * HousePlaypenTiming::CueStepSeconds;
+        Visual.TimeRemaining = FMath::Max(0.f, TotalCue - static_cast<float>(PhaseAge));
+        Visual.TimeRatio = TotalCue > 0.f ? FMath::Clamp(static_cast<float>(PhaseAge) / TotalCue, 0.f, 1.f) : 0.f;
+    }
+
+    const double PressAge = LocalTime - LocalPressAt;
+    const double PressDuration = bLocalPressWrong ? 0.55 : 0.32;
+    if (LocalPressNote != 0 && PressAge >= 0.0 && PressAge < PressDuration)
+    {
+        Visual.ActiveNote = LocalPressNote;
+        Visual.Pulse = 1.f - FMath::SmoothStep(0.f, 1.f, static_cast<float>(PressAge / PressDuration));
+        Visual.bWrong = bLocalPressWrong || LockData.State == EPlaypenLockState::CooldownPenalty;
+        if (bLocalPressWrong)
+        {
+            Visual.ShakeOffset = FMath::Sin(static_cast<float>(PressAge) * 48.f) * Visual.Pulse;
+        }
         return Visual;
     }
-    const double Elapsed = ServerTime - Puzzle.StartedAt;
-    if (IsValid(Puzzle.Solver) && Elapsed >= 0.0 && Elapsed < StudySeconds)
+
+    if (LockData.State == EPlaypenLockState::ShowingCues &&
+        LockData.CurrentHighlightIndex != INDEX_NONE &&
+        LockData.Sequence.IsValidIndex(LockData.CurrentHighlightIndex))
     {
-        const int32 Index = FMath::FloorToInt(Elapsed / CueSeconds);
-        const double CueAge = Elapsed - Index * CueSeconds;
-        Visual.Note = GetNote(Index);
-        Visual.Pulse = static_cast<float>(FMath::SmoothStep(0.0, .07, CueAge) *
-            (1.0 - FMath::SmoothStep(.32, .64, CueAge)));
+        Visual.ActiveNote = LockData.Sequence[LockData.CurrentHighlightIndex];
+        Visual.bShowingCue = true;
+        const double CueAge = FMath::Max(0.0, LocalTime - LocalCueAt);
+        Visual.Pulse = static_cast<float>(FMath::SmoothStep(0.0, 0.05, CueAge) *
+            (1.0 - FMath::SmoothStep(static_cast<double>(HousePlaypenTiming::CueOnSeconds - 0.13f),
+                static_cast<double>(HousePlaypenTiming::CueOnSeconds), CueAge)));
     }
     return Visual;
+}
+
+void AHouseCage::PlaySpatialChime(uint8 Note, bool bLocalSolver, bool bWrong) const
+{
+    if (GetNetMode() == NM_DedicatedServer || !GetWorld())
+    {
+        return;
+    }
+    static constexpr float Pitches[] = { 0.78f, 1.05f, 1.35f };
+    if (bWrong)
+    {
+        const FVector LockLoc = GetLockWorldLocation();
+        if (WrongSound)
+        {
+            UGameplayStatics::PlaySoundAtLocation(this, WrongSound, LockLoc, 1.0f, 0.72f, 0.f, AlarmAttenuation);
+        }
+        if (NoteSound)
+        {
+            UGameplayStatics::PlaySoundAtLocation(this, NoteSound, LockLoc, 0.6f, 0.52f, 0.f, AlarmAttenuation);
+        }
+        return;
+    }
+    if (!NoteSound || Note < 1 || Note > 3)
+    {
+        return;
+    }
+    const float Pitch = Pitches[Note - 1];
+    if (bLocalSolver)
+    {
+        UGameplayStatics::PlaySound2D(this, NoteSound, 0.62f, Pitch);
+    }
+    else
+    {
+        UGameplayStatics::PlaySoundAtLocation(this, NoteSound, GetLockWorldLocation(), 0.42f, Pitch, 0.f, LockAttenuation);
+    }
+}
+
+void AHouseCage::OnRep_LockData()
+{
+    OnLockDataUpdated();
+}
+
+void AHouseCage::OnLockDataUpdated()
+{
+    const double LocalNow = ClientLocalNow();
+    const bool bLocalSolver = LockData.ActiveRescuer && LockData.ActiveRescuer->IsLocallyControlled();
+
+    if (LockData.State != SeenState || LockData.SequenceGenerationId != SeenGenerationId)
+    {
+        SeenState = LockData.State;
+        SeenGenerationId = LockData.SequenceGenerationId;
+        LocalPhaseAt = LocalNow;
+        SeenHighlightIndex = INDEX_NONE;
+    }
+
+    if (LockData.State == EPlaypenLockState::ShowingCues)
+    {
+        if (LockData.CurrentHighlightIndex != SeenHighlightIndex)
+        {
+            SeenHighlightIndex = LockData.CurrentHighlightIndex;
+            if (LockData.Sequence.IsValidIndex(LockData.CurrentHighlightIndex))
+            {
+                LocalCueAt = LocalNow;
+                LocalCueNote = LockData.Sequence[LockData.CurrentHighlightIndex];
+                PlaySpatialChime(LocalCueNote, bLocalSolver, false);
+            }
+        }
+    }
+    else
+    {
+        SeenHighlightIndex = INDEX_NONE;
+    }
+
+    if (LockData.PressEventId != SeenPressEventId)
+    {
+        SeenPressEventId = LockData.PressEventId;
+        LocalPressAt = LocalNow;
+        LocalPressNote = LockData.LastPressedNote;
+        bLocalPressWrong = (LockData.LastPressResult == 2);
+        PlaySpatialChime(LocalPressNote, bLocalSolver, bLocalPressWrong);
+    }
+
+    if (LockData.AlertEventId != SeenAlertEventId)
+    {
+        SeenAlertEventId = LockData.AlertEventId;
+        LocalAlertAt = LocalNow;
+    }
+
+    if (LockData.UnlockEventId != SeenUnlockEventId)
+    {
+        SeenUnlockEventId = LockData.UnlockEventId;
+        LocalUnlockAt = LocalNow;
+        if (GetNetMode() != NM_DedicatedServer && GetWorld())
+        {
+            const FVector LockLoc = GetLockWorldLocation();
+            if (UnlockSound)
+            {
+                UGameplayStatics::PlaySoundAtLocation(this, UnlockSound, LockLoc, 0.85f, 1.0f, 0.f, AlarmAttenuation);
+            }
+            if (CelebrationSound)
+            {
+                UGameplayStatics::PlaySoundAtLocation(this, CelebrationSound, LockLoc, 0.78f, 1.05f, 0.f, AlarmAttenuation);
+            }
+        }
+    }
 }
 
 void AHouseCage::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
-    const double ServerTime = Now();
-    if (HasAuthority() && Puzzle.StartedAt > 0.0 &&
-        (!IsValid(Puzzle.Solver) || !Puzzle.Solver->CanSolveCage() || !CanReach(*Puzzle.Solver) ||
-            ServerTime > Puzzle.StartedAt + StudySeconds + AnswerSeconds))
+    const double Time = ServerNow();
+
+    if (HasAuthority())
     {
-        ResetPuzzle();
+        switch (LockData.State)
+        {
+        case EPlaypenLockState::ShowingCues:
+        case EPlaypenLockState::AwaitingInput:
+            if (!IsValid(LockData.ActiveRescuer) || !LockData.ActiveRescuer->CanSolveCage() ||
+                !CanReach(*LockData.ActiveRescuer, true) || !HasPrisoner())
+            {
+                ResetPuzzle();
+                break;
+            }
+            if (LockData.State == EPlaypenLockState::ShowingCues)
+            {
+                const double Elapsed = Time - LockData.PhaseStartedAt;
+                const double TotalCue = LockData.Sequence.Num() * HousePlaypenTiming::CueStepSeconds;
+                if (Elapsed >= TotalCue)
+                {
+                    LockData.State = EPlaypenLockState::AwaitingInput;
+                    LockData.CurrentHighlightIndex = INDEX_NONE;
+                    LockData.PhaseStartedAt = Time;
+                    OnLockDataUpdated();
+                    ForceNetUpdate();
+                }
+                else
+                {
+                    const int32 Step = FMath::Clamp(FMath::FloorToInt32(Elapsed / HousePlaypenTiming::CueStepSeconds),
+                        0, FMath::Max(0, LockData.Sequence.Num() - 1));
+                    const double InStep = Elapsed - Step * HousePlaypenTiming::CueStepSeconds;
+                    const int8 NewHighlight = (InStep < HousePlaypenTiming::CueOnSeconds) ? static_cast<int8>(Step) : INDEX_NONE;
+                    if (NewHighlight != LockData.CurrentHighlightIndex)
+                    {
+                        LockData.CurrentHighlightIndex = NewHighlight;
+                        OnLockDataUpdated();
+                        ForceNetUpdate();
+                    }
+                }
+            }
+            else if (Time - LockData.PhaseStartedAt > HousePlaypenTiming::InputWindowSeconds)
+            {
+                ResetPuzzle();
+            }
+            break;
+
+        case EPlaypenLockState::CooldownPenalty:
+            if (IsValid(LockData.ActiveRescuer) && (!LockData.ActiveRescuer->CanSolveCage() || !CanReach(*LockData.ActiveRescuer, true)))
+            {
+                LockData.ActiveRescuer = nullptr;
+                ForceNetUpdate();
+            }
+            if (!HasPrisoner())
+            {
+                ResetPuzzle();
+            }
+            else if (Time >= LockData.LockoutEndTime)
+            {
+                if (IsValid(LockData.ActiveRescuer) && LockData.ActiveRescuer->CanSolveCage() && CanReach(*LockData.ActiveRescuer, true))
+                {
+                    StartNewSequence(Time);
+                    OnLockDataUpdated();
+                    ForceNetUpdate();
+                }
+                else
+                {
+                    ResetPuzzle();
+                }
+            }
+            break;
+
+        case EPlaypenLockState::UnlockedBurst:
+            if (Time - LockData.PhaseStartedAt >= HousePlaypenTiming::UnlockBurstSeconds)
+            {
+                ResetPuzzle();
+            }
+            break;
+
+        default:
+            break;
+        }
     }
+
     if (GetNetMode() == NM_DedicatedServer)
     {
         return;
     }
-    const double OpenTime = GateOpenedAt > 0.0 ? ServerTime - GateOpenedAt : 3.0;
-    const double GateLift = FMath::SmoothStep(0.0, static_cast<double>(HousePlaypenTiming::GateRise), OpenTime) *
-        (1.0 - FMath::SmoothStep(1.55, 2.18, OpenTime));
+
+    const double LocalNow = ClientLocalNow();
+    const double OpenTime = LocalUnlockAt > -50.0 ? LocalNow - LocalUnlockAt : 5.0;
+    const double GateLift = (OpenTime >= 0.0 && OpenTime < 2.25)
+        ? FMath::SmoothStep(0.0, static_cast<double>(HousePlaypenTiming::GateRise), OpenTime) *
+          (1.0 - FMath::SmoothStep(1.55, 2.18, OpenTime))
+        : 0.0;
     GateVisual->SetRelativeLocation({0, 0, 165 * GateLift});
 
-    const FHouseLockVisual Visual = LockVisual(ServerTime);
+    const FHouseLockVisual Visual = LockVisual(LocalNow);
+    const double LockShake = Visual.ShakeOffset * 2.4;
     for (int32 Index = 0; Index < NoteMaterials.Num(); ++Index)
     {
         UStaticMeshComponent* Button = NoteButtons[Index];
-        const float Pulse = Visual.Note == Index + 1 ? Visual.Pulse : 0.f;
-        Button->SetRelativeLocation({161 - 3.5 * Pulse, (Index - 1) * 31.0, 90});
-        Button->SetRelativeScale3D({.07, .20 + .025 * Pulse, .15 + .023 * Pulse});
+        const float Pulse = Visual.ActiveNote == Index + 1 ? Visual.Pulse : 0.f;
+        Button->SetRelativeLocation({161 - 3.8 * Pulse, (Index - 1) * 31.0 + LockShake, 92});
+        Button->SetRelativeScale3D({.07, .20 + .035 * Pulse, .15 + .030 * Pulse});
         if (UMaterialInstanceDynamic* Material = NoteMaterials[Index])
         {
             const FLinearColor& Color = NoteColor(Index);
-            const FLinearColor Flash = Visual.bWrong ? FLinearColor(1.f, .08f, .10f) : Color;
-            Material->SetVectorParameterValue(TEXT("Color"), FMath::Lerp(Color * .46f, Flash, Pulse));
-            Material->SetScalarParameterValue(TEXT("Roughness"), .58f);
+            const FLinearColor Flash = Visual.bWrong ? WrongFlashColor : (Color * 2.2f);
+            Material->SetVectorParameterValue(TEXT("Color"), FMath::Lerp(Color * .42f, Flash, Pulse));
+            Material->SetScalarParameterValue(TEXT("Roughness"), Pulse > 0.2f ? .25f : .58f);
         }
     }
-    if (UnlockSound && GateOpenedAt > LastHeardUnlock && OpenTime >= 0.0 && OpenTime < .45)
+
+    const int32 ActivePipCount = Visual.SequenceLength;
+    for (int32 Index = 0; Index < ProgressPips.Num(); ++Index)
     {
-        LastHeardUnlock = GateOpenedAt;
-        UGameplayStatics::PlaySoundAtLocation(this, UnlockSound,
-            GetActorTransform().TransformPosition(LockPosition), .65f);
+        UStaticMeshComponent* Pip = ProgressPips[Index];
+        const bool bPipVisible = Index < ActivePipCount;
+        if (Pip->IsVisible() != bPipVisible)
+        {
+            Pip->SetVisibility(bPipVisible);
+        }
+        if (!bPipVisible)
+        {
+            continue;
+        }
+        const double SpreadY = (Index - (ActivePipCount - 1) * 0.5) * 15.0;
+        Pip->SetRelativeLocation({160, SpreadY + LockShake, 75});
+        if (UMaterialInstanceDynamic* Mat = PipMaterials[Index])
+        {
+            FLinearColor PipColor(0.14f, 0.16f, 0.22f);
+            if (Visual.State == EPlaypenLockState::UnlockedBurst)
+            {
+                PipColor = GoldFlashColor * 1.8f;
+            }
+            else if (Visual.State == EPlaypenLockState::CooldownPenalty)
+            {
+                PipColor = WrongFlashColor * 1.4f;
+            }
+            else if (Visual.State == EPlaypenLockState::ShowingCues && Index == Visual.CurrentHighlightIndex)
+            {
+                const int32 NoteIdx = LockData.Sequence.IsValidIndex(Index) ? (LockData.Sequence[Index] - 1) : 0;
+                PipColor = NoteColor(NoteIdx) * 1.9f;
+            }
+            else if (Index < Visual.Progress)
+            {
+                PipColor = GoldFlashColor * 1.6f;
+            }
+            Mat->SetVectorParameterValue(TEXT("Color"), PipColor);
+            Mat->SetScalarParameterValue(TEXT("Roughness"), .38f);
+        }
     }
 
-    const double Elapsed = ServerTime - Puzzle.StartedAt;
-    if (!IsValid(Puzzle.Solver) || !Puzzle.Solver->IsLocallyControlled() || !NoteSound)
+    const bool bShowBurst = OpenTime >= 0.0 && OpenTime < BurstDurationSeconds;
+    for (int32 Index = 0; Index < BurstParticles.Num(); ++Index)
     {
-        return;
-    }
-    if (LockPress.At > LastHeardPress && ServerTime - LockPress.At < .32)
-    {
-        LastHeardPress = LockPress.At;
-        const float Pitch = LockPress.bCorrect ? 0.82f + LockPress.Note * 0.18f : .6f;
-        UGameplayStatics::PlaySound2D(this, NoteSound, .48f, Pitch);
-    }
-    if (Elapsed >= 0.0 && Elapsed < StudySeconds)
-    {
-        const int32 Index = FMath::FloorToInt(Elapsed / CueSeconds);
-        if (LastCueStart != Puzzle.StartedAt || LastCueIndex != Index)
+        UStaticMeshComponent* Particle = BurstParticles[Index];
+        if (Particle->IsVisible() != bShowBurst)
         {
-            LastCueStart = Puzzle.StartedAt;
-            LastCueIndex = Index;
-            const float Pitch = 0.82f + GetNote(Index) * 0.18f;
-            UGameplayStatics::PlaySound2D(this, NoteSound, 0.65f, Pitch);
+            Particle->SetVisibility(bShowBurst);
+        }
+        if (bShowBurst)
+        {
+            const float T = static_cast<float>(OpenTime);
+            const float Fraction = T / BurstDurationSeconds;
+            const float Angle = (Index / static_cast<float>(BurstParticleCount)) * 2.f * PI + 0.3f * (Index % 3);
+            const float ForwardSpeed = 95.f + (Index % 4) * 38.f;
+            const float SideSpeed = FMath::Sin(Angle) * (85.f + (Index % 3) * 28.f);
+            const float UpSpeed = 165.f + (Index % 5) * 32.f;
+            const FVector LocalOffset(
+                ForwardSpeed * T * 0.65f + FMath::Cos(Angle) * 35.f * T,
+                SideSpeed * T,
+                UpSpeed * T - 240.f * T * T);
+            const float Scale = FMath::Max(0.01f, 0.065f * (1.f - Fraction * Fraction));
+            Particle->SetRelativeLocation(LockPosition + LocalOffset);
+            Particle->SetRelativeRotation(FRotator(T * 260.f + Index * 35.f, T * 310.f, T * 190.f));
+            Particle->SetRelativeScale3D(FVector(Scale));
         }
     }
 }
@@ -452,7 +983,6 @@ void AHouseCage::Tick(float DeltaSeconds)
 void AHouseCage::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-    DOREPLIFETIME(AHouseCage, Puzzle);
-    DOREPLIFETIME(AHouseCage, LockPress);
+    DOREPLIFETIME(AHouseCage, LockData);
     DOREPLIFETIME(AHouseCage, GateOpenedAt);
 }

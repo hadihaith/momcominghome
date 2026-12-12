@@ -165,7 +165,7 @@ IOnlineSessionPtr UHouseGameInstance::GetSessions()
 
 void UHouseGameInstance::HostLobby()
 {
-    if (Operation != EOperation::Idle || GetWorld()->GetNetMode() != NM_Standalone)
+    if (Operation != EOperation::Idle || !GetWorld() || GetWorld()->GetNetMode() != NM_Standalone)
     {
         return;
     }
@@ -214,7 +214,7 @@ void UHouseGameInstance::HostLobby()
 
 void UHouseGameInstance::FindLobbies()
 {
-    if (Operation != EOperation::Idle || GetWorld()->GetNetMode() != NM_Standalone)
+    if (Operation != EOperation::Idle || !GetWorld() || GetWorld()->GetNetMode() != NM_Standalone)
     {
         return;
     }
@@ -247,7 +247,7 @@ void UHouseGameInstance::FindLobbies()
 
 void UHouseGameInstance::JoinLobby(int32 Index)
 {
-    if (Operation != EOperation::Idle || GetWorld()->GetNetMode() != NM_Standalone ||
+    if (Operation != EOperation::Idle || !GetWorld() || GetWorld()->GetNetMode() != NM_Standalone ||
         !Search || !Search->SearchResults.IsValidIndex(Index))
     {
         return;
@@ -300,7 +300,7 @@ void UHouseGameInstance::JoinResult(FOnlineSessionSearchResult Result)
 
 void UHouseGameInstance::InviteFriends()
 {
-    if (bUsingLan || GetWorld()->GetNetMode() != NM_ListenServer)
+    if (bUsingLan || !GetWorld() || GetWorld()->GetNetMode() != NM_ListenServer)
     {
         return;
     }
@@ -475,6 +475,10 @@ void UHouseGameInstance::LeaveLobby()
 
 void UHouseGameInstance::OnCreated(FName SessionName, bool bSuccess)
 {
+    if (SessionName != NAME_GameSession || Operation != EOperation::Hosting || !Sessions)
+    {
+        return;
+    }
     UE_LOG(LogTemp, Display, TEXT("Mom's Coming Home %s lobby creation: %s"), bUsingLan ? TEXT("LAN") : TEXT("Steam"),
         bSuccess ? TEXT("succeeded") : TEXT("failed"));
     if (bSuccess && !bUsingLan)
@@ -494,6 +498,10 @@ void UHouseGameInstance::OnCreated(FName SessionName, bool bSuccess)
 
 void UHouseGameInstance::OnFound(bool bSuccess)
 {
+    if (Operation != EOperation::Searching || !Search)
+    {
+        return;
+    }
     Search->SearchResults.RemoveAll([](const FOnlineSessionSearchResult& Result) { return !IsHouseLobby(Result); });
     bPublicSearchSucceeded = bSuccess;
     UE_LOG(LogTemp, Display, TEXT("Mom's Coming Home %s lobby search: %s, %d compatible lobbies"),
@@ -568,6 +576,10 @@ void UHouseGameInstance::OnFriendsRead(int32, bool bSuccess, const FString& List
 
 void UHouseGameInstance::FindNextFriendLobby()
 {
+    if (Operation != EOperation::SearchingFriend || !Search || !Sessions)
+    {
+        return;
+    }
     if (FriendsToSearch.IsEmpty() || PendingInvite)
     {
         CompleteSearch();
@@ -580,6 +592,10 @@ void UHouseGameInstance::FindNextFriendLobby()
 
 void UHouseGameInstance::OnFriendLobbyFound(int32, bool bSuccess, const TArray<FOnlineSessionSearchResult>& Results)
 {
+    if (Operation != EOperation::SearchingFriend || !Search)
+    {
+        return;
+    }
     if (bSuccess)
     {
         for (const FOnlineSessionSearchResult& Result : Results)
@@ -603,13 +619,20 @@ void UHouseGameInstance::OnFriendLobbyFound(int32, bool bSuccess, const TArray<F
             }
         }
     }
-    GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateUObject(this, &ThisClass::FindNextFriendLobby));
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateUObject(this, &ThisClass::FindNextFriendLobby));
+    }
 }
 
 void UHouseGameInstance::CompleteSearch()
 {
     FinishOperation();
     FriendsToSearch.Reset();
+    if (!Search)
+    {
+        return;
+    }
     Search->SearchResults.StableSort([this](const FOnlineSessionSearchResult& A, const FOnlineSessionSearchResult& B)
     {
         return FriendLobbyIds.Contains(A.GetSessionIdStr()) && !FriendLobbyIds.Contains(B.GetSessionIdStr());
@@ -637,6 +660,10 @@ void UHouseGameInstance::CompleteSearch()
 
 void UHouseGameInstance::OnJoined(FName SessionName, EOnJoinSessionCompleteResult::Type Result)
 {
+    if (SessionName != NAME_GameSession || Operation != EOperation::Joining || !Sessions)
+    {
+        return;
+    }
     FString Address;
     const bool bHasAddress = Result == EOnJoinSessionCompleteResult::Success &&
         Sessions->GetResolvedConnectString(SessionName, Address);
@@ -809,6 +836,10 @@ void UHouseGameInstance::ReturnToMenu()
 
 void UHouseGameInstance::OnDestroyed(FName SessionName, bool bSuccess)
 {
+    if (SessionName != NAME_GameSession || (Operation != EOperation::Leaving && Operation != EOperation::Recovering))
+    {
+        return;
+    }
     const bool bRecovering = Operation == EOperation::Recovering;
     FinishOperation();
     if (bSuccess)

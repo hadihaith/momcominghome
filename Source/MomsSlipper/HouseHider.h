@@ -135,9 +135,14 @@ public:
     bool KnockDown();
     bool PickUp(AHouseSeeker& Mom);
     bool EnterCage(const FVector& WorldFloor, const FTransform& CageTransform);
-    bool LeaveCage(const FVector& WorldFloor);
+    bool LeaveCage(const FVector& WorldFloor, bool bIgnorePawns = false);
     void RecoverFromBonk();
     bool CanSolveCage() const;
+    bool HasJailbreakGrace() const;
+    float GetJailbreakGraceRemaining() const;
+    float GetDodgeRollCooldownRemaining() const;
+    float GetRagdollCooldownRemaining() const;
+    bool CanMantleNow() const;
     void PlayLockPress();
     virtual bool CanCrouch() const override;
 
@@ -146,6 +151,9 @@ public:
 
     UPROPERTY(Replicated)
     double KnockdownEndsAt = 0.0;
+
+    UPROPERTY(ReplicatedUsing = OnRep_JailbreakGrace, BlueprintReadOnly, Category = "Playpen")
+    double JailbreakGraceEndsAt = 0.0;
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
@@ -174,27 +182,40 @@ private:
     void Emote3();
     void Emote4();
     void Emote5();
+    void CancelRescue();
+    void GamepadRescueNote1();
+    void GamepadRescueNote2();
+    void GamepadRescueNote3();
+    void SubmitGamepadRescue(uint8 Note);
     void DodgeRoll();
     void StartCrouch();
     void StopCrouch();
     void UpdateCrouchAnimation();
+    void UpdateLocomotionPlayRate(float DeltaSeconds);
     bool StartDodgeRoll();
     void OnDodgeRollEnded(UAnimMontage* Montage, bool bInterrupted);
     void StopEmoteSlot();
     void SetRagdoll(bool bEnabled);
+    bool FindRagdollRecoveryLocation(FVector& OutLocation) const;
     void UpdateRagdoll(float DeltaSeconds);
     bool FindMantle(FHitResult& Wall, FVector& Floor) const;
     void FinishMantle();
     void UpdateDust(float DeltaSeconds);
     void ClearDust();
-    bool CanStandAt(const FVector& Location) const;
+    bool CanStandAt(const FVector& Location, bool bIgnorePawns = false) const;
+    FVector ResolveFloorExit(const FVector& RawExit, const AActor* IgnoredActor) const;
     void SetDetention(EHouseDetention NewState);
+    void ApplyMovementSpeed();
+    void EndJailbreakGrace();
     void QueueBabyMotion(EHouseBabyMotion Kind, const FVector& From, const FVector& OverRail = FVector::ZeroVector);
     FVector GetBabyVisualCenter() const;
     void UpdatePlaypenAnimation();
 
     UFUNCTION()
     void OnRep_Detention();
+
+    UFUNCTION()
+    void OnRep_JailbreakGrace();
 
     UFUNCTION(Server, Reliable)
     void ServerToggleRagdoll();
@@ -282,10 +303,16 @@ private:
     TWeakObjectPtr<AHouseSeeker> Carrier;
     FVector MantleFloor = FVector::ZeroVector;
     FVector LastStandingLocation = FVector::ZeroVector;
+    TOptional<FVector> LastGroundedLocation;
     FVector HideAnimStartOffset = FVector::ZeroVector;
     double RagdollUntil = 0;
+    double RagdollWobbleUntil = 0;
     double DodgeRollUntil = 0;
     double BufferedDodgeTime = -1.0;
+    double LocalJailbreakGraceUntil = -1.0;
+    double LocalDodgeRollUntil = -1.0;
+    double LocalRagdollCooldownUntil = -1.0;
+    float LocomotionRate = 1.f;
     int32 AppliedSkinIndex = INDEX_NONE;
     float DustSeconds = 0;
     float HideAnimTimer = 0.f;
@@ -296,4 +323,5 @@ private:
     bool bHardLandingPending = false;
     FTimerHandle MantleTimer;
     FTimerHandle KnockdownTimer;
+    FTimerHandle JailbreakGraceTimer;
 };

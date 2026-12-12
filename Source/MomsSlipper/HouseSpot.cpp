@@ -54,7 +54,7 @@ AHouseSpot::AHouseSpot()
 void AHouseSpot::OnConstruction(const FTransform& Transform)
 {
     Super::OnConstruction(Transform);
-    Label->SetText(FText::FromString(SpotName));
+    Label->SetText(FText::AsCultureInvariant(SpotName));
     const FVector HalfSize = HitBox->GetUnscaledBoxExtent();
     BaseLabelLocation = FVector(-HalfSize.X - 4, 0, HalfSize.Z + 9);
     Label->SetRelativeLocation(BaseLabelLocation);

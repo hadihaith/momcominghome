@@ -19,7 +19,9 @@
 #include "HouseGameMode.h"
 #include "HouseGameState.h"
 #include "HouseHider.h"
+#include "HouseControlsHudWidget.h"
 #include "HouseLobbyWidget.h"
+#include "HouseLullabyLockWidget.h"
 #include "HousePlayerState.h"
 #include "HouseProp.h"
 #include "HouseSeeker.h"
@@ -109,6 +111,22 @@ void AHouseHUD::Tick(float DeltaSeconds)
     {
         return;
     }
+    if (!ControlsWidget)
+    {
+        if (ULocalPlayer* Local = PlayerOwner->GetLocalPlayer(); Local && Local->ViewportClient)
+        {
+            SAssignNew(ControlsWidget, SHouseControlsHudWidget).OwnerHUD(this);
+            Local->ViewportClient->AddViewportWidgetForPlayer(Local, ControlsWidget.ToSharedRef(), 4);
+        }
+    }
+    if (!LockWidget)
+    {
+        if (ULocalPlayer* Local = PlayerOwner->GetLocalPlayer(); Local && Local->ViewportClient)
+        {
+            SAssignNew(LockWidget, SHouseLullabyLockWidget).OwnerHUD(this);
+            Local->ViewportClient->AddViewportWidgetForPlayer(Local, LockWidget.ToSharedRef(), 5);
+        }
+    }
     const UWorld* World = GetWorld();
     const AHouseGameState* State = World ? World->GetGameState<AHouseGameState>() : nullptr;
     const bool bShouldShow = State && State->Round.Phase == EHousePhase::Lobby;
@@ -157,6 +175,24 @@ void AHouseHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
             Viewport->RemoveViewportWidgetForPlayer(Local, LobbyWidget.ToSharedRef());
         }
         LobbyWidget.Reset();
+    }
+    if (LockWidget.IsValid())
+    {
+        ULocalPlayer* Local = PlayerOwner ? PlayerOwner->GetLocalPlayer() : nullptr;
+        if (UGameViewportClient* Viewport = Local ? Local->ViewportClient.Get() : nullptr)
+        {
+            Viewport->RemoveViewportWidgetForPlayer(Local, LockWidget.ToSharedRef());
+        }
+        LockWidget.Reset();
+    }
+    if (ControlsWidget.IsValid())
+    {
+        ULocalPlayer* Local = PlayerOwner ? PlayerOwner->GetLocalPlayer() : nullptr;
+        if (UGameViewportClient* Viewport = Local ? Local->ViewportClient.Get() : nullptr)
+        {
+            Viewport->RemoveViewportWidgetForPlayer(Local, ControlsWidget.ToSharedRef());
+        }
+        ControlsWidget.Reset();
     }
     Super::EndPlay(EndPlayReason);
 }
@@ -322,9 +358,9 @@ void AHouseHUD::UpdateLobbyDiorama(bool bShow)
     };
 
     SpawnPoser(DioramaMomMesh, DioramaMomAnim, FVector(-847, 515, 4), -63.f, 1.5f, true, 0);
-    SpawnPoser(DioramaKidMesh, DioramaKidDeadAnim, FVector(-578, 25, 5), -36.f, .55f, false, 0);
-    SpawnPoser(DioramaKidMesh, DioramaKidSnackAnim, FVector(-795, 105, 264), -56.f, .55f, false, 1);
-    SpawnPoser(DioramaKidMesh, DioramaKidPeekAnim, FVector(-900, 749, 4), -77.f, .55f, false, 2);
+    SpawnPoser(DioramaKidMesh, DioramaKidDeadAnim, FVector(-578, 25, 5), -36.f, .70f, false, 0);
+    SpawnPoser(DioramaKidMesh, DioramaKidSnackAnim, FVector(-795, 105, 264), -56.f, .70f, false, 1);
+    SpawnPoser(DioramaKidMesh, DioramaKidPeekAnim, FVector(-900, 749, 4), -77.f, .70f, false, 2);
     auto StageLight = [this, World](const FVector& Location, const FVector& Target, FLinearColor Color, float Intensity)
     {
         FActorSpawnParameters Params;
@@ -420,6 +456,42 @@ EHouseLobbyView AHouseHUD::GetLobbyView() const
     const UWorld* World = GetWorld();
     return World && World->GetNetMode() == NM_Standalone && !World->IsPlayInEditor()
         ? EHouseLobbyView::Title : EHouseLobbyView::Connected;
+}
+
+const AHouseHUD::FPlaypenPrompt& AHouseHUD::GetPlaypenPrompt(AHouseHider& Kid)
+{
+    const bool bCanSolve = Kid.CanSolveCage();
+    const double Now = GetWorld()->GetRealTimeSeconds();
+    if (PlaypenPromptKid.Get() == &Kid && PlaypenPromptDetention == Kid.Detention &&
+        bPlaypenPromptCanSolve == bCanSolve && Now < NextPlaypenPromptUpdate)
+    {
+        return PlaypenPrompt;
+    }
+
+    PlaypenPromptKid = &Kid;
+    PlaypenPromptDetention = Kid.Detention;
+    bPlaypenPromptCanSolve = bCanSolve;
+    NextPlaypenPromptUpdate = Now + .08;
+    PlaypenPrompt = {};
+
+    AHouseCage* Cage = nullptr;
+    if (Kid.Detention == EHouseDetention::Caged)
+    {
+        Cage = AHouseCage::FindAny(GetWorld());
+    }
+    else if (bCanSolve)
+    {
+        Cage = AHouseCage::FindActiveFor(Kid);
+        PlaypenPrompt.bSolving = Cage != nullptr;
+        if (!Cage)
+        {
+            Cage = AHouseCage::FindReachable(Kid);
+        }
+    }
+
+    PlaypenPrompt.Cage = Cage;
+    PlaypenPrompt.PrisonerCount = Cage ? Cage->GetPrisonerCount() : 0;
+    return PlaypenPrompt;
 }
 
 void AHouseHUD::DrawHUD()
@@ -526,104 +598,26 @@ void AHouseHUD::DrawHider(AHouseHider* Hider)
     const float Footer = Canvas->ClipY - 70 * Scale;
     const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
     const double ServerNow = State->GetServerWorldTimeSeconds();
-    if (Hider->Detention != EHouseDetention::Free)
+    if (Hider->Detention == EHouseDetention::Downed || Hider->Detention == EHouseDetention::Carried)
     {
-        FString Message;
         const float TimeLeft = static_cast<float>(Hider->KnockdownEndsAt - ServerNow);
-        if (Hider->Detention == EHouseDetention::Caged)
-        {
-            Message = TEXT("LOCKED IN THE PLAYPEN   A free baby needs to play Lullaby Lock");
-        }
-        else
-        {
-            const int32 Seconds = FMath::Max(0, FMath::CeilToInt(TimeLeft));
-            Message = Hider->Detention == EHouseDetention::Downed
-                ? FString::Printf(TEXT("BONKED   Back on your feet in %ds"), Seconds)
-                : FString::Printf(TEXT("MOM PICKED YOU UP   %ds until you wriggle free"), Seconds);
-        }
+        const int32 Seconds = FMath::Max(0, FMath::CeilToInt(TimeLeft));
+        const FString Message = Hider->Detention == EHouseDetention::Downed
+            ? FString::Printf(TEXT("BONKED   Back on your feet in %ds"), Seconds)
+            : FString::Printf(TEXT("MOM PICKED YOU UP   %ds until you wriggle free"), Seconds);
         constexpr float Width = 510.f;
         const float X = (Canvas->ClipX - Width * Scale) * .5f;
         DrawRect(Ink, X, Footer - 8 * Scale, Width * Scale, 44 * Scale);
         Center(Message, Footer + 3 * Scale, 1.10f, Yellow);
-        if (Hider->Detention != EHouseDetention::Caged)
-        {
-            const float Ratio = FMath::Clamp(TimeLeft / HousePlaypenTiming::Knockdown, 0.f, 1.f);
-            const float Urgency = TimeLeft < 4.f ? .58f + .42f * FMath::Sin(Now * 9.f) : 0.f;
-            DrawRect(FMath::Lerp(Yellow, Rose, Urgency), X, Footer + 31 * Scale, Width * Scale * Ratio, 5 * Scale);
-        }
+        const float Ratio = FMath::Clamp(TimeLeft / HousePlaypenTiming::Knockdown, 0.f, 1.f);
+        const float Urgency = TimeLeft < 4.f ? .58f + .42f * FMath::Sin(Now * 9.f) : 0.f;
+        DrawRect(FMath::Lerp(Yellow, Rose, Urgency), X, Footer + 31 * Scale, Width * Scale * Ratio, 5 * Scale);
         return;
     }
-    if (Hider->CanSolveCage())
+    if (Hider->Detention == EHouseDetention::Caged)
     {
-        if (const AHouseCage* Cage = AHouseCage::FindReachable(*Hider); Cage && Cage->HasPrisoner())
-        {
-            const FHouseLockVisual Visual = Cage->LockVisual(ServerNow);
-            const float Middle = Canvas->ClipX * .5f;
-            const float Top = Footer - 108 * Scale;
-            DrawRect(Ink, Middle - 204 * Scale, Top, 408 * Scale, 137 * Scale);
-            Center(TEXT("LULLABY LOCK"), Top + 8 * Scale, 1.24f, Cream);
-            Center(Cage->PuzzlePrompt(*Hider, ServerNow), Top + 36 * Scale, 1.04f, Visual.bWrong ? Rose : Cream);
-            const TCHAR* const Labels[] = {TEXT("1  Moon"), TEXT("2  Star"), TEXT("3  Cloud")};
-            for (int32 Index = 0; Index < UE_ARRAY_COUNT(Labels); ++Index)
-            {
-                const FLinearColor& Color = AHouseCage::NoteColor(Index);
-                const float Pulse = Visual.Note == Index + 1 ? Visual.Pulse : 0.f;
-                const FLinearColor Flash = Visual.bWrong ? Rose : Color;
-                const float X = Middle + (Index * 128 - 186) * Scale;
-                const float Y = Top + (66.f + 3.f * Pulse) * Scale;
-                DrawRect(FMath::Lerp(Color * .17f, Flash, Pulse * .82f), X, Y, 116 * Scale, 38 * Scale);
-                DrawRect(FMath::Lerp(Color * .55f, Flash, Pulse), X, Y + 35 * Scale, 116 * Scale, 3 * Scale);
-                Text(Labels[Index], X + 12 * Scale, Y + 7 * Scale, 1.06f, Cream);
-            }
-            for (int32 Index = 0; Index < 4; ++Index)
-            {
-                const FLinearColor Color = Index < Visual.Progress ? Yellow : FLinearColor(.18f, .22f, .31f);
-                DrawRect(Color, Middle + (Index * 30 - 57) * Scale, Top + 119 * Scale, 24 * Scale, 5 * Scale);
-            }
-            return;
-        }
+        return;
     }
-
-    DrawRect(Ink, 26 * Scale, Footer, 565 * Scale, 45 * Scale);
-    Text(TEXT("Space Parkour   Ctrl Crouch   C Roll   R Faint   1-5 Emotes   V Mic"), 39 * Scale, Footer + 10 * Scale, .95f, Cream);
-
-    FString Prompt;
-    if (Hider->HideSpot)
-    {
-        Prompt = FString::Printf(TEXT("%s    E  Escape"), *Hider->HideSpot->SpotName);
-        if (Hider->HideSpot->bDusty)
-        {
-            const float Y = Canvas->ClipY * .67f;
-            const float X = Canvas->ClipX * .5f - 104 * Scale;
-            DrawRect(Ink, X, Y, 208 * Scale, 38 * Scale);
-            DrawRect(Rose, X, Y + 33 * Scale, Hider->DustPercent * 2.08f * Scale, 5 * Scale);
-            Center(TEXT("DUST"), Y + 7 * Scale, 1.f, Cream);
-            if (Hider->SneezeKey)
-            {
-                const TCHAR Key = TEXT("FGH")[FMath::Clamp<int32>(Hider->SneezeKey, 1, 3) - 1];
-                const float BounceY = FMath::Abs(FMath::Sin(Now * 14.f)) * 7.f * Scale;
-                Center(FString::Printf(TEXT("DON'T SNEEZE!! PRESS [ %c ]"), Key), Y - 45 * Scale - BounceY, 1.55f, Rose);
-            }
-        }
-    }
-    else if (Hider->bRagdoll)
-    {
-        Prompt = TEXT("R  Stop being dramatic (Get up)");
-    }
-    else if (const AHouseSpot* Spot = Hider->FindNearbySpot())
-    {
-        Prompt = FString::Printf(TEXT("E  Dive into %s"), *Spot->SpotName);
-    }
-
-    if (State->Round.Phase == EHousePhase::Chaos && !Hider->bUsedSabotage && !Hider->bRagdoll && !Hider->HideSpot)
-    {
-        if (const AHouseProp* Prop = Hider->FindNearbyProp())
-        {
-            const FString Sabotage = FString::Printf(TEXT("Q  YEET %s"), *Prop->PropName);
-            Prompt = Prompt.IsEmpty() ? Sabotage : Prompt + TEXT("     ") + Sabotage;
-        }
-    }
-    Center(Prompt, Footer - 61 * Scale, 1.25f, Yellow);
 }
 
 void AHouseHUD::DrawSeeker(AHouseSeeker* Seeker, double ServerNow)
@@ -634,31 +628,31 @@ void AHouseHUD::DrawSeeker(AHouseSeeker* Seeker, double ServerNow)
     DrawRect(Cream, MidX - 6, MidY - 1, 12, 2);
     DrawRect(Cream, MidX - 1, MidY - 6, 2, 12);
 
-    const float Footer = Canvas->ClipY - 70 * Scale;
-    DrawRect(Ink, 26 * Scale, Footer, 390 * Scale, 45 * Scale);
-    const TCHAR* Status = Seeker->Slipper && !Seeker->Slipper->bInFlight ? TEXT("LMB  Launch Tactical Slipper     V  Yell at Kids") : TEXT("Slipper in orbit...");
-    if (Seeker->CarriedKid)
-    {
-        Status = TEXT("Carry the baby to the living room playpen");
-        const bool bAtGate = AHouseCage::FindReachable(*Seeker) != nullptr;
-        const int32 Seconds = FMath::Max(0, FMath::CeilToInt(Seeker->CarriedKid->KnockdownEndsAt - ServerNow));
-        Center(FString::Printf(TEXT("%s   %ds"), bAtGate ? TEXT("E  Put baby in playpen") : TEXT("Reach the lock side of the playpen"),
-            Seconds), Footer - 50 * Scale, 1.2f, Yellow);
-    }
-    else if (Seeker->StunnedUntil <= ServerNow && Seeker->FindDownedKid())
-    {
-        Center(TEXT("E  Pick up bonked baby"), Footer - 50 * Scale, 1.2f, Yellow);
-    }
     if (Seeker->StunnedUntil > ServerNow)
     {
-        Status = TEXT("Mom passed out from whiffing!");
         const FString StunText = FString::Printf(TEXT("MOM PASSED OUT! GETTING UP IN %.1fs"), Seeker->StunnedUntil - ServerNow);
         float StunW = 0.f, StunH = 0.f;
         GetTextSize(StunText, StunW, StunH, GEngine->GetMediumFont(), 1.4f * Scale);
         const float ShakeX = FMath::Sin(Now * 42.f) * 5.f * Scale;
         Text(StunText, (Canvas->ClipX - StunW) * 0.5f + ShakeX, MidY + 45 * Scale, 1.4f, Rose);
     }
-    Text(Status, 39 * Scale, Footer + 10 * Scale, 1.f, Cream);
+
+    if (const AHouseCage* Cage = AHouseCage::FindAny(GetWorld()); Cage && Cage->HasActiveMomAlert(Now))
+    {
+        const float ShakeX = FMath::Sin(Now * 38.f) * 4.f * Scale;
+        const FString AlertText = TEXT("! PLAYPEN ALARM ! SOMEONE JAMMED THE LOCK !");
+        float AlertW = 0.f, AlertH = 0.f;
+        GetTextSize(AlertText, AlertW, AlertH, GEngine->GetMediumFont(), 1.15f * Scale);
+        DrawRect(Ink, MidX - AlertW * 0.5f - 16.f * Scale + ShakeX, 118.f * Scale, AlertW + 32.f * Scale, AlertH + 14.f * Scale);
+        Text(AlertText, MidX - AlertW * 0.5f + ShakeX, 125.f * Scale, 1.15f, Rose);
+
+        FVector2D Point;
+        if (PlayerOwner->ProjectWorldLocationToScreen(Cage->GetLockWorldLocation() + FVector(0, 0, 55), Point))
+        {
+            const float BounceY = FMath::Abs(FMath::Sin(Now * 10.f)) * 8.f * Scale;
+            Text(TEXT("! PLAYPEN !"), Point.X - 48 * Scale, Point.Y - BounceY, 1.25f, Rose);
+        }
+    }
 
     for (TActorIterator<AHouseHider> It(GetWorld()); It; ++It)
     {

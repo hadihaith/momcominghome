@@ -1,4 +1,4 @@
-"""Build the Mom and Kid IK assets and wire the playable role Blueprints in UE 5.8."""
+"""Build the Mom and Kid IK assets and wire the playable role Blueprints in UE 5.9."""
 
 import math
 from pathlib import Path

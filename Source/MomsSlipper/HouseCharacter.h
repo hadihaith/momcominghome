@@ -35,6 +35,7 @@ public:
     USkeletalMeshComponent* GetVisibleBody() const;
     virtual bool HasRetargetedBody() const;
     void InitializeRetargetedBody(USkeletalMeshComponent& Source, USkeletalMeshComponent& Target) const;
+    float GetBodyScale() const { return BaseMeshScale; }
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera")
     TObjectPtr<USpringArmComponent> Boom;
@@ -60,6 +61,13 @@ protected:
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<UStaticMeshComponent>> SkinCosmetics;
+
+    FVector BaseMeshRelativeLocation = FVector::ZeroVector;
+    FRotator BaseMeshRelativeRotation = FRotator(0.f, -90.f, 0.f);
+    float BaseMeshScale = 1.f;
+    float CurrentLeanPitch = 0.f;
+    float CurrentLeanRoll = 0.f;
+    float SquashAlpha = 0.f;
 
 private:
     UPROPERTY(EditDefaultsOnly, Category = "Character Visual")
@@ -107,12 +115,6 @@ private:
     UPROPERTY(EditDefaultsOnly, Category = "Input")
     TObjectPtr<UInputAction> JumpAction;
 
-    FVector BaseMeshRelativeLocation = FVector::ZeroVector;
-    FRotator BaseMeshRelativeRotation = FRotator(0.f, -90.f, 0.f);
-    float BaseMeshScale = 1.f;
-    float CurrentLeanPitch = 0.f;
-    float CurrentLeanRoll = 0.f;
-    float SquashAlpha = 0.f;
     float PreviousYaw = 0.f;
     FVector PreviousVelocity = FVector::ZeroVector;
 };

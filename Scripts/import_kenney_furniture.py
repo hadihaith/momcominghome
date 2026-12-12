@@ -9,7 +9,7 @@ ASSETS = ue.EditorAssetLibrary
 TOOLS = ue.AssetToolsHelpers.get_asset_tools()
 STATIC_MESH_SUBSYS = ue.get_editor_subsystem(ue.StaticMeshEditorSubsystem)
 
-RAW_DIR = Path(r"c:\Users\hadi\Documents\hns\Saved\KenneyFurnitureRaw")
+RAW_DIR = Path(ue.Paths.convert_relative_path_to_full(ue.Paths.project_saved_dir())) / "KenneyFurnitureRaw"
 DEST_PATH = "/Game/KenneyFurniture"
 BASE_URL = "https://raw.githubusercontent.com/shorepine/kenney/main/3d/furniture"
 

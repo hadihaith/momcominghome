@@ -46,7 +46,7 @@ AHouseCharacter::AHouseCharacter()
     static ConstructorHelpers::FClassFinder<UAnimInstance> Unarmed(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed"));
     if (Manny.Succeeded())
     {
-        GetMesh()->SetSkeletalMesh(Manny.Object);
+        GetMesh()->SetSkeletalMeshAsset(Manny.Object);
     }
     if (Unarmed.Succeeded())
     {
@@ -106,8 +106,9 @@ void AHouseCharacter::SetBodySize(float Size, float Speed)
     Move->InitialPushForceFactor = 600.f;
     Move->StandingDownwardForceScale = bHeavy ? 2.0f : 0.8f;
 
+    BaseEyeHeight = 64.f * Size;
     Boom->SetRelativeLocation(FVector(0, 0, 44 * Size));
-    Boom->TargetArmLength = Size > 1.f ? 400 : 260;
+    Boom->TargetArmLength = Size > 1.f ? 400.f : 295.f;
 }
 
 void AHouseCharacter::BeginPlay()
@@ -182,12 +183,16 @@ void AHouseCharacter::Tick(float DeltaSeconds)
     const FVector Accel = DeltaSeconds > KINDA_SMALL_NUMBER ? (Vel - PreviousVelocity) / DeltaSeconds : FVector::ZeroVector;
     PreviousVelocity = Vel;
     const float ForwardAccel = FVector::DotProduct(Accel, GetActorForwardVector());
-    const float TargetPitch = FMath::Clamp(SpeedRatio * 4.5f + ForwardAccel * 0.002f, -7.f, 7.f);
-    const float TargetRoll = FMath::Clamp(YawRate * 0.025f * (0.35f + 0.65f * SpeedRatio), -11.f, 11.f);
+    const bool bSmall = BaseMeshScale < 1.f;
+    const float MaxPitch = bSmall ? 8.5f : 7.f;
+    const float MaxRoll = bSmall ? 15.f : 11.f;
+    const float CrouchLean = (bSmall && bIsCrouched) ? 7.f : 0.f;
+    const float TargetPitch = FMath::Clamp(SpeedRatio * (bSmall ? 6.f : 4.5f) + ForwardAccel * 0.002f + CrouchLean, -MaxPitch, MaxPitch);
+    const float TargetRoll = FMath::Clamp(YawRate * (bSmall ? 0.032f : 0.025f) * (0.35f + 0.65f * SpeedRatio), -MaxRoll, MaxRoll);
 
-    CurrentLeanPitch = FMath::FInterpTo(CurrentLeanPitch, TargetPitch, DeltaSeconds, 10.f);
-    CurrentLeanRoll = FMath::FInterpTo(CurrentLeanRoll, TargetRoll, DeltaSeconds, 10.f);
-    SquashAlpha = FMath::FInterpTo(SquashAlpha, 0.f, DeltaSeconds, 11.f);
+    CurrentLeanPitch = FMath::FInterpTo(CurrentLeanPitch, TargetPitch, DeltaSeconds, 12.f);
+    CurrentLeanRoll = FMath::FInterpTo(CurrentLeanRoll, TargetRoll, DeltaSeconds, 12.f);
+    SquashAlpha = FMath::FInterpTo(SquashAlpha, 0.f, DeltaSeconds, 12.f);
 
     const float InvXZ = 1.f - SquashAlpha * 0.55f;
     const float StretchZ = 1.f + SquashAlpha;
@@ -208,7 +213,7 @@ void AHouseCharacter::OnJumped_Implementation()
 
 void AHouseCharacter::Landed(const FHitResult& Hit)
 {
-    const float Impact = FMath::Clamp(-GetVelocity().Z / 900.f, 0.08f, 0.28f);
+    const float Impact = FMath::Clamp(-GetVelocity().Z / 720.f, 0.14f, 0.34f);
     Super::Landed(Hit);
     SquashAlpha = -Impact;
 }

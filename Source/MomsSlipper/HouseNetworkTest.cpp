@@ -317,7 +317,7 @@ namespace
                         FVector(0, 0, ServerKid->GetCapsuleComponent()->GetScaledCapsuleHalfHeight())) < FMath::Square(48.f))
                 {
                     SendKey(Kid, EKeys::SpaceBar, IE_Released);
-                    PlaceKid(KidPawn, ServerKid, FVector(-1325, 695, 51));
+                    PlaceKid(KidPawn, ServerKid, FVector(-1325, 695, 65));
                     SendKey(Kid, EKeys::E, IE_Pressed);
                     Next(EStep::Sneeze);
                 }
@@ -368,7 +368,7 @@ namespace
             case EStep::Hit:
                 if (Mom && Mom->Slipper && ServerKid && KidPawn && !ServerKid->HideSpot && !KidPawn->HideSpot)
                 {
-                    PlaceKid(KidPawn, ServerKid, FVector(900, -750, 51));
+                    PlaceKid(KidPawn, ServerKid, FVector(900, -750, 65));
                     const FVector Direction = (ServerKid->GetActorLocation() - Mom->Slipper->GetActorLocation()).GetSafeNormal();
                     Mom->Slipper->Throw(Direction);
                     Next(EStep::ReplicatedCatch);
@@ -399,7 +399,7 @@ namespace
                     Test->TestTrue(TEXT("The original pawn gets up when the timer expires"),
                         FPlatformTime::Seconds() - StepStarted > 18.0);
                     Mom->SetActorLocation(FVector(760, -750, 146), false, nullptr, ETeleportType::TeleportPhysics);
-                    PlaceKid(KidPawn, ServerKid, FVector(900, -750, 51));
+                    PlaceKid(KidPawn, ServerKid, FVector(900, -750, 65));
                     Test->TestTrue(TEXT("Baby can be bonked again after recovery"), Mode->Catch(ServerKid));
                     Mom->HandleCarryInteraction();
                     if (!Test->TestTrue(TEXT("Mom picked up the bonked baby"), Mom->CarriedKid == ServerKid))
@@ -419,7 +419,10 @@ namespace
                 }
                 break;
             case EStep::Caged:
-                if (KidPawn && ServerKid && KidPawn->Detention == EHouseDetention::Caged && KidState->bCaught)
+                if (KidPawn && ServerKid && OtherClientKid &&
+                    KidPawn->Detention == EHouseDetention::Caged &&
+                    OtherClientKid->Detention == EHouseDetention::Caged &&
+                    KidState->bCaught)
                 {
                     Test->TestEqual(TEXT("Only the deposited baby counts as caged"), ServerState->Round.HidersRemaining, 1);
                     Test->TestFalse(TEXT("A caged baby cannot jump out"), ServerKid->CanJump());
@@ -434,38 +437,103 @@ namespace
                     {
                         return true;
                     }
-                    PlaceKid(Friend, Rescuer, Cage->GetActorTransform().TransformPosition({295, 65, 50}));
-                    if (!Test->TestTrue(TEXT("Free baby starts the lock"), Cage->StartPuzzle(*Rescuer)))
-                    {
-                        return true;
-                    }
-                    PuzzleStartedAt = ServerState->GetServerWorldTimeSeconds();
-                    for (int32 Index = 0; Index < 4; ++Index)
-                    {
-                        const FString Cue = Cage->PuzzlePrompt(*Rescuer, PuzzleStartedAt + 0.85 * (Index + 0.25));
-                        Melody[Index] = Cue.EndsWith(TEXT("MOON")) ? 1 : Cue.EndsWith(TEXT("STAR")) ? 2 : 3;
-                    }
-                    Next(EStep::Rescue);
+                    PlaceKid(Friend, Rescuer, Cage->GetActorTransform().TransformPosition({295, 65, 65}));
+                    SendKey(FriendClient, EKeys::E, IE_Pressed);
+                    Next(EStep::RescueWaitCues);
                 }
                 break;
-            case EStep::Rescue:
-                if (ServerState->GetServerWorldTimeSeconds() - PuzzleStartedAt >= 3.6)
+            case EStep::RescueWaitCues:
                 {
-                    AHouseCage* Cage = *TActorIterator<AHouseCage>(Server);
+                    const AHouseCage* ClientCage = AHouseCage::FindAny(Clients[1]);
                     APlayerController* FriendClient = Clients[1]->GetFirstPlayerController();
-                    AHouseHider* Rescuer = FindHider(Server, FriendClient->GetPlayerState<AHousePlayerState>()->GetPlayerId());
-                    for (uint8 Note : Melody)
+                    const AHouseHider* Friend = Cast<AHouseHider>(FriendClient ? FriendClient->GetPawn() : nullptr);
+                    if (ClientCage && Friend)
                     {
-                        Test->TestTrue(TEXT("The lock accepted puzzle input from its outside solver"), Cage->SubmitNote(*Rescuer, Note));
+                        const FHousePlaypenLockData& Data = ClientCage->GetLockData();
+                        if (Data.State == EPlaypenLockState::ShowingCues && Data.ActiveRescuer == Friend)
+                        {
+                            bSawClientShowingCues = true;
+                        }
+                        if (Data.State == EPlaypenLockState::AwaitingInput && Data.ActiveRescuer == Friend && Data.Sequence.Num() == 3)
+                        {
+                            SendKey(FriendClient, EKeys::E, IE_Released);
+                            Test->TestTrue(TEXT("Remote client observed ShowingCues phase before AwaitingInput"), bSawClientShowingCues);
+                            WrongSequenceGeneration = Data.SequenceGenerationId;
+                            const FKey Keys[] = { EKeys::One, EKeys::Two, EKeys::Three };
+                            const uint8 WrongNote = Data.Sequence[0] % 3 + 1;
+                            SendKey(FriendClient, Keys[WrongNote - 1], IE_Pressed);
+                            SendKey(FriendClient, Keys[WrongNote - 1], IE_Released);
+                            Next(EStep::RescueWaitPenalty);
+                        }
                     }
-                    Test->TestEqual(TEXT("Correct sequence frees the captive"), ServerKid->Detention, EHouseDetention::Free);
-                    if (ServerKid->Detention != EHouseDetention::Free)
+                    if (FPlatformTime::Seconds() - StepStarted > 10.0)
                     {
-                        Test->AddInfo(FString::Printf(TEXT("Rescue status: %s. Lock prompt: %s"), *ServerState->Round.LastEvent,
-                            *Cage->PuzzlePrompt(*Rescuer, ServerState->GetServerWorldTimeSeconds())));
+                        Test->AddError(TEXT("Remote client did not start and replicate Lullaby Lock cues via E key."));
+                        return true;
                     }
+                }
+                break;
+            case EStep::RescueWaitPenalty:
+                {
+                    const AHouseCage* ClientCage = AHouseCage::FindAny(Clients[1]);
+                    if (ClientCage && ClientCage->GetLockData().State == EPlaypenLockState::CooldownPenalty &&
+                        ClientCage->GetLockData().LastPressResult == 2)
+                    {
+                        Test->TestTrue(TEXT("Remote wrong note triggered CooldownPenalty on client"), true);
+                        Next(EStep::RescueWaitRetry);
+                    }
+                    else if (FPlatformTime::Seconds() - StepStarted > 6.0)
+                    {
+                        Test->AddError(TEXT("Remote wrong note did not replicate CooldownPenalty."));
+                        return true;
+                    }
+                }
+                break;
+            case EStep::RescueWaitRetry:
+                {
+                    const AHouseCage* ClientCage = AHouseCage::FindAny(Clients[1]);
+                    APlayerController* FriendClient = Clients[1]->GetFirstPlayerController();
+                    const AHouseHider* Friend = Cast<AHouseHider>(FriendClient ? FriendClient->GetPawn() : nullptr);
+                    if (ClientCage && Friend)
+                    {
+                        const FHousePlaypenLockData& Data = ClientCage->GetLockData();
+                        if (Data.SequenceGenerationId > WrongSequenceGeneration &&
+                            Data.State == EPlaypenLockState::AwaitingInput &&
+                            Data.ActiveRescuer == Friend && Data.Sequence.Num() == 3)
+                        {
+                            const FKey Keys[] = { EKeys::One, EKeys::Two, EKeys::Three };
+                            for (uint8 Note : Data.Sequence)
+                            {
+                                SendKey(FriendClient, Keys[FMath::Clamp<int32>(Note, 1, 3) - 1], IE_Pressed);
+                                SendKey(FriendClient, Keys[FMath::Clamp<int32>(Note, 1, 3) - 1], IE_Released);
+                            }
+                            Next(EStep::RescueVerify);
+                        }
+                    }
+                    if (FPlatformTime::Seconds() - StepStarted > 10.0)
+                    {
+                        Test->AddError(TEXT("Lullaby Lock did not recover from cooldown into fresh AwaitingInput on remote client."));
+                        return true;
+                    }
+                }
+                break;
+            case EStep::RescueVerify:
+                if (ServerKid && KidPawn && ServerKid->Detention == EHouseDetention::Free && KidPawn->Detention == EHouseDetention::Free)
+                {
+                    const AHouseCage* ServerCage = AHouseCage::FindAny(Server);
+                    Test->TestFalse(TEXT("Caught status cleared after remote client rescue"), KidState->bCaught);
                     Test->TestEqual(TEXT("Rescue restores the uncaged count"), ServerState->Round.HidersRemaining, 2);
+                    Test->TestTrue(TEXT("Freed baby was placed outside the playpen rails"),
+                        ServerCage && ServerCage->GetActorTransform().InverseTransformPosition(ServerKid->GetActorLocation()).X > 155.0);
+                    Test->TestTrue(TEXT("Freed baby movement and capsule collision restored on owning client"),
+                        KidPawn->GetCharacterMovement()->MovementMode != MOVE_None &&
+                        KidPawn->GetCapsuleComponent()->GetCollisionEnabled() == ECollisionEnabled::QueryAndPhysics);
                     Next(EStep::Results);
+                }
+                else if (FPlatformTime::Seconds() - StepStarted > 6.0)
+                {
+                    Test->AddError(TEXT("Correct remote 1/2/3 sequence did not free the captive across server and client."));
+                    return true;
                 }
                 break;
             case EStep::Results:
@@ -500,7 +568,7 @@ namespace
         {
             Lobby, RoleHandoffToClient, RoleHandoffBackToHost, Glance, Movement, StartGroundedRoll, GroundedRoll, BufferLandingRoll, LandingRoll,
             RagdollReplication, Stand, Sabotage, StartMantle, Mantle,
-            Sneeze, Hunt, Miss, Catch, Hit, ReplicatedCatch, Recover, Caged, Rescue, Results, Reset
+            Sneeze, Hunt, Miss, Catch, Hit, ReplicatedCatch, Recover, Caged, RescueWaitCues, RescueWaitPenalty, RescueWaitRetry, RescueVerify, Results, Reset
         };
 
         FString StepName() const
@@ -509,7 +577,7 @@ namespace
                 TEXT("grounded roll"), TEXT("airborne dodge input"), TEXT("landing roll"),
                 TEXT("ragdoll replication"), TEXT("standing"), TEXT("sabotage"), TEXT("starting mantle"), TEXT("mantle"), TEXT("sneeze"),
                 TEXT("Hunt"), TEXT("projectile miss"), TEXT("wait to recover from stun"), TEXT("exit hiding/throw"),
-                TEXT("knockdown replication"), TEXT("20-second recovery"), TEXT("cage deposit"), TEXT("lullaby rescue"), TEXT("Hunt timeout"), TEXT("reset") };
+                TEXT("knockdown replication"), TEXT("20-second recovery"), TEXT("cage deposit"), TEXT("lullaby wait cues"), TEXT("lullaby wrong penalty"), TEXT("lullaby retry cues"), TEXT("lullaby rescue verify"), TEXT("Hunt timeout"), TEXT("reset") };
             return Names[static_cast<int32>(Step)];
         }
 
@@ -647,11 +715,11 @@ namespace
         }
 
         FAutomationTestBase* Test;
-        uint8 Melody[4] = {};
         EStep Step = EStep::Lobby;
         double Started = FPlatformTime::Seconds();
         double StepStarted = Started;
-        double PuzzleStartedAt = 0.0;
+        int32 WrongSequenceGeneration = 0;
+        bool bSawClientShowingCues = false;
         FVector InitialLocation = FVector::ZeroVector;
         FVector RollStart = FVector::ZeroVector;
         FVector RollForward = FVector::ForwardVector;
@@ -722,8 +790,8 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     Floor->RegisterComponent();
     AHouseCage* Cage = World->SpawnActor<AHouseCage>();
     UClass* BabyClass = LoadClass<AHouseHider>(nullptr, TEXT("/Game/House/Blueprints/BP_Hider.BP_Hider_C"));
-    AHouseHider* Kid = BabyClass ? World->SpawnActor<AHouseHider>(BabyClass, FVector(850, 0, 51), FRotator::ZeroRotator) : nullptr;
-    AHouseHider* Helper = World->SpawnActor<AHouseHider>(FVector(285, 65, 51), FRotator::ZeroRotator);
+    AHouseHider* Kid = BabyClass ? World->SpawnActor<AHouseHider>(BabyClass, FVector(850, 0, 65), FRotator::ZeroRotator) : nullptr;
+    AHouseHider* Helper = World->SpawnActor<AHouseHider>(FVector(285, 65, 65), FRotator::ZeroRotator);
     UClass* MomClass = LoadClass<AHouseSeeker>(nullptr, TEXT("/Game/House/Blueprints/BP_Seeker.BP_Seeker_C"));
     AHouseSeeker* Mom = MomClass ? World->SpawnActor<AHouseSeeker>(MomClass, FVector(730, 0, 145), FRotator::ZeroRotator) : nullptr;
     if (!Cage || !Kid || !Helper || !Mom)
@@ -733,6 +801,7 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     }
     World->SetBegunPlay(true);
     Kid->DispatchBeginPlay();
+    Helper->DispatchBeginPlay();
     Mom->DispatchBeginPlay();
     Cage->DispatchBeginPlay();
 
@@ -744,11 +813,15 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
         TEXT("/Game/FreeSampleAnimationSet/Animations/LiftSet/Mannequin/InPlace/Lightweight/02/R/A_Lift_Light_PickUp_0cm_02_R.A_Lift_Light_PickUp_0cm_02_R"));
     TestTrue(TEXT("Mom can lift without moving her collision capsule"), Lift && !Lift->HasRootMotion());
 
-    auto Advance = [World](int32 Steps, float Delta = .1f)
+    auto Advance = [World, Cage](int32 Steps, float Delta = .1f)
     {
         for (int32 Step = 0; Step < Steps; ++Step)
         {
             World->Tick(LEVELTICK_All, Delta);
+            if (IsValid(Cage))
+            {
+                Cage->Tick(Delta);
+            }
         }
     };
     USkeletalMeshComponent* BabyBody = Kid->GetVisibleBody();
@@ -763,11 +836,13 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
         BabyBody->GetMaterialIndex(TEXT("Diaper_Waistband")) != INDEX_NONE);
     UCharacterMovementComponent* KidMovement = Kid->GetCharacterMovement();
     KidMovement->SetMovementMode(MOVE_Walking);
+    TestTrue(TEXT("Scaled kid stands at 62.4cm half-height"),
+        FMath::IsNearlyEqual(Kid->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight(), 62.4f, 0.1f));
     Kid->Crouch();
     TestTrue(TEXT("Crouch input requests the native networked crouch"), KidMovement->bWantsToCrouch);
     KidMovement->Crouch();
     TestTrue(TEXT("Crouch shrinks the capsule and limits walking speed"), Kid->bIsCrouched &&
-        FMath::IsNearlyEqual(Kid->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight(), 32.f) &&
+        FMath::IsNearlyEqual(Kid->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight(), 42.f) &&
         FMath::IsNearlyEqual(KidMovement->GetMaxSpeed(), 190.f));
     Kid->UnCrouch();
     KidMovement->UnCrouch();
@@ -785,7 +860,7 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     Kid->RecoverFromBonk();
     TestEqual(TEXT("Recovery returns the same pawn to Free"), Kid->Detention, EHouseDetention::Free);
 
-    Kid->SetActorLocation({850, 0, 51}, false, nullptr, ETeleportType::TeleportPhysics);
+    Kid->SetActorLocation({850, 0, 65}, false, nullptr, ETeleportType::TeleportPhysics);
     if (!TestTrue(TEXT("Recovered baby can be knocked down again"), Kid->KnockDown()))
     {
         return false;
@@ -836,7 +911,7 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
         EvaluateCarry(Delta);
         const FVector Hands = (MomBody->GetSocketLocation(TEXT("LeftHand")) + MomBody->GetSocketLocation(TEXT("RightHand"))) * .5;
         const FVector Torso = (BabyBody->GetSocketLocation(BabySpine) + BabyBody->GetSocketLocation(BabyHips)) * .5;
-        const FVector Support = Hands + Mom->GetActorForwardVector() * 15 + FVector(0, 0, 11);
+        const FVector Support = Hands + Mom->GetActorForwardVector() * HousePlaypenTiming::CarryForward + FVector(0, 0, HousePlaypenTiming::CarryUp);
         if (Frame >= 24 && Frame < 42)
         {
             MaxLiftGap = FMath::Max(MaxLiftGap, FVector::Distance(Torso, Support));
@@ -926,34 +1001,72 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     {
         return false;
     }
-    uint8 Notes[4];
-    const double StartedAt = State->GetServerWorldTimeSeconds();
-    for (int32 Index = 0; Index < 4; ++Index)
+    TestEqual(TEXT("Single prisoner starts a 3-note sequence"), Cage->GetLockData().Sequence.Num(), 3);
+    Cage->ForceSequenceForTest({ 2, 2, 1 });
     {
-        const double CueTime = StartedAt + 0.85 * (Index + 0.25);
-        const FString Cue = Cage->PuzzlePrompt(*Helper, CueTime);
-        Notes[Index] = Cue.EndsWith(TEXT("MOON")) ? 1 : Cue.EndsWith(TEXT("STAR")) ? 2 : 3;
-        const FHouseLockVisual Visual = Cage->LockVisual(CueTime);
-        TestTrue(TEXT("Each teaching note highlights its matching button"), Visual.Note == Notes[Index] && Visual.Pulse > .9f);
+        const FHouseLockVisual FirstCue = Cage->LockVisual(World->GetTimeSeconds());
+        TestTrue(TEXT("Cue 0 illuminates Star"),
+            Cage->GetLockData().State == EPlaypenLockState::ShowingCues &&
+            Cage->GetLockData().CurrentHighlightIndex == 0 && FirstCue.ActiveNote == 2 && FirstCue.bShowingCue);
     }
-    Advance(37);
-    Cage->SubmitNote(*Helper, Notes[0] % 3 + 1);
-    TestTrue(TEXT("An incorrect note keeps the cage locked and replays the cue"), Cage->HasPrisoner() &&
-        Cage->PuzzlePrompt(*Helper, State->GetServerWorldTimeSeconds()).StartsWith(TEXT("Watch")));
-    TestTrue(TEXT("The wrong button flashes and resets progress"), Cage->LockVisual(State->GetServerWorldTimeSeconds()).bWrong);
-    Advance(37);
-    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Notes); ++Index)
+    Advance(5);
     {
-        Cage->SubmitNote(*Helper, Notes[Index]);
-        if (Index + 1 < UE_ARRAY_COUNT(Notes))
+        const FHouseLockVisual GapVisual = Cage->LockVisual(World->GetTimeSeconds());
+        TestTrue(TEXT("Identical consecutive cues separate cleanly with a dark gap"),
+            Cage->GetLockData().CurrentHighlightIndex == INDEX_NONE && GapVisual.ActiveNote == 0 && !GapVisual.bShowingCue);
+    }
+    Advance(2);
+    {
+        const FHouseLockVisual RepeatCue = Cage->LockVisual(World->GetTimeSeconds());
+        TestTrue(TEXT("Cue 1 illuminates the repeated Star cleanly"),
+            Cage->GetLockData().CurrentHighlightIndex == 1 && RepeatCue.ActiveNote == 2 && RepeatCue.bShowingCue);
+    }
+    Advance(13);
+    TestEqual(TEXT("Lock advances to AwaitingInput after cue playback"),
+        Cage->GetLockData().State, EPlaypenLockState::AwaitingInput);
+
+    Cage->SubmitNote(*Helper, 3);
+    TestTrue(TEXT("Wrong note locks into CooldownPenalty, alerts Mom, and preserves prisoner"),
+        Cage->HasPrisoner() &&
+        Cage->GetLockData().State == EPlaypenLockState::CooldownPenalty &&
+        Cage->GetLockData().LastPressResult == 2 &&
+        Cage->HasActiveMomAlert(World->GetTimeSeconds()) &&
+        Cage->LockVisual(World->GetTimeSeconds()).bWrong);
+    const int32 CooldownGenId = Cage->GetLockData().SequenceGenerationId;
+    Advance(16);
+    TestTrue(TEXT("Lock automatically generates a fresh sequence after jam cooldown"),
+        Cage->GetLockData().State == EPlaypenLockState::ShowingCues &&
+        Cage->GetLockData().SequenceGenerationId > CooldownGenId);
+
+    Helper->SetActorLocation({ 1200, 0, 51 }, false, nullptr, ETeleportType::TeleportPhysics);
+    Advance(1);
+    TestTrue(TEXT("Moving outside grace range cancels lock cleanly to Idle"),
+        Cage->GetLockData().State == EPlaypenLockState::Idle && Cage->GetLockData().ActiveRescuer == nullptr);
+
+    Helper->SetActorLocation({ 285, 65, 51 }, false, nullptr, ETeleportType::TeleportPhysics);
+    TestTrue(TEXT("Another baby can immediately re-start after cancel"), Cage->StartPuzzle(*Helper));
+    Cage->CancelPuzzle(Helper);
+    TestTrue(TEXT("Explicit cancel resets lock to Idle"),
+        Cage->GetLockData().State == EPlaypenLockState::Idle && Cage->GetLockData().ActiveRescuer == nullptr);
+
+    TestTrue(TEXT("Re-starting after cancel succeeds"), Cage->StartPuzzle(*Helper));
+    Cage->ForceSequenceForTest({ 2, 2, 1 });
+    Advance(20);
+    const uint8 Solution[3] = { 2, 2, 1 };
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Solution); ++Index)
+    {
+        TestTrue(TEXT("Lock accepts note submission"), Cage->SubmitNote(*Helper, Solution[Index]));
+        if (Index + 1 < UE_ARRAY_COUNT(Solution))
         {
-            const FHouseLockVisual Visual = Cage->LockVisual(State->GetServerWorldTimeSeconds());
-            TestTrue(TEXT("Correct notes depress their button and advance progress"),
-                Visual.Note == Notes[Index] && !Visual.bWrong && Visual.Progress == Index + 1);
+            const FHouseLockVisual Visual = Cage->LockVisual(World->GetTimeSeconds());
+            TestTrue(TEXT("Correct notes advance progress cleanly"),
+                Visual.ActiveNote == Solution[Index] && !Visual.bWrong && Visual.Progress == Index + 1);
         }
     }
-    TestEqual(TEXT("The correct melody frees the baby"), Kid->Detention, EHouseDetention::Free);
-    TestTrue(TEXT("The freed baby emerges on the lock side"), Kid->GetActorLocation().X > 155);
+    TestEqual(TEXT("Correct melody frees the baby"), Kid->Detention, EHouseDetention::Free);
+    TestTrue(TEXT("Freed baby emerges on the lock side"), Kid->GetActorLocation().X > 155);
+    TestTrue(TEXT("Freed baby receives Jailbreak Grace speed boost and bonk immunity"),
+        Kid->HasJailbreakGrace() && Kid->GetCharacterMovement()->MaxWalkSpeed > 520.f && !Kid->KnockDown());
     if (const USceneComponent* Gate = FindObject<USceneComponent>(Cage, TEXT("Gate")))
     {
         Advance(1);
@@ -971,7 +1084,12 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     {
         AddError(TEXT("Could not find the animated gate component"));
     }
-    Kid->SetActorLocation({850, 0, 51}, false, nullptr, ETeleportType::TeleportPhysics);
+    static_cast<AActor*>(Kid)->Tick(.1f);
+    TestFalse(TEXT("Jailbreak Grace expires cleanly"), Kid->HasJailbreakGrace());
+    TestTrue(FString::Printf(TEXT("Base speed is restored after Jailbreak Grace expires (%.2f)"), Kid->GetCharacterMovement()->MaxWalkSpeed),
+        FMath::IsNearlyEqual(Kid->GetCharacterMovement()->MaxWalkSpeed, 520.f));
+
+    Kid->SetActorLocation({850, 0, 65}, false, nullptr, ETeleportType::TeleportPhysics);
     Mom->SetActorLocationAndRotation({730, 0, 145}, FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics);
     if (TestTrue(TEXT("A baby can be lifted again after rescue"), Kid->KnockDown()))
     {
@@ -985,6 +1103,167 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
             TestTrue(FString::Printf(TEXT("Front seat clears the playpen pieces at 60 Hz (%s)"), *FrontIntersection), FrontIntersection.IsEmpty());
         }
     }
+
+    if (AHouseHider* Kid2 = BabyClass ? World->SpawnActor<AHouseHider>(BabyClass, FVector(820, 40, 65), FRotator::ZeroRotator) : nullptr)
+    {
+        Kid2->DispatchBeginPlay();
+        Mom->SetActorLocationAndRotation({730, 0, 145}, FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics);
+        if (TestTrue(TEXT("Second baby can be downed and carried"), Kid2->KnockDown()))
+        {
+            Mom->HandleCarryInteraction();
+            Mom->SetActorLocationAndRotation({224, -60, 145}, FRotator(0, 180, 0), false, nullptr, ETeleportType::TeleportPhysics);
+            TestTrue(TEXT("Second baby deposits into playpen"), Cage->Deposit(*Mom));
+            TestEqual(TEXT("Playpen reports 2 detained babies"), Cage->GetPrisonerCount(), 2);
+            Advance(24);
+            TestTrue(TEXT("Helper starts 2-prisoner puzzle"), Cage->StartPuzzle(*Helper));
+            TestEqual(TEXT("2+ detained babies scale sequence length to 4 notes"), Cage->GetLockData().Sequence.Num(), 4);
+            const TArray<uint8> Seq4 = Cage->GetLockData().Sequence;
+            Advance(28);
+            for (uint8 Note : Seq4)
+            {
+                Cage->SubmitNote(*Helper, Note);
+            }
+            TestTrue(TEXT("Solving unlocks and frees ALL detained babies cleanly outside"),
+                Kid->Detention == EHouseDetention::Free && Kid2->Detention == EHouseDetention::Free &&
+                Kid->GetActorLocation().X > 155 && Kid2->GetActorLocation().X > 155);
+        }
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHouseBugFixRegressionTest, "MomsSlipper.Gameplay.BugFixRegressions",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FHouseBugFixRegressionTest::RunTest(const FString& Parameters)
+{
+    const UWorld::InitializationValues Setup = UWorld::InitializationValues()
+        .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Setup);
+    if (!TestNotNull(TEXT("Transient test world"), World))
+    {
+        return false;
+    }
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT
+    {
+        World->EndPlay(EEndPlayReason::RemovedFromWorld);
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+
+    AHouseGameState* State = World->SpawnActor<AHouseGameState>();
+    World->SetGameState(State);
+    State->Round.Phase = EHousePhase::Hunt;
+    AActor* Foundation = World->SpawnActor<AActor>();
+    UBoxComponent* Floor = NewObject<UBoxComponent>(Foundation);
+    Foundation->SetRootComponent(Floor);
+    Floor->SetRelativeLocation({0, 0, -20});
+    Floor->InitBoxExtent({2000, 1600, 20});
+    Floor->SetCollisionProfileName(TEXT("BlockAll"));
+    Floor->RegisterComponent();
+
+    AActor* MantleBoxActor = World->SpawnActor<AActor>();
+    UBoxComponent* MantleBox = NewObject<UBoxComponent>(MantleBoxActor);
+    MantleBoxActor->SetRootComponent(MantleBox);
+    MantleBoxActor->Tags.Add(TEXT("MantleSurface"));
+    MantleBox->SetRelativeLocation({1000, 500, 45});
+    MantleBox->InitBoxExtent({50, 80, 45});
+    MantleBox->SetCollisionProfileName(TEXT("BlockAll"));
+    MantleBox->RegisterComponent();
+
+    AHouseCage* Cage = World->SpawnActor<AHouseCage>();
+    UClass* BabyClass = LoadClass<AHouseHider>(nullptr, TEXT("/Game/House/Blueprints/BP_Hider.BP_Hider_C"));
+    AHouseHider* Kid = BabyClass ? World->SpawnActor<AHouseHider>(BabyClass, FVector(850, 0, 65), FRotator::ZeroRotator) : nullptr;
+    AHouseHider* Helper = BabyClass ? World->SpawnActor<AHouseHider>(BabyClass, FVector(285, 65, 65), FRotator::ZeroRotator) : nullptr;
+    UClass* MomClass = LoadClass<AHouseSeeker>(nullptr, TEXT("/Game/House/Blueprints/BP_Seeker.BP_Seeker_C"));
+    AHouseSeeker* Mom = MomClass ? World->SpawnActor<AHouseSeeker>(MomClass, FVector(730, 0, 145), FRotator::ZeroRotator) : nullptr;
+    if (!Cage || !Kid || !Helper || !Mom)
+    {
+        AddError(TEXT("Could not spawn bug-fix regression actors"));
+        return false;
+    }
+    World->SetBegunPlay(true);
+    Kid->DispatchBeginPlay();
+    Helper->DispatchBeginPlay();
+    Mom->DispatchBeginPlay();
+    Cage->DispatchBeginPlay();
+
+    if (!TestTrue(TEXT("Kid enters knockdown"), Kid->KnockDown()))
+    {
+        return false;
+    }
+    Mom->HandleCarryInteraction();
+    Mom->SetActorLocationAndRotation({224, -60, 145}, FRotator(0, 180, 0), false, nullptr, ETeleportType::TeleportPhysics);
+    Mom->HandleCarryInteraction();
+    if (!TestTrue(TEXT("Kid is caged"), Kid->Detention == EHouseDetention::Caged && Cage->HasPrisoner()))
+    {
+        return false;
+    }
+    if (!TestTrue(TEXT("Helper starts lock puzzle"), Cage->StartPuzzle(*Helper)))
+    {
+        return false;
+    }
+    TestTrue(TEXT("Lock puzzle is active"), Cage->PuzzlePrompt(*Helper, State->GetServerWorldTimeSeconds()).StartsWith(TEXT("Watch")));
+    Kid->Destroy();
+    World->Tick(LEVELTICK_All, 0.05f);
+    TestFalse(TEXT("Cage has no prisoner after captive leaves"), Cage->HasPrisoner());
+    TestEqual(TEXT("Lock puzzle resets to Idle when all prisoners leave"),
+        Cage->GetLockData().State, EPlaypenLockState::Idle);
+    TestEqual(TEXT("Lock prompt resets when all prisoners leave"),
+        Cage->PuzzlePrompt(*Helper, State->GetServerWorldTimeSeconds()), FString(TEXT("E  Pick Lullaby Lock")));
+
+    Mom->Stun();
+    TestTrue(TEXT("Mom passed out on stun"), Mom->bPassedOut);
+    TestEqual(TEXT("Mom movement disabled while passed out"), Mom->GetCharacterMovement()->MovementMode.GetValue(), MOVE_None);
+    const double FirstStunUntil = Mom->StunnedUntil;
+    World->Tick(LEVELTICK_All, 0.2f);
+    Mom->Stun();
+    TestEqual(TEXT("Repeated stun while passed out is ignored"), Mom->StunnedUntil, FirstStunUntil);
+    Mom->bPassedOut = false;
+    Mom->OnRep_PassedOut();
+    TestTrue(TEXT("OnRep_PassedOut restores movement mode out of MOVE_None"),
+        Mom->GetCharacterMovement()->MovementMode != MOVE_None);
+
+    Helper->SetActorLocationAndRotation(FVector(880, 500, 65), FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics);
+    UCharacterMovementComponent* HelperMove = Helper->GetCharacterMovement();
+    HelperMove->SetMovementMode(MOVE_Walking);
+    Helper->Crouch();
+    HelperMove->Crouch();
+    TestTrue(TEXT("Helper is crouched before mantle check"), Helper->bIsCrouched);
+    if (UFunction* TryMantle = Helper->FindFunction(TEXT("ServerTryMantle")))
+    {
+        Helper->ProcessEvent(TryMantle, nullptr);
+    }
+    TestTrue(TEXT("Mantle is rejected while crouched"), HelperMove->MovementMode != MOVE_Flying);
+    const FVector FaintOrigin(-500, -500, 65);
+    Helper->SetActorLocation(FaintOrigin, false, nullptr, ETeleportType::TeleportPhysics);
+    TestTrue(TEXT("Helper enters knockdown"), Helper->KnockDown());
+    TestFalse(TEXT("Knockdown clears crouch state"), Helper->bIsCrouched);
+    if (!TestTrue(TEXT("Knockdown activated the recovery ragdoll"), Helper->bRagdoll))
+    {
+        return false;
+    }
+    const FVector PelvisAtRest = Helper->GetMesh()->GetSocketLocation(TEXT("pelvis"));
+    for (const FVector& Location : {FaintOrigin, PelvisAtRest})
+    {
+        AActor* BlockerActor = World->SpawnActor<AActor>();
+        UBoxComponent* Blocker = NewObject<UBoxComponent>(BlockerActor);
+        BlockerActor->SetRootComponent(Blocker);
+        Blocker->SetRelativeLocation(FVector(Location.X, Location.Y, 85));
+        Blocker->InitBoxExtent({14, 14, 78});
+        Blocker->SetCollisionProfileName(TEXT("BlockAll"));
+        Blocker->RegisterComponent();
+    }
+    Helper->RecoverFromBonk();
+    TestFalse(TEXT("Kid stands even when the pelvis and original stand positions are blocked"), Helper->bRagdoll);
+    const UCapsuleComponent* KidCapsule = Helper->GetCapsuleComponent();
+    const FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseTestFaintClearance), false, Helper);
+    const FCollisionShape StandingShape = FCollisionShape::MakeCapsule(KidCapsule->GetScaledCapsuleRadius(), KidCapsule->GetScaledCapsuleHalfHeight());
+    TestFalse(TEXT("Recovered capsule does not intersect blocking geometry"), World->OverlapBlockingTestByProfile(
+        Helper->GetActorLocation(), FQuat::Identity, TEXT("Pawn"), StandingShape, Query));
+    TestTrue(TEXT("Recovered feet sit just above the floor"),
+        FMath::IsNearlyEqual(Helper->GetActorLocation().Z - KidCapsule->GetScaledCapsuleHalfHeight(), 3.0, 1.5));
+    TestTrue(TEXT("Kid regains movement after getting up"), HelperMove->MovementMode != MOVE_None);
     return true;
 }
 

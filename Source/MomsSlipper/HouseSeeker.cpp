@@ -181,7 +181,7 @@ void AHouseSeeker::AnimateSetDown(const FVector& Seat)
 void AHouseSeeker::SetCarryGesture(bool bSetDown, const FVector& Target)
 {
     const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
-    CarryGesture.StartedAt = State->GetServerWorldTimeSeconds();
+    CarryGesture.StartedAt = State ? State->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
     CarryGesture.bSetDown = bSetDown;
     CarryGesture.FacingYaw = (Target - GetActorLocation()).Rotation().Yaw;
     ForceNetUpdate();
@@ -293,7 +293,7 @@ FVector AHouseSeeker::ResolveThrow() const
     double BestDot = FMath::Cos(FMath::DegreesToRadians(5.0));
     for (TActorIterator<AHouseHider> It(GetWorld()); It; ++It)
     {
-        if (It->Detention != EHouseDetention::Free || It->HideSpot || It->IsActorBeingDestroyed())
+        if (It->Detention != EHouseDetention::Free || It->HideSpot || It->HasJailbreakGrace() || It->IsActorBeingDestroyed())
         {
             continue;
         }
@@ -315,11 +315,13 @@ FVector AHouseSeeker::ResolveThrow() const
 
 void AHouseSeeker::Stun()
 {
-    if (!HasAuthority() || GetRoundPhase() != EHousePhase::Hunt)
+    if (!HasAuthority() || GetRoundPhase() != EHousePhase::Hunt || bPassedOut || !GetMesh()->GetPhysicsAsset())
     {
         return;
     }
-    StunnedUntil = GetWorld()->GetGameState<AHouseGameState>()->GetServerWorldTimeSeconds() + 3.0;
+    const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
+    const double Now = State ? State->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
+    StunnedUntil = Now + 3.0;
     if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
     {
         const TCHAR* WhiffLines[] = {
@@ -378,6 +380,10 @@ void AHouseSeeker::OnRep_PassedOut()
         BodyMesh->AttachToComponent(GetCapsuleComponent(), FAttachmentTransformRules::KeepRelativeTransform);
         BodyMesh->SetRelativeTransform(DefaultMesh->GetRelativeTransform());
         GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+        if (Movement->MovementMode == MOVE_None)
+        {
+            Movement->SetMovementMode(MOVE_Falling);
+        }
         bApplyPassOut = false;
     }
 }

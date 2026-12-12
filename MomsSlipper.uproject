@@ -1,6 +1,6 @@
 {
   "FileVersion": 3,
-  "EngineAssociation": "5.8",
+  "EngineAssociation": "5.9",
   "Category": "Games",
   "Description": "Mom's Coming Home, a chaotic multiplayer meme hide-and-seek game.",
   "TargetPlatforms": ["Windows"],

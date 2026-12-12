@@ -79,6 +79,9 @@ protected:
     virtual void RefreshSkin() override;
 
 private:
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
+    friend class FHouseBugFixRegressionTest;
+#endif
     FVector ResolveThrow() const;
     void BeginGetUpFromPassOut();
     void EndStun();

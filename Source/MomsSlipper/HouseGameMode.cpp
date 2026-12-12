@@ -1,6 +1,7 @@
 #include "HouseGameMode.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerStart.h"
+#include "HouseCage.h"
 #include "HouseController.h"
 #include "HouseGameInstance.h"
 #include "HouseGameState.h"
@@ -207,6 +208,13 @@ void AHouseGameMode::SetPhase(EHousePhase Phase, float Seconds)
     State->Round.Phase = Phase;
     State->Round.EndsAt = Seconds > 0 ? State->GetServerWorldTimeSeconds() + Seconds : 0;
     State->ForceNetUpdate();
+    if (Phase == EHousePhase::Glance)
+    {
+        for (TActorIterator<AHouseCage> It(GetWorld()); It; ++It)
+        {
+            It->ResetForNewRound();
+        }
+    }
     GetWorldTimerManager().ClearTimer(PhaseTimer);
     GetWorldTimerManager().ClearTimer(CageWinTimer);
     if (Seconds > 0)
@@ -234,6 +242,17 @@ void AHouseGameMode::AdvancePhase()
     {
     case EHousePhase::Glance:
         SetPhase(EHousePhase::Chaos, ChaosSeconds);
+        for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+        {
+            const APlayerController* Player = It->Get();
+            AHousePlayerState* PlayerState = Player ? Player->GetPlayerState<AHousePlayerState>() : nullptr;
+            if (PlayerState && PlayerState->HouseRole == EHouseRole::Waiting)
+            {
+                PlayerState->HouseRole = EHouseRole::Hider;
+                PlayerState->bCaught = false;
+                PlayerState->ForceNetUpdate();
+            }
+        }
         SpawnRole(EHouseRole::Hider, TEXT("Kid"));
         RefreshHiderCount();
         if (GetGameState<AHouseGameState>()->Round.HidersRemaining == 0)
@@ -536,6 +555,10 @@ void AHouseGameMode::ReturnToLobby(const FString& Message, const AController* Le
     for (TActorIterator<AHouseProp> It(GetWorld()); It; ++It)
     {
         It->ResetProp();
+    }
+    for (TActorIterator<AHouseCage> It(GetWorld()); It; ++It)
+    {
+        It->ResetForNewRound();
     }
 
     AHouseGameState* State = GetGameState<AHouseGameState>();

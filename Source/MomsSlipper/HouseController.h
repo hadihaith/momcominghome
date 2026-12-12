@@ -27,6 +27,10 @@ public:
     void LobbySelect(int32 Index);
     void LobbyQuit();
 
+    void RequestStartRescue();
+    void SubmitRescueInput(uint8 Note);
+    void CancelRescue();
+
 protected:
     virtual void SetupInputComponent() override;
 
@@ -40,6 +44,15 @@ private:
 
     UFUNCTION(Server, Reliable)
     void ServerAssignMom(int32 TargetPlayerId);
+
+    UFUNCTION(Server, Reliable)
+    void ServerRequestStartRescue();
+
+    UFUNCTION(Server, Reliable)
+    void ServerSubmitRescueInput(uint8 Note);
+
+    UFUNCTION(Server, Reliable)
+    void ServerCancelRescue();
 
     UPROPERTY(Transient)
     TObjectPtr<ACameraActor> GlanceCamera;

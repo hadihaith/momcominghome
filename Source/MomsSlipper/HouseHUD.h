@@ -1,12 +1,16 @@
 #pragma once
 
 #include "GameFramework/HUD.h"
+#include "HouseTypes.h"
 #include "HouseHUD.generated.h"
 
+class AHouseCage;
 class AHouseHider;
 class AHouseSeeker;
 class IOnlineExternalUI;
+class SHouseControlsHudWidget;
 class SHouseLobbyWidget;
+class SHouseLullabyLockWidget;
 class UAnimSequence;
 class UAudioComponent;
 class UMaterialInterface;
@@ -32,6 +36,15 @@ public:
     void PlayUiTab();
     void PlayUiHover();
     EHouseLobbyView GetLobbyView() const;
+
+    struct FPlaypenPrompt
+    {
+        TWeakObjectPtr<AHouseCage> Cage;
+        int32 PrisonerCount = 0;
+        bool bSolving = false;
+    };
+
+    const FPlaypenPrompt& GetPlaypenPrompt(AHouseHider& Kid);
 
 private:
     void SetLobbyVisible(bool bVisible);
@@ -89,10 +102,17 @@ private:
     TArray<TObjectPtr<AActor>> DioramaActors;
 
     TSharedPtr<SHouseLobbyWidget> LobbyWidget;
+    TSharedPtr<SHouseLullabyLockWidget> LockWidget;
+    TSharedPtr<SHouseControlsHudWidget> ControlsWidget;
     FDelegateHandle ActivationHandle;
     FDelegateHandle SteamOverlayHandle;
     TSharedPtr<IOnlineExternalUI, ESPMode::ThreadSafe> SteamExternalUI;
     FTimerHandle LobbyFadeTimer;
+    FPlaypenPrompt PlaypenPrompt;
+    TWeakObjectPtr<AHouseHider> PlaypenPromptKid;
+    EHouseDetention PlaypenPromptDetention = EHouseDetention::Free;
+    double NextPlaypenPromptUpdate = 0.0;
+    bool bPlaypenPromptCanSolve = false;
     double NextDioramaAttempt = 0.0;
     double LastUiHover = -1.0;
     bool bLobbyShown = false;
