@@ -8,10 +8,12 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
+#include "GameFramework/ProjectileMovementComponent.h"
 #include "HouseController.h"
 #include "HouseCage.h"
 #include "HouseGameMode.h"
@@ -1764,6 +1766,463 @@ bool FHouseRoundEndTest::RunTest(const FString& Parameters)
     Widget->Tick(FGeometry(), 0.5, 0.016f);
     Widget->Hide();
     TestEqual(TEXT("RoundEnd widget hides to Collapsed cleanly"), Widget->GetVisibility(), EVisibility::Collapsed);
+
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHouseSlipperTest, "MomsSlipper.Slipper.PhysicsAndCombat",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FHouseSlipperTest::RunTest(const FString& Parameters)
+{
+    const UWorld::InitializationValues Setup = UWorld::InitializationValues()
+        .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Setup);
+    if (!TestNotNull(TEXT("Transient slipper test world"), World))
+    {
+        return false;
+    }
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT
+    {
+        World->EndPlay(EEndPlayReason::RemovedFromWorld);
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+
+    AHouseGameState* State = World->SpawnActor<AHouseGameState>();
+    World->SetGameState(State);
+    State->Round.Phase = EHousePhase::Hunt;
+
+    AActor* Room = World->SpawnActor<AActor>();
+    UBoxComponent* Floor = NewObject<UBoxComponent>(Room, TEXT("FloorBox"));
+    Room->SetRootComponent(Floor);
+    Floor->SetRelativeLocation({0, 0, -20});
+    Floor->InitBoxExtent({2400, 2400, 20});
+    Floor->SetCollisionProfileName(TEXT("BlockAll"));
+    Floor->RegisterComponent();
+
+    UBoxComponent* Wall = NewObject<UBoxComponent>(Room, TEXT("TestWall"));
+    Wall->SetupAttachment(Floor);
+    Wall->SetWorldLocation({500, 0, 140});
+    Wall->InitBoxExtent({20, 600, 160});
+    Wall->SetCollisionProfileName(TEXT("BlockAll"));
+    Wall->RegisterComponent();
+
+    UClass* BabyClass = LoadClass<AHouseHider>(nullptr, TEXT("/Game/House/Blueprints/BP_Hider.BP_Hider_C"));
+    UClass* MomClass = LoadClass<AHouseSeeker>(nullptr, TEXT("/Game/House/Blueprints/BP_Seeker.BP_Seeker_C"));
+    AHouseSeeker* Mom = MomClass ? World->SpawnActor<AHouseSeeker>(MomClass, FVector(0, 0, MomFloorZ()), FRotator::ZeroRotator) : nullptr;
+    AHouseHider* Kid1 = BabyClass ? World->SpawnActor<AHouseHider>(BabyClass, FVector(450, 0, KidFloorZ()), FRotator(0, 180, 0)) : nullptr;
+    AHouseHider* Kid2 = BabyClass ? World->SpawnActor<AHouseHider>(BabyClass, FVector(-350, 0, KidFloorZ()), FRotator::ZeroRotator) : nullptr;
+    AHouseSpot* Spot = World->SpawnActor<AHouseSpot>(FVector(0, 420, 72), FRotator(0, -90, 0));
+    AHouseProp* Prop = World->SpawnActor<AHouseProp>(FVector(-250, -350, 25), FRotator::ZeroRotator);
+    if (!Mom || !Kid1 || !Kid2 || !Spot || !Prop)
+    {
+        AddError(TEXT("Could not spawn slipper test actors"));
+        return false;
+    }
+    if (UStaticMesh* BoxMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube")))
+    {
+        Prop->Mesh->SetStaticMesh(BoxMesh);
+    }
+
+    World->InitializeActorsForPlay(FURL());
+    World->BeginPlay();
+    if (!State->HasActorBegunPlay()) { State->DispatchBeginPlay(); }
+    if (!Spot->HasActorBegunPlay()) { Spot->DispatchBeginPlay(); }
+    if (!Prop->HasActorBegunPlay()) { Prop->DispatchBeginPlay(); }
+    if (!Kid1->HasActorBegunPlay()) { Kid1->DispatchBeginPlay(); }
+    if (!Kid2->HasActorBegunPlay()) { Kid2->DispatchBeginPlay(); }
+    if (!Mom->HasActorBegunPlay()) { Mom->DispatchBeginPlay(); }
+
+    if (!TestNotNull(TEXT("Mom spawns with a Slipper"), Mom->Slipper.Get()))
+    {
+        return false;
+    }
+
+    auto Advance = [World, Mom, Prop](int32 Steps, float Delta = 0.02f)
+    {
+        for (int32 i = 0; i < Steps; ++i)
+        {
+            ++GFrameCounter;
+            const FVector PrevSlipperLoc = (IsValid(Mom) && IsValid(Mom->Slipper)) ? Mom->Slipper->GetActorLocation() : FVector::ZeroVector;
+            World->Tick(LEVELTICK_All, Delta);
+            if (IsValid(Mom) && IsValid(Mom->Slipper) && Mom->Slipper->bInFlight &&
+                Mom->Slipper->GetActorLocation().Equals(PrevSlipperLoc, 0.01))
+            {
+                if (Mom->Slipper->Projectile && Mom->Slipper->Projectile->IsActive())
+                {
+                    Mom->Slipper->Projectile->TickComponent(Delta, LEVELTICK_All, nullptr);
+                }
+                if (Mom->Slipper->IsActorTickEnabled())
+                {
+                    Mom->Slipper->Tick(Delta);
+                }
+            }
+            if (IsValid(Prop) && Prop->IsActorTickEnabled())
+            {
+                Prop->Tick(Delta);
+            }
+        }
+    };
+
+    Mom->SetActorLocation(FVector(462, -25, MomFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Mom->SetActorRotation(FRotator(0, 0, 0));
+    Advance(1);
+    FVector SafeSpawn, LaunchVel;
+    float GravScale = 0.f;
+    Mom->ComputeThrowTrajectory(0.5f, SafeSpawn, LaunchVel, GravScale);
+    TestTrue(TEXT("Anti-wall sweep pulls spawn point cleanly in front of the wall"), SafeSpawn.X < 480.f);
+    TestTrue(TEXT("Charged throw increases launch velocity magnitude"), LaunchVel.Size() > HouseSlipperTuning::BaseThrowSpeed);
+
+    Mom->SetActorLocation(FVector(120, 0, MomFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Mom->SetActorRotation(FRotator::ZeroRotator);
+    Kid1->SetActorLocation(FVector(360, 0, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Advance(1);
+    const FVector DirectSpawn = Mom->GetActorLocation() + FVector(65.f, 0.f, 15.f);
+    const FVector DirectDir = (Kid1->GetActorLocation() - DirectSpawn).GetSafeNormal();
+    Mom->Slipper->Throw(DirectDir, 0.f, &DirectSpawn);
+    Advance(15);
+    TestTrue(FString::Printf(TEXT("Direct throw knocks standing kid down (Detention=%d SlipperLoc=%s InFlight=%d)"),
+        static_cast<int32>(Kid1->Detention), *Mom->Slipper->GetActorLocation().ToCompactString(), Mom->Slipper->bInFlight ? 1 : 0),
+        Kid1->Detention == EHouseDetention::Downed && Kid1->bRagdoll);
+    TestFalse(FString::Printf(TEXT("Slipper leaves flight immediately on catch (InFlight=%d Bounce=%d)"),
+        Mom->Slipper->bInFlight ? 1 : 0, Mom->Slipper->BounceCount), Mom->Slipper->bInFlight);
+    TestTrue(TEXT("Slipper hides in hand during post-hit cooldown"), Mom->Slipper->bHandHidden);
+    Advance(35);
+    TestFalse(TEXT("Slipper re-equips visibly after cooldown expires"), Mom->Slipper->bHandHidden);
+
+    Kid1->RecoverFromBonk();
+    Kid1->SetActorLocation(FVector(1200, 1200, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+
+    Kid2->SetActorLocation(FVector(360, 0, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Kid2->JailbreakGraceEndsAt = World->GetTimeSeconds() + 3.0;
+    const FVector GraceDir = (Kid2->GetActorLocation() - DirectSpawn).GetSafeNormal();
+    Mom->Slipper->Throw(GraceDir, 0.f, &DirectSpawn);
+    Advance(30);
+    TestEqual(TEXT("Jailbreak Grace protects kid from slipper knockdown"), Kid2->Detention, EHouseDetention::Free);
+    if (Mom->Slipper->bInFlight)
+    {
+        Mom->Slipper->ReturnToHand(false);
+    }
+    Mom->StunnedUntil = 0.0;
+    Mom->bPassedOut = false;
+
+    Kid2->JailbreakGraceEndsAt = 0.0;
+    Kid2->SetActorLocation(FVector(360, 0, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    if (Kid2->StartDodgeRoll())
+    {
+        TestTrue(TEXT("Active Dodge Roll grants brief i-frame window"), Kid2->HasDodgeRollInvulnerability());
+        Mom->Slipper->Throw((Kid2->GetActorLocation() - DirectSpawn).GetSafeNormal(), 0.f, &DirectSpawn);
+        Advance(8);
+        TestEqual(TEXT("Dodge Roll i-frames evade incoming slipper"), Kid2->Detention, EHouseDetention::Free);
+        if (Mom->Slipper->bInFlight)
+        {
+            Mom->Slipper->ReturnToHand(false);
+        }
+        Advance(45);
+    }
+
+    Mom->GetWorldTimerManager().ClearAllTimersForObject(Mom);
+    Mom->StunnedUntil = 0.0;
+    Mom->bPassedOut = false;
+    Mom->SlipperCooldownUntil = 0.0;
+    Mom->SetActorLocation(FVector(0, 180, MomFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Mom->SetActorRotation(FRotator(0, 90, 0));
+    Kid2->SetActorLocation(Spot->GetExitLocation(), false, nullptr, ETeleportType::TeleportPhysics);
+    Kid2->HandleHideInteractRequest(Spot);
+    Advance(20);
+    TestTrue(TEXT("Kid is occupied inside spot before slipper flush"),
+        Spot->GetSpotState() == EHidingSpotState::Occupied && Kid2->HideSpot == Spot);
+    const FVector SpotSpawn = Mom->GetActorLocation() + FVector(0.f, 75.f, -20.f);
+    Mom->Slipper->Throw((Spot->GetActorLocation() - SpotSpawn).GetSafeNormal(), 0.f, &SpotSpawn);
+    Advance(25);
+    TestEqual(FString::Printf(TEXT("Slipper impact flushes occupied spot open (SlipperLoc=%s InFlight=%d)"),
+        *Mom->Slipper->GetActorLocation().ToCompactString(), Mom->Slipper->bInFlight ? 1 : 0),
+        Spot->GetSpotState(), EHidingSpotState::FlushedOpen);
+    TestTrue(TEXT("Flushed kid enters downed ragdoll"), Kid2->Detention == EHouseDetention::Downed && Kid2->bRagdoll);
+    Advance(30);
+
+    Mom->GetWorldTimerManager().ClearAllTimersForObject(Mom);
+    if (Mom->Slipper->bInFlight)
+    {
+        Mom->Slipper->ReturnToHand(false);
+    }
+    Mom->StunnedUntil = 0.0;
+    Mom->SlipperCooldownUntil = 0.0;
+    if (Mom->bPassedOut)
+    {
+        Mom->bPassedOut = false;
+        Mom->OnRep_PassedOut();
+    }
+    Prop->SetActorLocation(FVector(-250, -350, 52), false, nullptr, ETeleportType::TeleportPhysics);
+    Mom->SetActorLocation(FVector(-250, -120, MomFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Mom->SetActorRotation(FRotator(0, -90, 0));
+    Advance(1);
+    const FVector PropSpawn = Mom->GetActorLocation() + FVector(0.f, -80.f, -55.f);
+    Mom->Slipper->Throw((Prop->GetActorLocation() - PropSpawn).GetSafeNormal(), 0.f, &PropSpawn);
+    Advance(15);
+    TestTrue(FString::Printf(TEXT("Slipper impact activates physics on throwable prop (PropSim=%d SlipperLoc=%s)"),
+        Prop->Mesh->IsSimulatingPhysics() ? 1 : 0, *Mom->Slipper->GetActorLocation().ToCompactString()),
+        Prop->Mesh->IsSimulatingPhysics());
+    if (Mom->Slipper->bInFlight)
+    {
+        Mom->Slipper->ReturnToHand(false);
+    }
+
+    Mom->StunnedUntil = 0.0;
+    Mom->SlipperCooldownUntil = 0.0;
+    if (Mom->bPassedOut)
+    {
+        Mom->bPassedOut = false;
+        Mom->OnRep_PassedOut();
+    }
+    Mom->SetActorLocation(FVector(250, 0, MomFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Advance(1);
+    const FVector WallSpawn = Mom->GetActorLocation() + FVector(65.f, 0.f, 0.f);
+    Mom->Slipper->Throw(FVector(1.f, 0.15f, -0.35f).GetSafeNormal(), 0.f, &WallSpawn);
+    Advance(5);
+    TestTrue(TEXT("Ricochet throw launches cleanly"), Mom->Slipper->bInFlight);
+    Advance(100);
+    TestFalse(FString::Printf(TEXT("Slipper returns cleanly after max bounces on miss (InFlight=%d Bounce=%d Loc=%s)"),
+        Mom->Slipper->bInFlight ? 1 : 0, Mom->Slipper->BounceCount, *Mom->Slipper->GetActorLocation().ToCompactString()),
+        Mom->Slipper->bInFlight);
+    TestTrue(TEXT("Returned slipper reattaches to Mom WeaponR"),
+        Mom->Slipper->GetRootComponent()->GetAttachParent() == Mom->GetVisibleBody() &&
+        Mom->Slipper->GetRootComponent()->GetAttachSocketName() == TEXT("WeaponR"));
+
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHouseMovementTest, "MomsSlipper.Movement.LocomotionMantleAndRoll",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FHouseMovementTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Created movement test world"), World))
+    {
+        return false;
+    }
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT
+    {
+        World->EndPlay(EEndPlayReason::RemovedFromWorld);
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+
+    AHouseGameState* State = World->SpawnActor<AHouseGameState>();
+    World->SetGameState(State);
+    State->Round.Phase = EHousePhase::Hunt;
+
+    AActor* Room = World->SpawnActor<AActor>();
+    UBoxComponent* Floor = NewObject<UBoxComponent>(Room, TEXT("FloorBox"));
+    Room->SetRootComponent(Floor);
+    Floor->SetRelativeLocation({0, 0, -20});
+    Floor->InitBoxExtent({3000, 3000, 20});
+    Floor->SetCollisionProfileName(TEXT("BlockAll"));
+    Floor->RegisterComponent();
+
+    UBoxComponent* LowLedge = NewObject<UBoxComponent>(Room, TEXT("LowLedge"));
+    LowLedge->SetupAttachment(Floor);
+    LowLedge->SetWorldLocation({320, 0, 22});
+    LowLedge->InitBoxExtent({80, 140, 22});
+    LowLedge->SetCollisionProfileName(TEXT("BlockAll"));
+    LowLedge->RegisterComponent();
+
+    UBoxComponent* HighLedge = NewObject<UBoxComponent>(Room, TEXT("HighLedge"));
+    HighLedge->SetupAttachment(Floor);
+    HighLedge->SetWorldLocation({0, 360, 54});
+    HighLedge->InitBoxExtent({140, 80, 54});
+    HighLedge->SetCollisionProfileName(TEXT("BlockAll"));
+    HighLedge->RegisterComponent();
+
+    UBoxComponent* LowCeilingLedge = NewObject<UBoxComponent>(Room, TEXT("LowCeilingLedge"));
+    LowCeilingLedge->SetupAttachment(Floor);
+    LowCeilingLedge->SetWorldLocation({-360, 0, 24});
+    LowCeilingLedge->InitBoxExtent({120, 120, 24});
+    LowCeilingLedge->SetCollisionProfileName(TEXT("BlockAll"));
+    LowCeilingLedge->RegisterComponent();
+
+    UBoxComponent* LowCeilingRoof = NewObject<UBoxComponent>(Room, TEXT("LowCeilingRoof"));
+    LowCeilingRoof->SetupAttachment(Floor);
+    LowCeilingRoof->SetWorldLocation({-360, 0, 206});
+    LowCeilingRoof->InitBoxExtent({140, 140, 18});
+    LowCeilingRoof->SetCollisionProfileName(TEXT("BlockAll"));
+    LowCeilingRoof->RegisterComponent();
+
+    UBoxComponent* BlockedLedge = NewObject<UBoxComponent>(Room, TEXT("BlockedLedge"));
+    BlockedLedge->SetupAttachment(Floor);
+    BlockedLedge->SetWorldLocation({0, -380, 24});
+    BlockedLedge->InitBoxExtent({120, 120, 24});
+    BlockedLedge->SetCollisionProfileName(TEXT("BlockAll"));
+    BlockedLedge->RegisterComponent();
+
+    UBoxComponent* BlockedRoof = NewObject<UBoxComponent>(Room, TEXT("BlockedRoof"));
+    BlockedRoof->SetupAttachment(Floor);
+    BlockedRoof->SetWorldLocation({0, -380, 108});
+    BlockedRoof->InitBoxExtent({140, 140, 14});
+    BlockedRoof->SetCollisionProfileName(TEXT("BlockAll"));
+    BlockedRoof->RegisterComponent();
+
+    UBoxComponent* RollWall = NewObject<UBoxComponent>(Room, TEXT("RollWall"));
+    RollWall->SetupAttachment(Floor);
+    RollWall->SetWorldLocation({920, 620, 140});
+    RollWall->InitBoxExtent({24, 300, 140});
+    RollWall->SetCollisionProfileName(TEXT("BlockAll"));
+    RollWall->RegisterComponent();
+
+    UBoxComponent* RollLowTable = NewObject<UBoxComponent>(Room, TEXT("RollLowTable"));
+    RollLowTable->SetupAttachment(Floor);
+    RollLowTable->SetWorldLocation({820, -450, 152});
+    RollLowTable->InitBoxExtent({220, 160, 20});
+    RollLowTable->SetCollisionProfileName(TEXT("BlockAll"));
+    RollLowTable->RegisterComponent();
+
+    UClass* BabyClass = LoadClass<AHouseHider>(nullptr, TEXT("/Game/House/Blueprints/BP_Hider.BP_Hider_C"));
+    AHouseHider* Kid = BabyClass ? World->SpawnActor<AHouseHider>(BabyClass, FVector(0, 0, KidFloorZ()), FRotator::ZeroRotator) : nullptr;
+    AHouseCage* Cage = World->SpawnActor<AHouseCage>(FVector(-1200, 1200, 0), FRotator::ZeroRotator);
+    if (!TestNotNull(TEXT("Spawned Kid for movement test"), Kid) ||
+        !TestNotNull(TEXT("Spawned Cage for movement test"), Cage))
+    {
+        return false;
+    }
+
+    World->InitializeActorsForPlay(FURL());
+    World->BeginPlay();
+    if (!State->HasActorBegunPlay()) { State->DispatchBeginPlay(); }
+    if (!Cage->HasActorBegunPlay()) { Cage->DispatchBeginPlay(); }
+    if (!Kid->HasActorBegunPlay()) { Kid->DispatchBeginPlay(); }
+
+    auto Advance = [World](int32 Steps, float Delta = 0.02f)
+    {
+        for (int32 i = 0; i < Steps; ++i)
+        {
+            ++GFrameCounter;
+            World->Tick(LEVELTICK_All, Delta);
+        }
+    };
+
+    UCharacterMovementComponent* Move = Kid->GetCharacterMovement();
+    Move->bRunPhysicsWithNoController = true;
+    Advance(5);
+    TestEqual(TEXT("Kid standing MaxWalkSpeed stays 520"), Move->MaxWalkSpeed, 520.f);
+    TestEqual(TEXT("Kid crouched MaxWalkSpeed stays 190"), Move->MaxWalkSpeedCrouched, 190.f);
+    TestTrue(TEXT("Kid AirControl tuned for nimble air corrections"), Move->AirControl >= 0.45f && Move->AirControl <= 0.65f);
+
+    Kid->StartCrouch();
+    Advance(1);
+    TestTrue(TEXT("Kid crouches smoothly and applies Boom vertical lag"), Kid->bIsCrouched && Kid->CameraCrouchLagZ > 10.f);
+    Advance(25);
+    TestTrue(TEXT("Camera crouch lag decays smoothly to rest"), FMath::Abs(Kid->CameraCrouchLagZ) < 3.f);
+    Kid->StopCrouch();
+    Advance(20);
+    TestFalse(TEXT("Kid uncrouches cleanly when unobstructed"), Kid->bIsCrouched);
+
+    const double NowGrounded = World->GetTimeSeconds();
+    Kid->LastGroundedTime = NowGrounded;
+    Kid->bJumpedSinceGrounded = false;
+    Kid->SetActorLocation(FVector(550, 550, KidFloorZ() + 80.f), false, nullptr, ETeleportType::TeleportPhysics);
+    Move->SetMovementMode(MOVE_Falling);
+    Advance(3);
+    TestTrue(TEXT("Coyote time allows jump shortly after leaving ledge"), Kid->CanCoyoteJump() && Kid->CanJump());
+    Advance(6);
+    TestFalse(TEXT("Coyote time expires after 0.12s"), Kid->CanCoyoteJump());
+
+    Kid->BufferedJumpUntil = World->GetTimeSeconds() + HouseMovementTuning::JumpBufferTime;
+    Kid->SetActorLocation(FVector(550, 550, KidFloorZ() + 4.f), false, nullptr, ETeleportType::TeleportPhysics);
+    Move->Velocity = FVector(0.f, 0.f, -220.f);
+    Advance(4);
+    TestTrue(TEXT("Buffered jump fires automatically on touchdown"), Move->Velocity.Z > 300.f);
+    Advance(55);
+
+    Kid->SetActorLocation(FVector(175, 0, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Kid->SetActorRotation(FRotator(0, 0, 0));
+    Move->SetMovementMode(MOVE_Walking);
+    Advance(3);
+    FHouseMantlePlan LowPlan;
+    TestTrue(TEXT("Finds LowVault on 44 cm ledge"), Kid->FindMantle(LowPlan) && LowPlan.Tier == EHouseMantleTier::LowVault && !LowPlan.bEndCrouched);
+    Kid->ServerTryMantle();
+    TestEqual(TEXT("LowVault enters MOVE_Flying"), Move->MovementMode.GetValue(), MOVE_Flying);
+    Advance(20);
+    TestTrue(TEXT("LowVault completes onto 44 cm ledge"), !Kid->bMantling && Kid->GetActorLocation().Z > 44.f + 90.f);
+
+    Kid->SetActorLocation(FVector(0, 215, KidFloorZ() + 16.f), false, nullptr, ETeleportType::TeleportPhysics);
+    Kid->SetActorRotation(FRotator(0, 90, 0));
+    Move->SetMovementMode(MOVE_Falling);
+    Advance(1);
+    FHouseMantlePlan HighPlan;
+    TestTrue(TEXT("Finds HighMantle from mid-air onto 108 cm ledge"), Kid->FindMantle(HighPlan) && HighPlan.Tier == EHouseMantleTier::HighMantle);
+    Kid->ServerTryMantle();
+    TestEqual(TEXT("HighMantle enters MOVE_Flying"), Move->MovementMode.GetValue(), MOVE_Flying);
+    Advance(28);
+    TestTrue(TEXT("HighMantle lands cleanly on 108 cm ledge"), !Kid->bMantling && Kid->GetActorLocation().Z > 108.f + 90.f);
+
+    Kid->SetActorLocation(FVector(-175, 0, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Kid->SetActorRotation(FRotator(0, 180, 0));
+    Move->SetMovementMode(MOVE_Walking);
+    Advance(3);
+    FHouseMantlePlan CrouchPlan;
+    TestTrue(TEXT("Low-ceiling ledge falls back to crouched landing"), Kid->FindMantle(CrouchPlan) && CrouchPlan.bEndCrouched);
+    Kid->ServerTryMantle();
+    Advance(22);
+    TestTrue(TEXT("Kid auto-crouches when mantling under low clearance"), Kid->bIsCrouched);
+    Kid->StopCrouch();
+    Advance(5);
+    TestTrue(TEXT("Kid remains crouched while overhead clearance is blocked"), Kid->bIsCrouched);
+    Kid->SetActorLocation(FVector(620, 620, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Advance(5);
+    TestFalse(TEXT("Kid stands up cleanly once clear of low ceiling"), Kid->bIsCrouched);
+
+    Kid->SetActorLocation(FVector(0, -195, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Kid->SetActorRotation(FRotator(0, -90, 0));
+    Move->SetMovementMode(MOVE_Walking);
+    Advance(3);
+    FHouseMantlePlan BlockedPlan;
+    TestFalse(TEXT("Blocked ceiling ledge rejects mantle cleanly"), Kid->FindMantle(BlockedPlan));
+
+    Kid->SetActorLocation(FVector(620, 620, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Kid->SetActorRotation(FRotator(0, 90, 0));
+    Move->SetMovementMode(MOVE_Walking);
+    Advance(3);
+    const FVector RollDir(1.f, 0.f, 0.f);
+    TestTrue(TEXT("Directional DodgeRoll starts with explicit input direction"), Kid->StartDodgeRoll(&RollDir));
+    TestTrue(TEXT("DodgeRoll rotates kid into roll direction and shrinks capsule"),
+        FMath::Abs(Kid->GetActorForwardVector().X - 1.f) < 0.05f &&
+        Kid->bIsCrouched &&
+        FMath::IsNearlyEqual(Kid->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight(), 54.f, 0.5f));
+    TestTrue(TEXT("DodgeRoll cooldown synced to HouseMovementTuning"), Kid->GetDodgeRollCooldownRemaining() > 2.0f);
+    Advance(8);
+    TestFalse(TEXT("Early cancel disabled before 75 percent of roll"), Kid->CanCancelDodgeRoll());
+    Advance(13);
+    TestTrue(TEXT("Early cancel enabled at >= 75 percent of roll"), Kid->CanCancelDodgeRoll());
+    Advance(12);
+    TestTrue(TEXT("DodgeRoll stops cleanly at blocking wall without clipping through"),
+        Kid->GetActorLocation().X > 660.f && Kid->GetActorLocation().X < 885.f && !Kid->bDodgeRolling);
+
+    Kid->DodgeRollUntil = 0.0;
+    Kid->LocalDodgeRollUntil = 0.0;
+    Kid->SetActorLocation(FVector(540, -450, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Move->SetMovementMode(MOVE_Walking);
+    Advance(3);
+    TestTrue(TEXT("Starts dodge roll heading under low table"), Kid->StartDodgeRoll(&RollDir));
+    Advance(30);
+    TestTrue(TEXT("Kid stays crouched after rolling under low overhead obstacle"), !Kid->bDodgeRolling && Kid->bIsCrouched);
+    Kid->StopCrouch();
+    Kid->SetActorLocation(FVector(500, 0, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Advance(5);
+    TestFalse(TEXT("Kid stands up after moving out from under low table"), Kid->bIsCrouched);
+
+    const FVector CageFloor = Cage->GetActorLocation();
+    Kid->Detention = EHouseDetention::Caged;
+    Kid->OnRep_Detention();
+    Kid->SetActorLocation(CageFloor + FVector(0, 0, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    Advance(2);
+    FHouseMantlePlan CagePlan;
+    TestFalse(TEXT("Caged kid cannot jump"), Kid->CanJump());
+    TestFalse(TEXT("Caged kid cannot mantle over playpen rails"), Kid->FindMantle(CagePlan));
+    TestFalse(TEXT("Caged kid cannot dodge roll out of playpen"), Kid->StartDodgeRoll(&RollDir));
 
     return true;
 }

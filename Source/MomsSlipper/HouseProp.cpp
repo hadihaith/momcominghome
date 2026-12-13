@@ -51,6 +51,25 @@ bool AHouseProp::Sabotage(const FVector& Direction)
     return true;
 }
 
+bool AHouseProp::ApplySlipperImpact(const FVector& Impulse, const FVector& ImpactPoint)
+{
+    if (!HasAuthority() || !Mesh)
+    {
+        return false;
+    }
+    FlushNetDormancy();
+    bSabotaged = true;
+    PhysicsActiveSeconds = 0.f;
+    SetActorTickEnabled(true);
+    Mesh->SetSimulatePhysics(true);
+    Mesh->WakeAllRigidBodies();
+    Mesh->AddImpulse(Impulse, NAME_None, true);
+    Mesh->AddAngularImpulseInDegrees(FVector(240.f, 340.f, 200.f), NAME_None, true);
+    MulticastPlayYeetSound();
+    ForceNetUpdate();
+    return true;
+}
+
 void AHouseProp::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);

@@ -8,7 +8,9 @@ class AHouseHider;
 class AHouseSpot;
 class UAnimMontage;
 class UAnimSequence;
+class UMaterialInstanceDynamic;
 class USoundBase;
+class UStaticMeshComponent;
 
 USTRUCT()
 struct FHouseCarryGesture
@@ -42,6 +44,15 @@ public:
     UPROPERTY(Replicated, BlueprintReadOnly, Category = "Slipper")
     double StunnedUntil = 0;
 
+    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Slipper")
+    double SlipperCooldownUntil = 0.0;
+
+    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Slipper")
+    float SlipperCooldownDuration = 0.f;
+
+    UPROPERTY(ReplicatedUsing = OnRep_ChargingSlipper, BlueprintReadOnly, Category = "Slipper")
+    bool bIsChargingSlipper = false;
+
     UPROPERTY(Replicated, BlueprintReadOnly, Category = "Hiding")
     double CheckBusyUntil = 0.0;
 
@@ -66,7 +77,16 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Slipper")
     void RequestThrow();
 
+    void BeginAimCharge();
+    void EndAimCharge();
     void Stun();
+    void NotifySlipperOutcome(EHouseSlipperImpact Impact);
+    float GetSlipperCooldownRemaining(double ServerNow) const;
+    float GetSlipperCooldownRatio(double ServerNow) const;
+    float GetChargeAlpha() const;
+    bool IsSlipperReady(double ServerNow) const;
+    bool ComputeThrowTrajectory(float ChargeAlpha, FVector& OutSpawn, FVector& OutVelocity, float& OutGravityScale) const;
+
     AHouseHider* FindDownedKid() const;
     AHouseSpot* FindNearbySpot() const;
     bool DetentionCheckAllowed() const;
@@ -93,12 +113,16 @@ protected:
 private:
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
     friend class FHouseBugFixRegressionTest;
+    friend class FHouseSlipperTest;
 #endif
     FVector ResolveThrow() const;
     void BeginGetUpFromPassOut();
     void EndStun();
+    void RevealSlipperInHand();
     void SetCarryGesture(bool bSetDown, const FVector& Target);
     void UpdateCarryAnimation();
+    void UpdateAimChargeState(float DeltaSeconds);
+    void HideAimArc();
 
     UPROPERTY(Replicated)
     FHouseCarryGesture CarryGesture;
@@ -112,7 +136,19 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UAnimMontage> CarryHoldMontage;
 
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UStaticMeshComponent>> AimArcDots;
+
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UMaterialInstanceDynamic>> AimArcMaterials;
+
     double PlayedCarryGestureAt = -1.0;
+    double ServerChargeStartedAt = -1.0;
+    double LocalChargeStartedAt = -1.0;
+    double LocalCooldownUntil = -1.0;
+    float ChargeWindupAlpha = 0.f;
+    bool bLocalCharging = false;
+
     void InteractWithKid();
 
     UFUNCTION(Server, Reliable)
@@ -121,11 +157,20 @@ private:
     UFUNCTION()
     void OnRep_PassedOut();
 
+    UFUNCTION()
+    void OnRep_ChargingSlipper();
+
     UFUNCTION(Server, Reliable)
-    void ServerThrow();
+    void ServerSetCharging(bool bCharging);
+
+    UFUNCTION(Server, Reliable)
+    void ServerThrow(float ClientChargeAlpha);
+
+    UFUNCTION(Client, Unreliable)
+    void ClientNotifySlipperFeedback(EHouseSlipperImpact Impact);
 
     UFUNCTION(NetMulticast, Unreliable)
-    void MulticastPlayThrowAnim();
+    void MulticastPlayThrowAnim(float ChargeAlpha);
 
     UFUNCTION(NetMulticast, Unreliable)
     void MulticastPlayStunAnim();
@@ -152,4 +197,5 @@ private:
     bool bApplyPassOut = false;
     FTimerHandle GetUpTimer;
     FTimerHandle StunTimer;
+    FTimerHandle SlipperReadyTimer;
 };

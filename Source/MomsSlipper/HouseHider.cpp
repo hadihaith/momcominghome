@@ -9,6 +9,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerState.h"
+#include "GameFramework/RootMotionSource.h"
 #include "HouseCage.h"
 #include "HouseController.h"
 #include "HouseGameMode.h"
@@ -65,9 +66,20 @@ AHouseHider::AHouseHider()
 {
     SetBodySize(1.08f, 520.f);
     GetCapsuleComponent()->InitCapsuleSize(39.f, GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight());
-    GetCharacterMovement()->GetNavAgentPropertiesRef().bCanCrouch = true;
-    GetCharacterMovement()->SetCrouchedHalfHeight(54.f);
-    GetCharacterMovement()->MaxWalkSpeedCrouched = 190.f;
+    UCharacterMovementComponent* Move = GetCharacterMovement();
+    Move->GetNavAgentPropertiesRef().bCanCrouch = true;
+    Move->SetCrouchedHalfHeight(54.f);
+    Move->MaxWalkSpeedCrouched = 190.f;
+    Move->MaxAcceleration = 2750.f;
+    Move->GroundFriction = 8.2f;
+    Move->BrakingFrictionFactor = 1.65f;
+    Move->BrakingDecelerationWalking = 1900.f;
+    Move->AirControl = 0.56f;
+    Move->AirControlBoostMultiplier = 2.0f;
+    Move->FallingLateralFriction = 1.35f;
+    Move->RotationRate = FRotator(0.f, 840.f, 0.f);
+    Move->GravityScale = 1.68f;
+    Move->JumpZVelocity = 630.f;
     CrouchedEyeHeight = 35.f;
     PrimaryActorTick.bCanEverTick = true;
     SetNetUpdateFrequency(30.f);
@@ -111,10 +123,18 @@ AHouseHider::AHouseHider()
     static ConstructorHelpers::FObjectFinder<USoundBase> EnterSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Wood_and_Door_Creak_01_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> ExitSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Door_Close_4-1_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> RollSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Whoosh_4-1_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> RollLandAsset(TEXT("/Game/Free_Sounds_Pack/cue/Bag_Handle_1-5_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> FootHardAsset(TEXT("/Game/Free_Sounds_Pack/cue/Wood_14-8_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> FootSoftAsset(TEXT("/Game/Free_Sounds_Pack/cue/Bag_Handle_1-5_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> MantleSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Whoosh_1-1_Cue"));
 
     HideEnterSound = EnterSoundAsset.Object;
     HideExitSound = ExitSoundAsset.Object;
     DodgeRollSound = RollSoundAsset.Object;
+    RollLandSound = RollLandAsset.Object;
+    FootstepHardSound = FootHardAsset.Object;
+    FootstepSoftSound = FootSoftAsset.Object;
+    MantleSound = MantleSoundAsset.Object;
 
     static ConstructorHelpers::FObjectFinder<UStaticMesh> SparkMesh(TEXT("/Engine/BasicShapes/Sphere"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> SparkMaterial(TEXT("/Game/House/Materials/M_Yellow"));
@@ -129,6 +149,21 @@ AHouseHider::AHouseHider()
         Spark->SetCastShadow(false);
         Spark->SetVisibility(false);
         BonkSparkles.Add(Spark);
+    }
+
+    DustPuffStates.SetNum(6);
+    for (int32 Index = 0; Index < DustPuffStates.Num(); ++Index)
+    {
+        const FName Name(*FString::Printf(TEXT("RollDustPuff%d"), Index));
+        UStaticMeshComponent* Puff = CreateDefaultSubobject<UStaticMeshComponent>(Name);
+        Puff->SetupAttachment(GetCapsuleComponent());
+        Puff->SetAbsolute(true, true, true);
+        Puff->SetStaticMesh(SparkMesh.Object);
+        Puff->SetMaterial(0, SkinSolidMaterial);
+        Puff->SetCollisionProfileName(TEXT("NoCollision"));
+        Puff->SetCastShadow(false);
+        Puff->SetVisibility(false);
+        RollDustPuffs.Add(Puff);
     }
 }
 
@@ -162,16 +197,20 @@ void AHouseHider::SetupPlayerInputComponent(UInputComponent* PlayerInputComponen
 
 bool AHouseHider::CanCrouch() const
 {
-    return AllowsMovementInput() && GetCharacterMovement()->IsMovingOnGround() && Super::CanCrouch();
+    return (AllowsMovementInput() || bDodgeRolling) &&
+        (GetCharacterMovement()->IsMovingOnGround() || bDodgeRolling) &&
+        Super::CanCrouch();
 }
 
 void AHouseHider::StartCrouch()
 {
+    bCrouchKeyHeld = true;
     Crouch();
 }
 
 void AHouseHider::StopCrouch()
 {
+    bCrouchKeyHeld = false;
     UnCrouch();
 }
 
@@ -182,7 +221,7 @@ void AHouseHider::UpdateCrouchAnimation()
     {
         return;
     }
-    const bool bShowCrouch = bIsCrouched && AllowsMovementInput();
+    const bool bShowCrouch = bIsCrouched && !bDodgeRolling && AllowsMovementInput();
     const float Speed2D = GetVelocity().Size2D();
     const bool bMoving = Speed2D > 15.f;
     if (CrouchPose && (!bShowCrouch || bMoving != bCrouchWalking))
@@ -240,7 +279,7 @@ bool AHouseHider::IsInPlay() const
 
 bool AHouseHider::AllowsMovementInput() const
 {
-    if (!IsInPlay() || bRagdoll || HideSpot || bMantling || ActiveDodgeRollMontage)
+    if (!IsInPlay() || bRagdoll || HideSpot || bMantling || bDodgeRolling)
     {
         return false;
     }
@@ -267,6 +306,11 @@ bool AHouseHider::HasJailbreakGrace() const
         return JailbreakGraceEndsAt > 0.0 && Now < JailbreakGraceEndsAt;
     }
     return LocalJailbreakGraceUntil > 0.0 && GetWorld() && GetWorld()->GetTimeSeconds() < LocalJailbreakGraceUntil;
+}
+
+bool AHouseHider::HasDodgeRollInvulnerability() const
+{
+    return bDodgeRolling && RollElapsed <= HouseSlipperTuning::DodgeRollIFrameSeconds;
 }
 
 float AHouseHider::GetJailbreakGraceRemaining() const
@@ -308,9 +352,8 @@ float AHouseHider::GetRagdollCooldownRemaining() const
 
 bool AHouseHider::CanMantleNow() const
 {
-    FHitResult Wall;
-    FVector Floor;
-    return AllowsMovementInput() && FindMantle(Wall, Floor);
+    FHouseMantlePlan Plan;
+    return (AllowsMovementInput() || CanCancelDodgeRoll()) && FindMantle(Plan);
 }
 
 bool AHouseHider::FindHidingExit(const AHouseSpot& Spot, FVector& OutLocation, bool bAllowPawnOverlapFallback) const
@@ -447,16 +490,13 @@ void AHouseHider::OnRep_Detention()
     {
         HideAnimTimer = 0.f;
         SetBodyVisible(true);
+        if (bDodgeRolling)
+        {
+            EndDodgeRoll(true);
+        }
         if (bMantling)
         {
-            GetWorldTimerManager().ClearTimer(MantleTimer);
-            if (UPrimitiveComponent* Obstacle = MantleObstacle.Get())
-            {
-                GetCapsuleComponent()->IgnoreComponentWhenMoving(Obstacle, false);
-            }
-            MantleObstacle.Reset();
-            MotionWarping->RemoveWarpTarget(MantleTarget);
-            bMantling = false;
+            FinishMantle(true);
         }
     }
     const bool bImmobilized = bRagdoll || HideSpot ||
@@ -505,6 +545,12 @@ bool AHouseHider::FlushFromSpot(AHouseSpot& Spot, bool bFromSlipper)
     }
     MulticastStopDodgeRoll();
     BufferedDodgeTime = -1.0;
+    BufferedDodgeDirection = FVector::ZeroVector;
+    EndDodgeRoll(true);
+    if (bMantling)
+    {
+        FinishMantle(true);
+    }
     StopEmoteSlot();
 
     FVector Exit;
@@ -535,9 +581,10 @@ bool AHouseHider::FlushFromSpot(AHouseSpot& Spot, bool bFromSlipper)
     return true;
 }
 
-bool AHouseHider::KnockDown()
+bool AHouseHider::KnockDown(const FVector* KnockbackImpulse)
 {
-    if (!HasAuthority() || GetRoundPhase() != EHousePhase::Hunt || Detention != EHouseDetention::Free || HasJailbreakGrace())
+    if (!HasAuthority() || GetRoundPhase() != EHousePhase::Hunt || Detention != EHouseDetention::Free ||
+        HasJailbreakGrace() || HasDodgeRollInvulnerability())
     {
         return false;
     }
@@ -551,11 +598,17 @@ bool AHouseHider::KnockDown()
     }
     MulticastStopDodgeRoll();
     BufferedDodgeTime = -1.0;
+    BufferedDodgeDirection = FVector::ZeroVector;
+    EndDodgeRoll(true);
+    if (bMantling)
+    {
+        FinishMantle(true);
+    }
     StopEmoteSlot();
     if (!bRagdoll)
     {
         LastStandingLocation = GetActorLocation();
-        SetRagdoll(true);
+        SetRagdoll(true, KnockbackImpulse);
     }
     const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
     const double Now = State ? State->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
@@ -921,10 +974,51 @@ void AHouseHider::Tick(float DeltaSeconds)
     Super::Tick(DeltaSeconds);
 
     const UCharacterMovementComponent* Movement = GetCharacterMovement();
-    if (HasAuthority() && !bRagdoll && !HideSpot && Detention == EHouseDetention::Free &&
-        Movement->IsMovingOnGround() && Movement->CurrentFloor.IsWalkableFloor())
+    const double WorldNow = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    if (Movement->IsMovingOnGround())
     {
-        LastGroundedLocation = GetActorLocation();
+        LastGroundedTime = WorldNow;
+        bJumpedSinceGrounded = false;
+        if (HasAuthority() && !bRagdoll && !HideSpot && Detention == EHouseDetention::Free &&
+            Movement->CurrentFloor.IsWalkableFloor())
+        {
+            LastGroundedLocation = GetActorLocation();
+        }
+    }
+
+    if (bJumpKeyHeld && IsLocallyControlled() && Detention == EHouseDetention::Free &&
+        Movement->IsFalling() && AllowsMovementInput())
+    {
+        FHouseMantlePlan AirPlan;
+        if (FindMantle(AirPlan))
+        {
+            if (!HasAuthority())
+            {
+                BeginMantle(AirPlan);
+            }
+            ServerTryMantle();
+        }
+    }
+
+    if (bMantling)
+    {
+        UpdateActiveMantle(DeltaSeconds);
+    }
+    if (bDodgeRolling)
+    {
+        UpdateActiveDodgeRoll(DeltaSeconds);
+    }
+    UpdateDustPuffs(DeltaSeconds);
+
+    if (IsLocallyControlled() && GetNetMode() != NM_DedicatedServer)
+    {
+        const bool bSpeedBurst = bDodgeRolling || HasJailbreakGrace();
+        TargetCameraFov = HouseMovementTuning::BaseCameraFov + (bSpeedBurst ? HouseMovementTuning::BurstCameraFovBoost : 0.f);
+        if (!bDodgeRolling && !bMantling)
+        {
+            ExtraCameraOffsetZ = FMath::FInterpTo(ExtraCameraOffsetZ, 0.f, DeltaSeconds, 12.f);
+            ExtraCameraRollDeg = FMath::FInterpTo(ExtraCameraRollDeg, 0.f, DeltaSeconds, 12.f);
+        }
     }
 
     if (ActiveEmoteMontage)
@@ -975,6 +1069,7 @@ void AHouseHider::Tick(float DeltaSeconds)
     }
     UpdateCrouchAnimation();
     UpdateLocomotionPlayRate(DeltaSeconds);
+    UpdateFootsteps(DeltaSeconds);
     if (HasAuthority() && JailbreakGraceEndsAt > 0.0 && !HasJailbreakGrace())
     {
         EndJailbreakGrace();
@@ -1046,6 +1141,12 @@ void AHouseHider::SetRagdoll(bool bEnabled, const FVector* OverrideImpulse)
         }
         MulticastStopDodgeRoll();
         BufferedDodgeTime = -1.0;
+        BufferedDodgeDirection = FVector::ZeroVector;
+        EndDodgeRoll(true);
+        if (bMantling)
+        {
+            FinishMantle(true);
+        }
         if (bIsCrouched)
         {
             UnCrouch();
@@ -1224,25 +1325,82 @@ void AHouseHider::UpdateRagdoll(float DeltaSeconds)
 
 void AHouseHider::Landed(const FHitResult& Hit)
 {
+    const float FallSpeed = -GetVelocity().Z;
     if (HasAuthority())
     {
-        bHardLandingPending = GetVelocity().Z < -780.f || (GetVelocity().Size2D() > 440.f && Hit.ImpactNormal.Z < 0.8);
+        bHardLandingPending = GetVelocity().Z < -980.f;
     }
     Super::Landed(Hit);
+
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    LastGroundedTime = Now;
+    bJumpedSinceGrounded = false;
+    SquashAlpha = FMath::Max(SquashAlpha, -FMath::Clamp(FallSpeed / 650.f, 0.16f, 0.36f));
+
+    if (GetNetMode() != NM_DedicatedServer && FallSpeed > 220.f)
+    {
+        const float LandVol = FMath::Clamp(FallSpeed / 700.f, 0.25f, 0.72f);
+        PlaySurfaceStepAudio(Hit, LandVol, FMath::FRandRange(0.9f, 1.06f));
+    }
+}
+
+void AHouseHider::OnJumped_Implementation()
+{
+    Super::OnJumped_Implementation();
+    bJumpedSinceGrounded = true;
+    BufferedJumpUntil = -1.0;
+}
+
+bool AHouseHider::CanCoyoteJump() const
+{
+    return Detention == EHouseDetention::Free && !bIsCrouched && !bRagdoll && !HideSpot &&
+        !bMantling && !bDodgeRolling && !bJumpedSinceGrounded &&
+        GetCharacterMovement()->IsFalling() && GetWorld() && LastGroundedTime >= 0.0 &&
+        (GetWorld()->GetTimeSeconds() - LastGroundedTime) <= HouseMovementTuning::CoyoteTime;
 }
 
 void AHouseHider::OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode)
 {
     Super::OnMovementModeChanged(PrevMovementMode, PreviousCustomMode);
+    const bool bGrounded = GetCharacterMovement()->IsMovingOnGround();
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    if (bGrounded)
+    {
+        LastGroundedTime = Now;
+        bJumpedSinceGrounded = false;
+        if (PrevMovementMode == MOVE_Falling && BufferedJumpUntil >= Now && Detention == EHouseDetention::Free && AllowsMovementInput())
+        {
+            BufferedJumpUntil = -1.0;
+            FHouseMantlePlan Plan;
+            if ((IsLocallyControlled() || HasAuthority()) && FindMantle(Plan))
+            {
+                if (HasAuthority())
+                {
+                    ServerTryMantle();
+                }
+                else
+                {
+                    BeginMantle(Plan);
+                    ServerTryMantle();
+                }
+                return;
+            }
+            if ((IsLocallyControlled() || HasAuthority()) && CanJump())
+            {
+                Jump();
+            }
+        }
+    }
+
     if (!HasAuthority())
     {
         return;
     }
 
-    const bool bGrounded = GetCharacterMovement()->IsMovingOnGround();
-    if (!bGrounded && ActiveDodgeRollMontage)
+    if (!bGrounded && bDodgeRolling && GetVelocity().Z < -340.f)
     {
         MulticastStopDodgeRoll();
+        EndDodgeRoll(true);
     }
     if (PrevMovementMode != MOVE_Falling)
     {
@@ -1251,9 +1409,12 @@ void AHouseHider::OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 Pr
 
     const bool bHardLanding = bHardLandingPending;
     bHardLandingPending = false;
-    const bool bBufferedRoll = BufferedDodgeTime >= 0.0 && GetWorld()->GetTimeSeconds() - BufferedDodgeTime <= DodgeBufferSeconds;
+    const bool bBufferedRoll = BufferedDodgeTime >= 0.0 && Now - BufferedDodgeTime <= DodgeBufferSeconds;
+    const FVector BufferedDir = BufferedDodgeDirection;
     BufferedDodgeTime = -1.0;
-    if (!bGrounded || Detention != EHouseDetention::Free || !AllowsMovementInput() || (bBufferedRoll && StartDodgeRoll()))
+    BufferedDodgeDirection = FVector::ZeroVector;
+    if (!bGrounded || Detention != EHouseDetention::Free || !AllowsMovementInput() ||
+        (bBufferedRoll && StartDodgeRoll(BufferedDir.IsNearlyZero() ? nullptr : &BufferedDir, true)))
     {
         return;
     }
@@ -1271,127 +1432,397 @@ void AHouseHider::OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 Pr
 
 void AHouseHider::JumpPressed(const FInputActionValue& Value)
 {
+    bJumpKeyHeld = true;
+    if (bDodgeRolling && CanCancelDodgeRoll())
+    {
+        EndDodgeRoll(true);
+    }
     if (Detention != EHouseDetention::Free || !AllowsMovementInput())
     {
         return;
     }
-    FHitResult Wall;
-    FVector Floor;
-    if (FindMantle(Wall, Floor))
+    FHouseMantlePlan Plan;
+    if (FindMantle(Plan))
     {
+        if (!HasAuthority())
+        {
+            BeginMantle(Plan);
+        }
         ServerTryMantle();
         return;
     }
-    Super::JumpPressed(Value);
+    if (CanJump())
+    {
+        bJumpedSinceGrounded = true;
+        Jump();
+        return;
+    }
+    if (GetCharacterMovement()->IsFalling() && GetWorld())
+    {
+        BufferedJumpUntil = GetWorld()->GetTimeSeconds() + HouseMovementTuning::JumpBufferTime;
+    }
+}
+
+void AHouseHider::JumpReleased(const FInputActionValue& Value)
+{
+    bJumpKeyHeld = false;
+    Super::JumpReleased(Value);
 }
 
 bool AHouseHider::CanJumpInternal_Implementation() const
 {
-    return Detention == EHouseDetention::Free && !bIsCrouched && Super::CanJumpInternal_Implementation();
+    const bool bRollOk = !bDodgeRolling || CanCancelDodgeRoll();
+    return Detention == EHouseDetention::Free && !bIsCrouched && !bRagdoll && !HideSpot &&
+        !bMantling && bRollOk && (Super::CanJumpInternal_Implementation() || CanCoyoteJump());
 }
 
-bool AHouseHider::FindMantle(FHitResult& Wall, FVector& Floor) const
+bool AHouseHider::FindMantle(FHouseMantlePlan& OutPlan) const
 {
-    if (Detention != EHouseDetention::Free || bIsCrouched || !MantleMontage || !GetCharacterMovement()->IsMovingOnGround())
+    OutPlan = FHouseMantlePlan();
+    if (Detention != EHouseDetention::Free || bIsCrouched || bRagdoll || HideSpot ||
+        bMantling || bDodgeRolling || AHouseCage::FindActiveFor(*this))
     {
         return false;
     }
+    const UCharacterMovementComponent* Movement = GetCharacterMovement();
+    const bool bGrounded = Movement->IsMovingOnGround();
+    if (!bGrounded && !Movement->IsFalling())
+    {
+        return false;
+    }
+
     const UCapsuleComponent* Capsule = GetCapsuleComponent();
-    const FVector Up(0, 0, 1);
-    const FVector Forward = GetActorForwardVector();
+    const FVector Up = FVector::UpVector;
+    FVector FacingDir = GetActorForwardVector().GetSafeNormal2D();
+    const FVector InputVec = GetLastMovementInputVector().GetSafeNormal2D();
+    if (!InputVec.IsNearlyZero() && FVector::DotProduct(InputVec, FacingDir) > 0.55f)
+    {
+        FacingDir = InputVec;
+    }
+
     const double HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
     const double Radius = Capsule->GetScaledCapsuleRadius();
     const FVector Feet = GetActorLocation() - Up * HalfHeight;
     FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseMantle), false, this);
-    if (!GetWorld()->LineTraceSingleByChannel(Wall, Feet + Up * 35, Feet + Up * 35 + Forward * 135,
-        ECC_Visibility, Query) || FMath::Abs(Wall.ImpactNormal.Z) > 0.28 ||
-        !Wall.GetActor() || !Wall.GetActor()->ActorHasTag(TEXT("MantleSurface")))
+
+    FHitResult Wall;
+    bool bFoundWall = false;
+    const auto ProbeWall = [&](const FHitResult& Candidate)
+    {
+        if (FMath::Abs(Candidate.ImpactNormal.Z) > 0.35 || !Candidate.GetActor())
+        {
+            return false;
+        }
+        AActor* HitActor = Candidate.GetActor();
+        if (HitActor->IsA<AHouseCage>() || HitActor->IsA<AHouseCharacter>() || HitActor->IsA<AHouseProp>())
+        {
+            return false;
+        }
+        if (!HitActor->ActorHasTag(TEXT("MantleSurface")))
+        {
+            if (HitActor->IsA<AHouseSpot>())
+            {
+                return false;
+            }
+            const UPrimitiveComponent* Comp = Candidate.GetComponent();
+            if (!Comp || Comp->GetCollisionObjectType() != ECC_WorldStatic)
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    const double Reach = 135.0;
+    const TArray<double> LineHeights = bGrounded ? TArray<double>{35.0, 68.0} : TArray<double>{35.0, 74.0, 14.0};
+    for (const double ZOff : LineHeights)
+    {
+        FHitResult Candidate;
+        if (GetWorld()->LineTraceSingleByChannel(Candidate, Feet + Up * ZOff, Feet + Up * ZOff + FacingDir * Reach,
+            ECC_Visibility, Query) && ProbeWall(Candidate))
+        {
+            Wall = Candidate;
+            bFoundWall = true;
+            break;
+        }
+    }
+    if (!bFoundWall)
+    {
+        FHitResult SphereHit;
+        if (GetWorld()->SweepSingleByChannel(SphereHit, Feet + Up * 52.0, Feet + Up * 52.0 + FacingDir * Reach,
+            FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(14.f), Query) && ProbeWall(SphereHit))
+        {
+            Wall = SphereHit;
+            bFoundWall = true;
+        }
+    }
+    if (!bFoundWall)
     {
         return false;
     }
 
-    const FVector Edge = Wall.ImpactPoint + Forward * (Radius + 24);
+    const FVector Edge = Wall.ImpactPoint + FacingDir * (Radius + 24.0);
+    const double MinTopZ = Feet.Z + (bGrounded ? HouseMovementTuning::LowVaultMinHeight : HouseMovementTuning::AirMantleMinHeight);
+    const double MaxTopZ = Feet.Z + HouseMovementTuning::HighMantleMaxHeight;
     FHitResult Top;
-    if (!GetWorld()->LineTraceSingleByChannel(Top, FVector(Edge.X, Edge.Y, Feet.Z + 170),
-        FVector(Edge.X, Edge.Y, Feet.Z + 38), ECC_Visibility, Query) ||
-        Top.ImpactNormal.Z < 0.8 || Top.GetComponent() != Wall.GetComponent())
+    if (!GetWorld()->LineTraceSingleByChannel(Top, FVector(Edge.X, Edge.Y, MaxTopZ + 52.0),
+        FVector(Edge.X, Edge.Y, MinTopZ - 4.0), ECC_Visibility, Query) ||
+        Top.ImpactNormal.Z < 0.78 || !Top.GetActor() || Top.GetActor()->IsA<AHouseCage>())
     {
         return false;
     }
 
-    Floor = Top.ImpactPoint + Up * 3;
-    return !GetWorld()->OverlapBlockingTestByProfile(Floor + Up * HalfHeight, FQuat::Identity, TEXT("Pawn"),
-        FCollisionShape::MakeCapsule(Radius, HalfHeight), Query);
+    const double LedgeHeight = Top.ImpactPoint.Z - Feet.Z;
+    if (LedgeHeight > HouseMovementTuning::HighMantleMaxHeight ||
+        (bGrounded && LedgeHeight < HouseMovementTuning::LowVaultMinHeight) ||
+        (!bGrounded && LedgeHeight < HouseMovementTuning::AirMantleMinHeight))
+    {
+        return false;
+    }
+
+    const FVector Floor = Top.ImpactPoint + Up * 3.0;
+    FCollisionQueryParams ClearQuery(SCENE_QUERY_STAT(HouseMantleClear), false, this);
+    if (Wall.GetComponent())
+    {
+        ClearQuery.AddIgnoredComponent(Wall.GetComponent());
+    }
+    if (Top.GetComponent())
+    {
+        ClearQuery.AddIgnoredComponent(Top.GetComponent());
+    }
+
+    const auto FitsCapsuleAtHeight = [&](double TestHalfHeight)
+    {
+        const FCollisionShape Shape = FCollisionShape::MakeCapsule(Radius, TestHalfHeight);
+        const FVector DestCenter = Floor + Up * TestHalfHeight;
+        if (GetWorld()->OverlapBlockingTestByProfile(Floor + Up * TestHalfHeight, FQuat::Identity, TEXT("Pawn"), Shape, Query))
+        {
+            return false;
+        }
+        const FVector Crossing(GetActorLocation().X, GetActorLocation().Y, FMath::Max(GetActorLocation().Z, DestCenter.Z));
+        return !GetWorld()->SweepTestByProfile(Crossing, DestCenter, FQuat::Identity, TEXT("Pawn"), Shape, ClearQuery);
+    };
+
+    bool bEndCrouched = false;
+    if (!FitsCapsuleAtHeight(HalfHeight))
+    {
+        const double CrouchedHH = Movement->GetCrouchedHalfHeight();
+        if (!FitsCapsuleAtHeight(CrouchedHH))
+        {
+            return false;
+        }
+        bEndCrouched = true;
+    }
+
+    OutPlan.Floor = Floor;
+    OutPlan.Facing = FacingDir.Rotation();
+    OutPlan.Obstacle = Wall.GetComponent();
+    OutPlan.Tier = LedgeHeight <= HouseMovementTuning::LowVaultMaxHeight
+        ? EHouseMantleTier::LowVault
+        : EHouseMantleTier::HighMantle;
+    OutPlan.bEndCrouched = bEndCrouched;
+    OutPlan.CarrySpeed = FMath::Max(0.f, FVector::DotProduct(GetVelocity(), FacingDir));
+    return true;
 }
 
 void AHouseHider::ServerTryMantle_Implementation()
 {
-    FHitResult Wall;
-    FVector Floor;
-    if (AllowsMovementInput() && FindMantle(Wall, Floor))
+    FHouseMantlePlan Plan;
+    if (AllowsMovementInput() && FindMantle(Plan))
     {
-        MulticastMantle(Floor, GetActorRotation(), Wall.GetComponent());
+        MulticastMantle(Plan.Floor, Plan.Facing, Plan.Obstacle.Get(),
+            static_cast<uint8>(Plan.Tier), Plan.bEndCrouched, Plan.CarrySpeed);
     }
 }
 
-void AHouseHider::MulticastMantle_Implementation(FVector_NetQuantize Floor, FRotator Facing, UPrimitiveComponent* Obstacle)
+void AHouseHider::MulticastMantle_Implementation(FVector_NetQuantize Floor, FRotator Facing,
+    UPrimitiveComponent* Obstacle, uint8 TierByte, bool bEndCrouched, float CarrySpeed)
 {
-    if (!MantleMontage)
+    if (IsLocallyControlled() && !HasAuthority() && bMantling)
+    {
+        if (FVector::DistSquared(MantleFloor, FVector(Floor)) <= FMath::Square(48.0))
+        {
+            MantleFloor = Floor;
+            bMantleEndCrouched = bEndCrouched;
+            return;
+        }
+        FinishMantle(true);
+    }
+
+    FHouseMantlePlan Plan;
+    Plan.Floor = Floor;
+    Plan.Facing = Facing;
+    Plan.Obstacle = Obstacle;
+    Plan.Tier = static_cast<EHouseMantleTier>(TierByte);
+    Plan.bEndCrouched = bEndCrouched;
+    Plan.CarrySpeed = CarrySpeed;
+    BeginMantle(Plan);
+}
+
+void AHouseHider::BeginMantle(const FHouseMantlePlan& Plan)
+{
+    if (bMantling)
     {
         return;
     }
+    UCharacterMovementComponent* Movement = GetCharacterMovement();
+    const UCapsuleComponent* Capsule = GetCapsuleComponent();
+    if (!Movement || !Capsule)
+    {
+        return;
+    }
+
+    StopEmoteSlot();
     bMantling = true;
-    MantleFloor = Floor;
-    MantleObstacle = Obstacle;
-    MotionWarping->AddOrUpdateWarpTargetFromLocationAndRotation(MantleTarget, Floor, Facing);
-    if (Obstacle)
+    ActiveMantleTier = Plan.Tier == EHouseMantleTier::None ? EHouseMantleTier::LowVault : Plan.Tier;
+    bMantleEndCrouched = Plan.bEndCrouched;
+    MantleFloor = Plan.Floor;
+    MantleObstacle = Plan.Obstacle;
+    MantleCarrySpeed = Plan.CarrySpeed;
+    MantleDuration = ActiveMantleTier == EHouseMantleTier::LowVault
+        ? HouseMovementTuning::LowVaultDuration
+        : HouseMovementTuning::HighMantleDuration;
+    MantleStartedAt = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+
+    if (UPrimitiveComponent* Obstacle = MantleObstacle.Get())
     {
         GetCapsuleComponent()->IgnoreComponentWhenMoving(Obstacle, true);
     }
-    GetCharacterMovement()->StopMovementImmediately();
-    GetCharacterMovement()->SetMovementMode(MOVE_Flying);
-    const float Duration = PlayAnimMontage(MantleMontage, 1.15f) / 1.15f;
-    GetWorldTimerManager().SetTimer(MantleTimer, this, &ThisClass::FinishMantle, FMath::Max(Duration, 0.2f));
+    const bool bWasGrounded = Movement->IsMovingOnGround();
+    if ((HasAuthority() || IsLocallyControlled()) && bMantleEndCrouched)
+    {
+        const float CrouchedHH = Movement->GetCrouchedHalfHeight();
+        const float ScaledCrouchedHH = CrouchedHH * Capsule->GetShapeScale();
+        const float DeltaHH = Capsule->GetScaledCapsuleHalfHeight() - ScaledCrouchedHH;
+        GetCapsuleComponent()->SetCapsuleSize(Capsule->GetUnscaledCapsuleRadius(), CrouchedHH, true);
+        if (bWasGrounded && DeltaHH > 0.f)
+        {
+            SetActorLocation(GetActorLocation() - FVector(0.f, 0.f, DeltaHH), false, nullptr, ETeleportType::TeleportPhysics);
+        }
+    }
+    SetActorRotation(FRotator(0.f, Plan.Facing.Yaw, 0.f));
+    Movement->StopMovementImmediately();
+    Movement->SetMovementMode(MOVE_Flying);
+
+    if (HasAuthority() || IsLocallyControlled())
+    {
+        const float TargetHalfHeight = bMantleEndCrouched
+            ? Movement->GetCrouchedHalfHeight() * Capsule->GetShapeScale()
+            : Capsule->GetScaledCapsuleHalfHeight();
+        const FVector TargetLocation = Plan.Floor + FVector(0.f, 0.f, TargetHalfHeight + 2.f);
+
+        TSharedPtr<FRootMotionSource_MoveToForce> MoveTo = MakeShared<FRootMotionSource_MoveToForce>();
+        MoveTo->InstanceName = TEXT("HouseMantle");
+        MoveTo->AccumulateMode = ERootMotionAccumulateMode::Override;
+        MoveTo->Priority = 10;
+        MoveTo->StartLocation = GetActorLocation();
+        MoveTo->TargetLocation = TargetLocation;
+        MoveTo->Duration = MantleDuration;
+        MoveTo->bRestrictSpeedToExpected = true;
+        MoveTo->FinishVelocityParams.Mode = ERootMotionFinishVelocityMode::SetVelocity;
+        MoveTo->FinishVelocityParams.SetVelocity = FVector::ZeroVector;
+        MantleRootMotionId = Movement->ApplyRootMotionSource(MoveTo);
+    }
+
+    if (MantleMontage && GetMesh() && GetMesh()->GetAnimInstance())
+    {
+        MotionWarping->AddOrUpdateWarpTargetFromLocationAndRotation(MantleTarget, Plan.Floor, Plan.Facing);
+        const float AnimLen = FMath::Max(0.2f, MantleMontage->GetPlayLength());
+        const float PlayRate = FMath::Clamp(AnimLen / MantleDuration, 0.9f, 2.2f);
+        PlayAnimMontage(MantleMontage, PlayRate);
+    }
+
+    if (GetNetMode() != NM_DedicatedServer && MantleSound)
+    {
+        UGameplayStatics::PlaySoundAtLocation(this, MantleSound, GetActorLocation(),
+            ActiveMantleTier == EHouseMantleTier::LowVault ? 0.35f : 0.50f,
+            ActiveMantleTier == EHouseMantleTier::LowVault ? 1.18f : 0.96f);
+    }
+
+    GetWorldTimerManager().SetTimer(MantleTimer,
+        FTimerDelegate::CreateUObject(this, &ThisClass::FinishMantle, false),
+        MantleDuration, false);
 }
 
-void AHouseHider::FinishMantle()
+void AHouseHider::UpdateActiveMantle(float DeltaSeconds)
 {
-    UPrimitiveComponent* Obstacle = MantleObstacle.Get();
-    if (Obstacle)
+    if (!IsLocallyControlled() || GetNetMode() == NM_DedicatedServer || !GetWorld())
+    {
+        return;
+    }
+    const float Elapsed = static_cast<float>(GetWorld()->GetTimeSeconds() - MantleStartedAt);
+    const float Alpha = MantleDuration > 0.f ? FMath::Clamp(Elapsed / MantleDuration, 0.f, 1.f) : 1.f;
+    const float DipDepth = ActiveMantleTier == EHouseMantleTier::HighMantle ? -12.f : -6.f;
+    ExtraCameraOffsetZ = DipDepth * FMath::Sin(Alpha * UE_PI);
+}
+
+void AHouseHider::FinishMantle(bool bCanceled)
+{
+    GetWorldTimerManager().ClearTimer(MantleTimer);
+    UCharacterMovementComponent* Movement = GetCharacterMovement();
+    if (Movement && MantleRootMotionId != 0)
+    {
+        Movement->RemoveRootMotionSourceByID(MantleRootMotionId);
+    }
+    MantleRootMotionId = 0;
+
+    if (UPrimitiveComponent* Obstacle = MantleObstacle.Get())
     {
         GetCapsuleComponent()->IgnoreComponentWhenMoving(Obstacle, false);
     }
     MantleObstacle.Reset();
     MotionWarping->RemoveWarpTarget(MantleTarget);
-    bMantling = false;
-    GetCharacterMovement()->SetMovementMode(MOVE_Falling);
 
-    if (HasAuthority() && !bRagdoll)
+    const EHouseMantleTier CompletedTier = ActiveMantleTier;
+    const bool bShouldEndCrouched = bMantleEndCrouched;
+    const float SavedCarry = MantleCarrySpeed;
+    bMantling = false;
+    ActiveMantleTier = EHouseMantleTier::None;
+    bMantleEndCrouched = false;
+    MantleCarrySpeed = 0.f;
+
+    if (MantleMontage && GetMesh() && GetMesh()->GetAnimInstance())
     {
-        const UCapsuleComponent* Capsule = GetCapsuleComponent();
-        const FVector Standing = MantleFloor + FVector(0, 0, Capsule->GetScaledCapsuleHalfHeight());
-        const FVector Current = GetActorLocation();
-        if (FVector::DistSquared(Current, Standing) <= FMath::Square(12.0))
+        StopAnimMontage(MantleMontage);
+    }
+
+    if (!Movement)
+    {
+        return;
+    }
+
+    if (Movement->MovementMode == MOVE_Flying)
+    {
+        Movement->SetMovementMode(MOVE_Falling);
+    }
+
+    if (!bCanceled && !bRagdoll && Detention == EHouseDetention::Free)
+    {
+        if (bShouldEndCrouched)
         {
-            return;
+            Movement->SetMovementMode(MOVE_Walking);
+            SetIsCrouched(true);
+            Movement->bWantsToCrouch = true;
         }
-        FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseMantleLanding), false, this);
-        if (Obstacle)
+        if (SavedCarry > 120.f)
         {
-            Query.AddIgnoredComponent(Obstacle);
+            const float Mult = CompletedTier == EHouseMantleTier::LowVault ? 0.65f : 0.30f;
+            const float ExitSpeed = FMath::Clamp(SavedCarry * Mult, 0.f, 320.f);
+            Movement->Velocity = GetActorForwardVector().GetSafeNormal2D() * ExitSpeed;
         }
-        const FCollisionShape Shape = FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight());
-        const FVector Crossing(Current.X, Current.Y, FMath::Max(Current.Z, Standing.Z));
-        if (FVector::DistSquared2D(Current, Standing) < FMath::Square(220.0) && CanStandAt(Standing) &&
-            !GetWorld()->SweepTestByProfile(Crossing, Standing, FQuat::Identity, TEXT("Pawn"), Shape, Query))
+        else
         {
-            GetCharacterMovement()->StopMovementImmediately();
-            SetActorLocation(Standing, false, nullptr, ETeleportType::TeleportPhysics);
-            ForceNetUpdate();
+            Movement->Velocity = FVector::ZeroVector;
         }
-        else if (FVector::DistSquared(Current, Standing) > FMath::Square(65.0))
+    }
+    else if (bShouldEndCrouched && GetCapsuleComponent())
+    {
+        const float DefaultHH = GetClass()->GetDefaultObject<AHouseHider>()->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight();
+        if (GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight() < DefaultHH - 1.f)
         {
-            SetRagdoll(true);
+            SetIsCrouched(true);
+            Movement->bWantsToCrouch = false;
+            Movement->UnCrouch(false);
         }
     }
 }
@@ -1457,6 +1888,10 @@ void AHouseHider::Interact()
         }
     }
     AHouseSpot* NearbySpot = FindNearbySpot();
+    if (bDodgeRolling && CanCancelDodgeRoll() && NearbySpot)
+    {
+        EndDodgeRoll(true);
+    }
     if (AHouseController* PC = Cast<AHouseController>(GetController()))
     {
         PC->RequestHideInteract(NearbySpot);
@@ -1474,9 +1909,14 @@ void AHouseHider::ServerInteract_Implementation(AHouseSpot* Spot)
 
 void AHouseHider::HandleHideInteractRequest(AHouseSpot* Spot)
 {
-    if (!HasAuthority() || !IsInPlay() || Detention != EHouseDetention::Free || bRagdoll || bMantling || ActiveDodgeRollMontage)
+    if (!HasAuthority() || !IsInPlay() || Detention != EHouseDetention::Free || bRagdoll || bMantling ||
+        (bDodgeRolling && !CanCancelDodgeRoll()))
     {
         return;
+    }
+    if (bDodgeRolling)
+    {
+        EndDodgeRoll(true);
     }
 
     const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
@@ -1986,7 +2426,23 @@ void AHouseHider::SubmitGamepadRescue(uint8 Note)
         if (AHouseController* PC = Cast<AHouseController>(GetController())) { PC->SubmitRescueInput(Note); }
     }
 }
-void AHouseHider::DodgeRoll() { if (IsLocallyControlled()) { ServerDodgeRoll(); } }
+void AHouseHider::DodgeRoll()
+{
+    if (!IsLocallyControlled() || !GetWorld())
+    {
+        return;
+    }
+    const double Now = GetWorld()->GetTimeSeconds();
+    const FVector RollDir = ResolveDodgeRollDirection(nullptr);
+    if (!HasAuthority() && Detention == EHouseDetention::Free && AllowsMovementInput() &&
+        !AHouseCage::FindActiveFor(*this) && GetCharacterMovement()->IsMovingOnGround() &&
+        Now >= LocalDodgeRollUntil)
+    {
+        LocalDodgeRollUntil = Now + HouseMovementTuning::DodgeRollCooldown;
+        BeginDodgeRollMotion(RollDir, Now);
+    }
+    ServerDodgeRollDirected(RollDir);
+}
 
 void AHouseHider::ServerPlayEmote_Implementation(uint8 EmoteIndex)
 {
@@ -2005,7 +2461,7 @@ void AHouseHider::ServerPlayEmote_Implementation(uint8 EmoteIndex)
 
 void AHouseHider::MulticastPlayEmote_Implementation(uint8 EmoteIndex)
 {
-    if (GetNetMode() == NM_DedicatedServer || bRagdoll || HideSpot || bMantling || ActiveDodgeRollMontage)
+    if (GetNetMode() == NM_DedicatedServer || bRagdoll || HideSpot || bMantling || bDodgeRolling)
     {
         return;
     }
@@ -2035,81 +2491,358 @@ void AHouseHider::MulticastPlayEmote_Implementation(uint8 EmoteIndex)
     }
 }
 
+FVector AHouseHider::ResolveDodgeRollDirection(const FVector* OverrideDirection) const
+{
+    FVector Dir = OverrideDirection ? FVector(OverrideDirection->X, OverrideDirection->Y, 0.f) : FVector::ZeroVector;
+    if (Dir.IsNearlyZero())
+    {
+        const FVector InputVec = GetLastMovementInputVector();
+        Dir = FVector(InputVec.X, InputVec.Y, 0.f);
+    }
+    if (Dir.IsNearlyZero() && GetCharacterMovement())
+    {
+        const FVector Accel = GetCharacterMovement()->GetCurrentAcceleration();
+        Dir = FVector(Accel.X, Accel.Y, 0.f);
+    }
+    if (Dir.IsNearlyZero())
+    {
+        const FVector Fwd = GetActorForwardVector();
+        Dir = FVector(Fwd.X, Fwd.Y, 0.f);
+    }
+    return Dir.GetSafeNormal(SMALL_NUMBER, FVector::ForwardVector);
+}
+
+bool AHouseHider::CanCancelDodgeRoll() const
+{
+    return bDodgeRolling && RollElapsed >= HouseMovementTuning::DodgeRollDuration * HouseMovementTuning::DodgeRollCancelFraction;
+}
+
 void AHouseHider::ServerDodgeRoll_Implementation()
 {
-    const double Now = GetWorld()->GetTimeSeconds();
-    if (Detention != EHouseDetention::Free || !AllowsMovementInput() || Now < DodgeRollUntil)
+    ServerDodgeRollDirected_Implementation(FVector_NetQuantizeNormal(FVector::ZeroVector));
+}
+
+void AHouseHider::ServerDodgeRollDirected_Implementation(FVector_NetQuantizeNormal RollDirection)
+{
+    if (!GetWorld())
     {
         return;
     }
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (Detention != EHouseDetention::Free || !AllowsMovementInput() || AHouseCage::FindActiveFor(*this))
+    {
+        return;
+    }
+    const FVector CleanDir = ResolveDodgeRollDirection(RollDirection.IsNearlyZero() ? nullptr : &RollDirection);
     if (GetCharacterMovement()->IsFalling())
     {
-        BufferedDodgeTime = Now;
+        if (Now >= DodgeRollUntil - 0.45)
+        {
+            BufferedDodgeTime = Now;
+            BufferedDodgeDirection = CleanDir;
+        }
     }
-    else if (GetCharacterMovement()->IsMovingOnGround())
+    else if (GetCharacterMovement()->IsMovingOnGround() && Now >= DodgeRollUntil)
     {
-        StartDodgeRoll();
+        StartDodgeRoll(&CleanDir, false);
     }
 }
 
-bool AHouseHider::StartDodgeRoll()
+bool AHouseHider::StartDodgeRoll(const FVector* OverrideDirection, bool bAllowLandingBufferGrace)
 {
+    if (!HasAuthority() || !GetWorld())
+    {
+        return false;
+    }
     const double Now = GetWorld()->GetTimeSeconds();
-    if (bIsCrouched || Now < DodgeRollUntil || !DodgeRollAnim || !DodgeRollAnim->HasRootMotion() || !GetMesh()->GetAnimInstance())
+    const double CooldownCutoff = bAllowLandingBufferGrace ? (DodgeRollUntil - 0.45) : DodgeRollUntil;
+    if (Detention != EHouseDetention::Free || bRagdoll || HideSpot || bMantling || bDodgeRolling ||
+        AHouseCage::FindActiveFor(*this) || Now < CooldownCutoff)
     {
         return false;
     }
 
-    MulticastDodgeRoll();
-    if (!ActiveDodgeRollMontage)
+    const FVector RollDir = ResolveDodgeRollDirection(OverrideDirection);
+    DodgeRollStartedAt = Now;
+    DodgeRollUntil = Now + HouseMovementTuning::DodgeRollCooldown;
+    LocalDodgeRollUntil = DodgeRollUntil;
+
+    ++RollMotion.Sequence;
+    if (RollMotion.Sequence == 0)
     {
-        return false;
+        ++RollMotion.Sequence;
     }
-    DodgeRollUntil = Now + 1.5;
+    RollMotion.Direction = RollDir;
+    RollMotion.StartedAt = Now;
+    PlayedRollSequence = RollMotion.Sequence;
+
+    BeginDodgeRollMotion(RollDir, Now);
     ForceNetUpdate();
     return true;
 }
 
-void AHouseHider::MulticastDodgeRoll_Implementation()
+void AHouseHider::OnRep_RollMotion()
 {
-    UAnimInstance* AnimInst = GetMesh()->GetAnimInstance();
-    if (!AnimInst || !DodgeRollAnim)
+    if (RollMotion.Sequence == 0 || RollMotion.Sequence == PlayedRollSequence)
+    {
+        return;
+    }
+    PlayedRollSequence = RollMotion.Sequence;
+    if (bDodgeRolling && IsLocallyControlled() && !HasAuthority())
+    {
+        ActiveRollDirection = ResolveDodgeRollDirection(&RollMotion.Direction);
+        return;
+    }
+    BeginDodgeRollMotion(RollMotion.Direction, GetWorld() ? GetWorld()->GetTimeSeconds() : RollMotion.StartedAt);
+}
+
+void AHouseHider::BeginDodgeRollMotion(const FVector& RollDir, double StartTime)
+{
+    UCharacterMovementComponent* Movement = GetCharacterMovement();
+    if (!Movement)
     {
         return;
     }
     StopEmoteSlot();
-    ActiveDodgeRollMontage = AnimInst->PlaySlotAnimationAsDynamicMontage(DodgeRollAnim, TEXT("DefaultSlot"), 0.08f, 0.18f);
-    if (!ActiveDodgeRollMontage)
+    const FVector CleanDir = FVector(RollDir.X, RollDir.Y, 0.f).GetSafeNormal(SMALL_NUMBER, FVector::ForwardVector);
+    bDodgeRolling = true;
+    ActiveRollDirection = CleanDir;
+    RollElapsed = 0.f;
+    DodgeRollStartedAt = StartTime;
+    LocalDodgeRollUntil = StartTime + HouseMovementTuning::DodgeRollCooldown;
+
+    SetActorRotation(CleanDir.Rotation());
+
+    if (HasAuthority() || IsLocallyControlled())
+    {
+        Crouch();
+        Movement->bWantsToCrouch = true;
+        Movement->Crouch(false);
+
+        if (RollRootMotionId != 0)
+        {
+            Movement->RemoveRootMotionSourceByID(RollRootMotionId);
+            RollRootMotionId = 0;
+        }
+        TSharedPtr<FRootMotionSource_ConstantForce> ForceSource = MakeShared<FRootMotionSource_ConstantForce>();
+        ForceSource->InstanceName = TEXT("HouseDodgeRoll");
+        ForceSource->AccumulateMode = ERootMotionAccumulateMode::Override;
+        ForceSource->Priority = 8;
+        ForceSource->Force = CleanDir * HouseMovementTuning::DodgeRollStartSpeed;
+        ForceSource->Duration = HouseMovementTuning::DodgeRollDuration;
+        ForceSource->Settings.SetFlag(ERootMotionSourceSettingsFlags::IgnoreZAccumulate);
+        ForceSource->FinishVelocityParams.Mode = ERootMotionFinishVelocityMode::ClampVelocity;
+        ForceSource->FinishVelocityParams.ClampVelocity = 240.f;
+        RollRootMotionId = Movement->ApplyRootMotionSource(ForceSource);
+    }
+
+    if (GetNetMode() != NM_DedicatedServer)
+    {
+        if (UAnimInstance* AnimInst = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr; AnimInst && DodgeRollAnim)
+        {
+            const float AnimLen = FMath::Max(0.2f, DodgeRollAnim->GetPlayLength());
+            const float Rate = FMath::Clamp(AnimLen / HouseMovementTuning::DodgeRollDuration, 0.85f, 2.2f);
+            ActiveDodgeRollMontage = AnimInst->PlaySlotAnimationAsDynamicMontage(DodgeRollAnim, TEXT("DefaultSlot"), 0.08f, 0.14f, Rate);
+        }
+        if (DodgeRollSound)
+        {
+            UGameplayStatics::PlaySoundAtLocation(this, DodgeRollSound, GetActorLocation(), 0.7f, FMath::FRandRange(0.95f, 1.15f));
+        }
+        const FVector Feet = GetActorLocation() - FVector(0.f, 0.f, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+        SpawnDustPuff(Feet + FVector(0.f, 0.f, 8.f), -CleanDir * 95.f + FVector(0.f, 0.f, 45.f));
+    }
+
+    GetWorldTimerManager().SetTimer(DodgeRollTimer,
+        FTimerDelegate::CreateUObject(this, &ThisClass::EndDodgeRoll, false),
+        HouseMovementTuning::DodgeRollDuration, false);
+}
+
+void AHouseHider::UpdateActiveDodgeRoll(float DeltaSeconds)
+{
+    RollElapsed += DeltaSeconds;
+    const float Alpha = FMath::Clamp(RollElapsed / HouseMovementTuning::DodgeRollDuration, 0.f, 1.f);
+    if (IsLocallyControlled() && GetNetMode() != NM_DedicatedServer)
+    {
+        const float Pulse = FMath::Sin(Alpha * UE_PI);
+        ExtraCameraOffsetZ = -18.f * Pulse;
+        ExtraCameraRollDeg = 3.5f * Pulse;
+    }
+}
+
+void AHouseHider::EndDodgeRoll(bool bCanceled)
+{
+    GetWorldTimerManager().ClearTimer(DodgeRollTimer);
+    if (!bDodgeRolling && RollRootMotionId == 0 && !ActiveDodgeRollMontage)
     {
         return;
     }
-    if (GetWorld())
+    bDodgeRolling = false;
+    RollElapsed = 0.f;
+
+    UCharacterMovementComponent* Movement = GetCharacterMovement();
+    if (Movement && RollRootMotionId != 0)
     {
-        LocalDodgeRollUntil = GetWorld()->GetTimeSeconds() + 1.5;
+        Movement->RemoveRootMotionSourceByID(RollRootMotionId);
+    }
+    RollRootMotionId = 0;
+
+    if (UAnimInstance* AnimInst = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr; AnimInst && ActiveDodgeRollMontage)
+    {
+        AnimInst->Montage_Stop(0.08f, ActiveDodgeRollMontage);
+    }
+    ActiveDodgeRollMontage = nullptr;
+
+    if ((HasAuthority() || IsLocallyControlled()) && Movement && !bCrouchKeyHeld && Detention == EHouseDetention::Free && !bRagdoll)
+    {
+        UnCrouch();
+        Movement->bWantsToCrouch = false;
+        Movement->UnCrouch(false);
     }
 
-    FOnMontageEnded EndDelegate;
-    EndDelegate.BindUObject(this, &ThisClass::OnDodgeRollEnded);
-    AnimInst->Montage_SetEndDelegate(EndDelegate, ActiveDodgeRollMontage);
-    if (DodgeRollSound && GetNetMode() != NM_DedicatedServer)
+    if (!bCanceled && GetNetMode() != NM_DedicatedServer && GetCapsuleComponent())
     {
-        UGameplayStatics::PlaySoundAtLocation(this, DodgeRollSound, GetActorLocation(), 0.7f, FMath::FRandRange(0.95f, 1.15f));
+        const FVector Feet = GetActorLocation() - FVector(0.f, 0.f, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+        SpawnDustPuff(Feet + FVector(0.f, 0.f, 6.f), ActiveRollDirection * 65.f + FVector(0.f, 0.f, 38.f));
+        if (RollLandSound)
+        {
+            UGameplayStatics::PlaySoundAtLocation(this, RollLandSound, Feet, 0.32f, FMath::FRandRange(1.05f, 1.25f));
+        }
     }
 }
 
 void AHouseHider::MulticastStopDodgeRoll_Implementation()
 {
-    if (UAnimInstance* AnimInst = GetMesh()->GetAnimInstance(); AnimInst && ActiveDodgeRollMontage)
+    if (bDodgeRolling)
     {
-        AnimInst->Montage_Stop(0.06f, ActiveDodgeRollMontage);
+        EndDodgeRoll(true);
     }
 }
 
-void AHouseHider::OnDodgeRollEnded(UAnimMontage* Montage, bool)
+void AHouseHider::SpawnDustPuff(const FVector& WorldLocation, const FVector& DriftVelocity)
 {
-    if (ActiveDodgeRollMontage == Montage)
+    if (GetNetMode() == NM_DedicatedServer || RollDustPuffs.Num() == 0 || DustPuffStates.Num() != RollDustPuffs.Num())
     {
-        ActiveDodgeRollMontage = nullptr;
+        return;
+    }
+    const int32 Index = NextDustPuffIndex % RollDustPuffs.Num();
+    ++NextDustPuffIndex;
+    FDustPuffState& State = DustPuffStates[Index];
+    State.bActive = true;
+    State.Age = 0.f;
+    State.Origin = WorldLocation;
+    State.Velocity = DriftVelocity;
+    if (UStaticMeshComponent* Puff = RollDustPuffs[Index])
+    {
+        Puff->SetWorldLocation(WorldLocation);
+        Puff->SetWorldScale3D(FVector(0.16f));
+        Puff->SetVisibility(true);
+    }
+}
+
+void AHouseHider::UpdateDustPuffs(float DeltaSeconds)
+{
+    if (GetNetMode() == NM_DedicatedServer)
+    {
+        return;
+    }
+    constexpr float PuffLifetime = 0.28f;
+    for (int32 Index = 0; Index < DustPuffStates.Num() && Index < RollDustPuffs.Num(); ++Index)
+    {
+        FDustPuffState& State = DustPuffStates[Index];
+        UStaticMeshComponent* Puff = RollDustPuffs[Index];
+        if (!State.bActive || !Puff)
+        {
+            continue;
+        }
+        State.Age += DeltaSeconds;
+        if (State.Age >= PuffLifetime)
+        {
+            State.bActive = false;
+            Puff->SetVisibility(false);
+            continue;
+        }
+        const float Alpha = State.Age / PuffLifetime;
+        const FVector Pos = State.Origin + State.Velocity * State.Age + FVector(0.f, 0.f, 18.f * Alpha);
+        const float Scale = FMath::Lerp(0.16f, 0.34f, Alpha) * (1.f - 0.7f * Alpha * Alpha);
+        Puff->SetWorldLocation(Pos);
+        Puff->SetWorldScale3D(FVector(FMath::Max(0.02f, Scale)));
+    }
+}
+
+void AHouseHider::UpdateFootsteps(float DeltaSeconds)
+{
+    if (GetNetMode() == NM_DedicatedServer || !AllowsMovementInput() || !GetCharacterMovement())
+    {
+        return;
+    }
+    if (!GetCharacterMovement()->IsMovingOnGround())
+    {
+        FootstepStrideAccum = 0.f;
+        return;
+    }
+    const float Speed2D = GetVelocity().Size2D();
+    if (Speed2D < 45.f)
+    {
+        FootstepStrideAccum = FMath::Max(0.f, FootstepStrideAccum - DeltaSeconds * 120.f);
+        return;
+    }
+    const float StrideDistance = bIsCrouched ? 78.f * BaseMeshScale : 112.f * BaseMeshScale;
+    FootstepStrideAccum += Speed2D * DeltaSeconds;
+    if (FootstepStrideAccum >= StrideDistance)
+    {
+        FootstepStrideAccum = FMath::Fmod(FootstepStrideAccum, StrideDistance);
+        const float Vol = bIsCrouched ? 0.16f : FMath::GetMappedRangeValueClamped(FVector2D(150.f, 520.f), FVector2D(0.22f, 0.42f), Speed2D);
+        const float Pitch = bIsCrouched ? FMath::FRandRange(1.08f, 1.24f) : FMath::FRandRange(0.94f, 1.14f);
+        PlaySurfaceStepAudio(GetCharacterMovement()->CurrentFloor.HitResult, Vol, Pitch);
+    }
+}
+
+void AHouseHider::PlaySurfaceStepAudio(const FHitResult& SurfaceHit, float Volume, float Pitch) const
+{
+    if (GetNetMode() == NM_DedicatedServer)
+    {
+        return;
+    }
+    bool bSoftSurface = false;
+    auto MatchesSoft = [](const FString& Name)
+    {
+        return Name.Contains(TEXT("Rug"), ESearchCase::IgnoreCase) ||
+            Name.Contains(TEXT("Carpet"), ESearchCase::IgnoreCase) ||
+            Name.Contains(TEXT("Sofa"), ESearchCase::IgnoreCase) ||
+            Name.Contains(TEXT("Couch"), ESearchCase::IgnoreCase) ||
+            Name.Contains(TEXT("Cushion"), ESearchCase::IgnoreCase) ||
+            Name.Contains(TEXT("Bed"), ESearchCase::IgnoreCase) ||
+            Name.Contains(TEXT("Fabric"), ESearchCase::IgnoreCase) ||
+            Name.Contains(TEXT("Ottoman"), ESearchCase::IgnoreCase) ||
+            Name.Contains(TEXT("Pillow"), ESearchCase::IgnoreCase) ||
+            Name.Contains(TEXT("Cloth"), ESearchCase::IgnoreCase);
+    };
+    if (const AActor* HitActor = SurfaceHit.GetActor())
+    {
+        bSoftSurface = MatchesSoft(HitActor->GetName());
+#if WITH_EDITOR
+        if (!bSoftSurface)
+        {
+            bSoftSurface = MatchesSoft(HitActor->GetActorLabel());
+        }
+#endif
+    }
+    if (!bSoftSurface && SurfaceHit.GetComponent())
+    {
+        if (const UMaterialInterface* Mat = SurfaceHit.GetComponent()->GetMaterial(0))
+        {
+            bSoftSurface = MatchesSoft(Mat->GetName());
+        }
+    }
+    USoundBase* Cue = bSoftSurface ? FootstepSoftSound.Get() : FootstepHardSound.Get();
+    if (!Cue)
+    {
+        Cue = FootstepHardSound ? FootstepHardSound.Get() : FootstepSoftSound.Get();
+    }
+    if (Cue)
+    {
+        const FVector Pos = SurfaceHit.bBlockingHit ? FVector(SurfaceHit.ImpactPoint) : GetActorLocation();
+        UGameplayStatics::PlaySoundAtLocation(this, Cue, Pos, Volume, bSoftSurface ? Pitch * 0.92f : Pitch * 1.15f);
     }
 }
 
@@ -2172,6 +2905,7 @@ void AHouseHider::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
     DOREPLIFETIME(AHouseHider, JailbreakGraceEndsAt);
     DOREPLIFETIME(AHouseHider, BabyMotion);
     DOREPLIFETIME(AHouseHider, HideMotion);
+    DOREPLIFETIME(AHouseHider, RollMotion);
     DOREPLIFETIME(AHouseHider, RagdollAnchor);
     DOREPLIFETIME(AHouseHider, RagdollImpulse);
     DOREPLIFETIME(AHouseHider, HideSpot);

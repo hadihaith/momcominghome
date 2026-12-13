@@ -136,6 +136,10 @@ void AHouseHUD::BeginPlay()
 void AHouseHUD::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    if (SlipperBloom > 0.f)
+    {
+        SlipperBloom = FMath::Max(0.f, SlipperBloom - DeltaSeconds * 3.4f);
+    }
     if (!PlayerOwner || !PlayerOwner->IsLocalController())
     {
         return;
@@ -324,6 +328,22 @@ void AHouseHUD::PlayUiHover()
         LastUiHover = Now;
         UGameplayStatics::PlaySound2D(this, UiTabSound, .15f, 1.12f, 0.f, nullptr, nullptr, true);
     }
+}
+
+void AHouseHUD::NotifySlipperThrown(float ChargeAlpha)
+{
+    SlipperBloom = FMath::Max(SlipperBloom, 0.9f + ChargeAlpha * 0.45f);
+}
+
+void AHouseHUD::NotifySlipperHitmarker(EHouseSlipperImpact Impact)
+{
+    if (!GetWorld() || Impact == EHouseSlipperImpact::None)
+    {
+        return;
+    }
+    const bool bGold = (Impact == EHouseSlipperImpact::KidBonk || Impact == EHouseSlipperImpact::SpotFlush);
+    HitmarkerUntil = GetWorld()->GetTimeSeconds() + (bGold ? 0.34 : 0.22);
+    bHitmarkerGold = bGold;
 }
 
 void AHouseHUD::PlayAwardRevealChime(int32 Index)
@@ -1039,8 +1059,63 @@ void AHouseHUD::DrawSeeker(AHouseSeeker* Seeker, double ServerNow)
     const float Now = GetWorld()->GetTimeSeconds();
     const float MidX = Canvas->ClipX * .5f;
     const float MidY = Canvas->ClipY * .5f;
-    DrawRect(Cream, MidX - 6, MidY - 1, 12, 2);
-    DrawRect(Cream, MidX - 1, MidY - 6, 2, 12);
+
+    const float ChargeAlpha = Seeker->GetChargeAlpha();
+    const float CdRatio = Seeker->GetSlipperCooldownRatio(ServerNow);
+    const bool bInFlight = Seeker->Slipper && Seeker->Slipper->bInFlight;
+    const float Gap = (5.f + SlipperBloom * 11.f - ChargeAlpha * 2.5f + (bInFlight ? 5.f : 0.f)) * Scale;
+    const float TickLen = (7.f + ChargeAlpha * 2.f) * Scale;
+    const float Thick = FMath::Max(1.5f, 2.f * Scale);
+    const FLinearColor ReticleColor = ChargeAlpha > 0.02f
+        ? FMath::Lerp(Cream, Yellow, ChargeAlpha)
+        : (bInFlight || CdRatio > 0.f ? Cream.CopyWithNewOpacity(0.55f) : Cream);
+
+    DrawRect(ReticleColor, MidX - 1.f * Scale, MidY - 1.f * Scale, 2.f * Scale, 2.f * Scale);
+    DrawRect(ReticleColor, MidX - Gap - TickLen, MidY - Thick * 0.5f, TickLen, Thick);
+    DrawRect(ReticleColor, MidX + Gap, MidY - Thick * 0.5f, TickLen, Thick);
+    DrawRect(ReticleColor, MidX - Thick * 0.5f, MidY - Gap - TickLen, Thick, TickLen);
+    DrawRect(ReticleColor, MidX - Thick * 0.5f, MidY + Gap, Thick, TickLen);
+
+    if (ChargeAlpha > 0.02f)
+    {
+        const float BarW = 46.f * Scale;
+        const float BarH = 4.f * Scale;
+        const float BarX = MidX - BarW * 0.5f;
+        const float BarY = MidY + 24.f * Scale;
+        DrawRect(Ink, BarX - 1.f, BarY - 1.f, BarW + 2.f, BarH + 2.f);
+        DrawRect(FMath::Lerp(Cream, Yellow, ChargeAlpha), BarX, BarY, BarW * ChargeAlpha, BarH);
+    }
+
+    if (CdRatio > 0.001f && Canvas)
+    {
+        constexpr int32 ArcSteps = 24;
+        const float Radius = 19.f * Scale;
+        const float FillSpan = (1.f - CdRatio) * 2.f * PI;
+        const FLinearColor ArcColor = (Seeker->StunnedUntil > ServerNow ? Rose : Yellow).CopyWithNewOpacity(0.92f);
+        for (int32 i = 0; i < ArcSteps; ++i)
+        {
+            const float A0 = -PI * 0.5f + (static_cast<float>(i) / ArcSteps) * 2.f * PI;
+            const float A1 = -PI * 0.5f + (static_cast<float>(i + 1) / ArcSteps) * 2.f * PI;
+            const bool bFilled = (static_cast<float>(i) / ArcSteps) * 2.f * PI <= FillSpan;
+            const FVector2D P0(MidX + FMath::Cos(A0) * Radius, MidY + FMath::Sin(A0) * Radius);
+            const FVector2D P1(MidX + FMath::Cos(A1) * Radius, MidY + FMath::Sin(A1) * Radius);
+            Canvas->K2_DrawLine(P0, P1, bFilled ? 2.4f * Scale : 1.2f * Scale,
+                bFilled ? ArcColor : Ink.CopyWithNewOpacity(0.45f));
+        }
+    }
+
+    if (HitmarkerUntil > Now && Canvas)
+    {
+        const float RemainingRatio = FMath::Clamp(static_cast<float>((HitmarkerUntil - Now) / (bHitmarkerGold ? 0.34 : 0.22)), 0.f, 1.f);
+        const FLinearColor HitColor = (bHitmarkerGold ? Yellow : FLinearColor::White).CopyWithNewOpacity(RemainingRatio);
+        const float Inner = (5.f + (1.f - RemainingRatio) * 4.f) * Scale;
+        const float Outer = Inner + 7.f * Scale;
+        const float LineWidth = (bHitmarkerGold ? 2.8f : 2.f) * Scale;
+        Canvas->K2_DrawLine(FVector2D(MidX - Outer, MidY - Outer), FVector2D(MidX - Inner, MidY - Inner), LineWidth, HitColor);
+        Canvas->K2_DrawLine(FVector2D(MidX + Inner, MidY - Inner), FVector2D(MidX + Outer, MidY - Outer), LineWidth, HitColor);
+        Canvas->K2_DrawLine(FVector2D(MidX - Outer, MidY + Outer), FVector2D(MidX - Inner, MidY + Inner), LineWidth, HitColor);
+        Canvas->K2_DrawLine(FVector2D(MidX + Inner, MidY + Inner), FVector2D(MidX + Outer, MidY + Outer), LineWidth, HitColor);
+    }
 
     if (Seeker->StunnedUntil > ServerNow)
     {

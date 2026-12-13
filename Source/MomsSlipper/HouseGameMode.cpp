@@ -469,7 +469,7 @@ void AHouseGameMode::SpawnLateJoiner(AHouseController* Player)
 #endif
 }
 
-bool AHouseGameMode::Catch(AHouseHider* Hider)
+bool AHouseGameMode::Catch(AHouseHider* Hider, const FVector* KnockbackImpulse)
 {
     AHouseGameState* State = GetGameState<AHouseGameState>();
     if (!State || State->Round.Phase != EHousePhase::Hunt || !IsValid(Hider))
@@ -478,7 +478,7 @@ bool AHouseGameMode::Catch(AHouseHider* Hider)
     }
     APlayerController* Player = Cast<APlayerController>(Hider->GetController());
     AHousePlayerState* PlayerState = Player ? Player->GetPlayerState<AHousePlayerState>() : nullptr;
-    if (!PlayerState || PlayerState->HouseRole != EHouseRole::Hider || !Hider->KnockDown())
+    if (!PlayerState || PlayerState->HouseRole != EHouseRole::Hider || !Hider->KnockDown(KnockbackImpulse))
     {
         return false;
     }

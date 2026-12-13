@@ -24,6 +24,7 @@ public:
     TObjectPtr<USoundBase> YeetSound;
 
     bool Sabotage(const FVector& Direction);
+    bool ApplySlipperImpact(const FVector& Impulse, const FVector& ImpactPoint);
     void ResetProp();
     virtual void Tick(float DeltaSeconds) override;
 

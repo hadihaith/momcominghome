@@ -455,15 +455,28 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
                             DockTile(TEXT("LMB"), EHouseMouseButton::Left,
                                 TAttribute<FText>::CreateLambda([this]
                                 {
-                                    return FText::FromString(Snap.bMomSlipperInFlight ? TEXT("ORBITING") : TEXT("SLIPPER"));
+                                    if (Snap.bMomSlipperInFlight)
+                                    {
+                                        return FText::FromString(TEXT("ORBITING"));
+                                    }
+                                    if (Snap.bMomCharging)
+                                    {
+                                        return FText::FromString(TEXT("CHARGED"));
+                                    }
+                                    if (Snap.MomSlipperCooldownRemaining > 0.f)
+                                    {
+                                        return FText::FromString(TEXT("COOLING"));
+                                    }
+                                    return FText::FromString(TEXT("SLIPPER"));
                                 }),
                                 TAttribute<EHouseKeycapStyle>::CreateLambda([this]
                                 {
-                                    return Snap.bMomSlipperReady ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Muted;
+                                    return (Snap.bMomSlipperReady || Snap.bMomCharging) ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Muted;
                                 }),
                                 TAttribute<bool>::CreateLambda([this] { return Snap.bMouseLeftDown; }),
                                 TAttribute<bool>::CreateLambda([this] { return !Snap.bMomSlipperReady; }),
-                                ZeroFloat, ZeroFloat)
+                                TAttribute<float>::CreateLambda([this] { return Snap.MomSlipperCooldownRatio; }),
+                                TAttribute<float>::CreateLambda([this] { return Snap.MomSlipperCooldownRemaining; }))
                         ]
                         + SHorizontalBox::Slot().AutoWidth()
                         [
@@ -593,7 +606,7 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
         Snap.bIsCrouched = Hider->bIsCrouched;
         Snap.bIsRagdoll = Hider->bRagdoll;
         Snap.RollCooldownRemaining = Hider->GetDodgeRollCooldownRemaining();
-        Snap.RollCooldownRatio = FMath::Clamp(Snap.RollCooldownRemaining / 1.5f, 0.f, 1.f);
+        Snap.RollCooldownRatio = FMath::Clamp(Snap.RollCooldownRemaining / HouseMovementTuning::DodgeRollCooldown, 0.f, 1.f);
         Snap.RagdollCooldownRemaining = Hider->GetRagdollCooldownRemaining();
         Snap.RagdollCooldownRatio = FMath::Clamp(Snap.RagdollCooldownRemaining / 0.45f, 0.f, 1.f);
 
@@ -674,7 +687,10 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
         Snap.bMomCheckingSpot = (Seeker->CheckBusyUntil > ServerNow);
         Snap.bMomSlipperInFlight = (Seeker->Slipper && Seeker->Slipper->bInFlight);
         Snap.bMomCarrying = (Seeker->CarriedKid != nullptr);
-        Snap.bMomSlipperReady = !Snap.bMomStunned && !Snap.bMomCheckingSpot && !Snap.bMomCarrying && Seeker->Slipper && !Seeker->Slipper->bInFlight;
+        Snap.bMomCharging = Seeker->GetChargeAlpha() > 0.02f;
+        Snap.MomSlipperCooldownRemaining = Seeker->GetSlipperCooldownRemaining(ServerNow);
+        Snap.MomSlipperCooldownRatio = Seeker->GetSlipperCooldownRatio(ServerNow);
+        Snap.bMomSlipperReady = Seeker->IsSlipperReady(ServerNow);
 
         if (bRefreshNearby || Snap.bMomCarrying != bWasCarrying)
         {

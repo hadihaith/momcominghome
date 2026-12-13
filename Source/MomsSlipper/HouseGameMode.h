@@ -45,7 +45,7 @@ public:
     void RequestReturnToLobby(AHouseController* Requester);
     void RequestToggleAutoRotateMom(AHouseController* Requester);
     void RequestToggleAutoReturn(AHouseController* Requester);
-    bool Catch(AHouseHider* Hider);
+    bool Catch(AHouseHider* Hider, const FVector* KnockbackImpulse = nullptr);
     bool CatchFromSpot(AHouseHider* Hider, AHouseSpot& Spot, bool bFromSlipper);
     void UpdateCageScore();
     void PostEvent(const FString& Message, float Duration = 3.5f);

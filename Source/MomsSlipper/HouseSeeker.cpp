@@ -1,22 +1,27 @@
 #include "HouseSeeker.h"
-#include "HouseCage.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "HouseCage.h"
+#include "HouseController.h"
 #include "HouseGameMode.h"
 #include "HouseGameState.h"
+#include "HouseHUD.h"
 #include "HouseHider.h"
 #include "HouseSkins.h"
 #include "HouseSlipper.h"
 #include "HouseSpot.h"
-#include "HouseController.h"
 #include "InputCoreTypes.h"
 #include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "Net/UnrealNetwork.h"
 #include "Sound/SoundBase.h"
 #include "UObject/ConstructorHelpers.h"
@@ -24,6 +29,7 @@
 namespace
 {
     const FName SeekerPelvis(TEXT("pelvis"));
+    constexpr int32 AimArcDotCount = 14;
 }
 
 AHouseSeeker::AHouseSeeker()
@@ -60,6 +66,30 @@ AHouseSeeker::AHouseSeeker()
 void AHouseSeeker::BeginPlay()
 {
     Super::BeginPlay();
+    if (GetNetMode() != NM_DedicatedServer)
+    {
+        UStaticMesh* SphereMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere"));
+        UMaterialInterface* DotMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/House/Materials/M_SkinSolid"));
+        if (SphereMesh)
+        {
+            for (int32 i = 0; i < AimArcDotCount; ++i)
+            {
+                UStaticMeshComponent* Dot = NewObject<UStaticMeshComponent>(this, *FString::Printf(TEXT("AimArcDot_%d"), i));
+                Dot->SetupAttachment(RootComponent);
+                Dot->SetUsingAbsoluteLocation(true);
+                Dot->SetUsingAbsoluteRotation(true);
+                Dot->SetUsingAbsoluteScale(true);
+                Dot->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                Dot->SetGenerateOverlapEvents(false);
+                Dot->SetCastShadow(false);
+                Dot->SetStaticMesh(SphereMesh);
+                Dot->SetVisibility(false);
+                Dot->RegisterComponent();
+                AimArcDots.Add(Dot);
+                AimArcMaterials.Add(DotMaterial ? Dot->CreateDynamicMaterialInstance(0, DotMaterial) : nullptr);
+            }
+        }
+    }
     if (HasAuthority() && SlipperClass)
     {
         FActorSpawnParameters Params;
@@ -114,12 +144,15 @@ void AHouseSeeker::Tick(float DeltaSeconds)
         SetActorLocation(PassOutAnchor, false, nullptr, ETeleportType::TeleportPhysics);
     }
     UpdateCarryAnimation();
+    UpdateAimChargeState(DeltaSeconds);
 }
 
 void AHouseSeeker::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 {
     Super::SetupPlayerInputComponent(PlayerInputComponent);
     PlayerInputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ThisClass::RequestThrow);
+    PlayerInputComponent->BindKey(EKeys::RightMouseButton, IE_Pressed, this, &ThisClass::BeginAimCharge);
+    PlayerInputComponent->BindKey(EKeys::RightMouseButton, IE_Released, this, &ThisClass::EndAimCharge);
     PlayerInputComponent->BindKey(EKeys::E, IE_Pressed, this, &ThisClass::InteractWithKid);
 }
 
@@ -143,17 +176,319 @@ void AHouseSeeker::RefreshSkin()
     }
 }
 
-void AHouseSeeker::RequestThrow()
+float AHouseSeeker::GetSlipperCooldownRemaining(double ServerNow) const
 {
-    ServerThrow();
+    double Remaining = 0.0;
+    if (StunnedUntil > ServerNow)
+    {
+        Remaining = FMath::Max(Remaining, StunnedUntil - ServerNow);
+    }
+    if (SlipperCooldownUntil > ServerNow)
+    {
+        Remaining = FMath::Max(Remaining, SlipperCooldownUntil - ServerNow);
+    }
+    if (!HasAuthority() && GetWorld() && LocalCooldownUntil > GetWorld()->GetTimeSeconds())
+    {
+        Remaining = FMath::Max(Remaining, LocalCooldownUntil - GetWorld()->GetTimeSeconds());
+    }
+    return FMath::Max(0.f, static_cast<float>(Remaining));
 }
 
-void AHouseSeeker::ServerThrow_Implementation()
+float AHouseSeeker::GetSlipperCooldownRatio(double ServerNow) const
 {
-    if (AllowsMovementInput() && !CarriedKid && Slipper && !Slipper->bInFlight)
+    const float Remaining = GetSlipperCooldownRemaining(ServerNow);
+    if (Remaining <= 0.f)
     {
-        MulticastPlayThrowAnim();
-        Slipper->Throw(ResolveThrow());
+        return 0.f;
+    }
+    const float Total = (StunnedUntil > ServerNow) ? 3.f : FMath::Max(0.25f, SlipperCooldownDuration);
+    return FMath::Clamp(Remaining / Total, 0.f, 1.f);
+}
+
+float AHouseSeeker::GetChargeAlpha() const
+{
+    const bool bCharging = IsLocallyControlled() ? bLocalCharging : bIsChargingSlipper;
+    if (!bCharging || !GetWorld())
+    {
+        return 0.f;
+    }
+    const double StartAt = IsLocallyControlled() ? LocalChargeStartedAt : ServerChargeStartedAt;
+    if (StartAt < 0.0)
+    {
+        return 0.f;
+    }
+    const float Held = FMath::Max(0.f, static_cast<float>(GetWorld()->GetTimeSeconds() - StartAt));
+    return FMath::Clamp(Held / HouseSlipperTuning::MaxChargeSeconds, 0.f, 1.f);
+}
+
+bool AHouseSeeker::IsSlipperReady(double ServerNow) const
+{
+    return AllowsMovementInput() && !CarriedKid && Slipper && !Slipper->bInFlight &&
+        GetSlipperCooldownRemaining(ServerNow) <= 0.f;
+}
+
+void AHouseSeeker::BeginAimCharge()
+{
+    if (!IsLocallyControlled())
+    {
+        return;
+    }
+    const AHouseGameState* State = GetWorld() ? GetWorld()->GetGameState<AHouseGameState>() : nullptr;
+    const double ServerNow = State ? State->GetServerWorldTimeSeconds() : (GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+    if (!IsSlipperReady(ServerNow))
+    {
+        return;
+    }
+    bLocalCharging = true;
+    LocalChargeStartedAt = GetWorld() ? GetWorld()->GetTimeSeconds() : -1.0;
+    ServerSetCharging(true);
+}
+
+void AHouseSeeker::EndAimCharge()
+{
+    if (!IsLocallyControlled())
+    {
+        return;
+    }
+    if (bLocalCharging)
+    {
+        bLocalCharging = false;
+        LocalChargeStartedAt = -1.0;
+        HideAimArc();
+        ServerSetCharging(false);
+    }
+}
+
+void AHouseSeeker::OnRep_ChargingSlipper()
+{
+    if (bIsChargingSlipper && !IsLocallyControlled() && GetWorld())
+    {
+        ServerChargeStartedAt = GetWorld()->GetTimeSeconds();
+    }
+    else if (!bIsChargingSlipper)
+    {
+        ServerChargeStartedAt = -1.0;
+    }
+}
+
+void AHouseSeeker::ServerSetCharging_Implementation(bool bCharging)
+{
+    const AHouseGameState* State = GetWorld() ? GetWorld()->GetGameState<AHouseGameState>() : nullptr;
+    const double Now = State ? State->GetServerWorldTimeSeconds() : (GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+    if (bCharging && IsSlipperReady(Now))
+    {
+        bIsChargingSlipper = true;
+        ServerChargeStartedAt = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    }
+    else
+    {
+        bIsChargingSlipper = false;
+        ServerChargeStartedAt = -1.0;
+    }
+    ForceNetUpdate();
+}
+
+void AHouseSeeker::RequestThrow()
+{
+    const AHouseGameState* State = GetWorld() ? GetWorld()->GetGameState<AHouseGameState>() : nullptr;
+    const double ServerNow = State ? State->GetServerWorldTimeSeconds() : (GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+    const float ChargeAlpha = GetChargeAlpha();
+    if (bLocalCharging)
+    {
+        bLocalCharging = false;
+        LocalChargeStartedAt = -1.0;
+        HideAimArc();
+    }
+    if (IsLocallyControlled() && IsSlipperReady(ServerNow))
+    {
+        if (const APlayerController* PC = Cast<APlayerController>(GetController()))
+        {
+            if (AHouseHUD* HUD = Cast<AHouseHUD>(PC->GetHUD()))
+            {
+                HUD->NotifySlipperThrown(ChargeAlpha);
+            }
+        }
+    }
+    ServerThrow(ChargeAlpha);
+}
+
+void AHouseSeeker::ServerThrow_Implementation(float ClientChargeAlpha)
+{
+    const AHouseGameState* State = GetWorld() ? GetWorld()->GetGameState<AHouseGameState>() : nullptr;
+    const double Now = State ? State->GetServerWorldTimeSeconds() : (GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+    if (!IsSlipperReady(Now))
+    {
+        return;
+    }
+
+    float VerifiedCharge = 0.f;
+    if (bIsChargingSlipper && GetWorld() && ServerChargeStartedAt >= 0.0)
+    {
+        const float ServerHeld = FMath::Max(0.f, static_cast<float>(GetWorld()->GetTimeSeconds() - ServerChargeStartedAt)) + 0.08f;
+        const float MaxAllowed = FMath::Clamp(ServerHeld / HouseSlipperTuning::MaxChargeSeconds, 0.f, 1.f);
+        VerifiedCharge = FMath::Clamp(ClientChargeAlpha, 0.f, MaxAllowed);
+    }
+
+    bIsChargingSlipper = false;
+    ServerChargeStartedAt = -1.0;
+
+    FVector SpawnLoc, LaunchVel;
+    float GravityScale = HouseSlipperTuning::BaseGravityScale;
+    ComputeThrowTrajectory(VerifiedCharge, SpawnLoc, LaunchVel, GravityScale);
+
+    MulticastPlayThrowAnim(VerifiedCharge);
+    Slipper->Throw(LaunchVel.GetSafeNormal(), VerifiedCharge, &SpawnLoc);
+    ForceNetUpdate();
+}
+
+void AHouseSeeker::NotifySlipperOutcome(EHouseSlipperImpact Impact)
+{
+    if (!HasAuthority())
+    {
+        return;
+    }
+    if (Impact == EHouseSlipperImpact::KidBonk || Impact == EHouseSlipperImpact::SpotFlush)
+    {
+        const AHouseGameState* State = GetWorld() ? GetWorld()->GetGameState<AHouseGameState>() : nullptr;
+        const double Now = State ? State->GetServerWorldTimeSeconds() : (GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+        SlipperCooldownDuration = HouseSlipperTuning::HitCooldownSeconds;
+        SlipperCooldownUntil = Now + SlipperCooldownDuration;
+        GetWorldTimerManager().ClearTimer(SlipperReadyTimer);
+        GetWorldTimerManager().SetTimer(SlipperReadyTimer, this, &ThisClass::RevealSlipperInHand, SlipperCooldownDuration, false);
+        ForceNetUpdate();
+    }
+    ClientNotifySlipperFeedback(Impact);
+}
+
+void AHouseSeeker::RevealSlipperInHand()
+{
+    if (HasAuthority() && IsValid(Slipper))
+    {
+        Slipper->SetHandHidden(false);
+    }
+}
+
+void AHouseSeeker::ClientNotifySlipperFeedback_Implementation(EHouseSlipperImpact Impact)
+{
+    APlayerController* PC = Cast<APlayerController>(GetController());
+    if (!PC || !PC->IsLocalController())
+    {
+        return;
+    }
+    if (Impact == EHouseSlipperImpact::KidBonk || Impact == EHouseSlipperImpact::SpotFlush)
+    {
+        if (GetWorld())
+        {
+            LocalCooldownUntil = GetWorld()->GetTimeSeconds() + HouseSlipperTuning::HitCooldownSeconds;
+        }
+        PC->AddPitchInput(-0.85f);
+        PC->AddYawInput(FMath::FRandRange(-0.55f, 0.55f));
+    }
+    if (AHouseHUD* HUD = Cast<AHouseHUD>(PC->GetHUD()))
+    {
+        HUD->NotifySlipperHitmarker(Impact);
+    }
+}
+
+void AHouseSeeker::HideAimArc()
+{
+    for (UStaticMeshComponent* Dot : AimArcDots)
+    {
+        if (Dot && Dot->IsVisible())
+        {
+            Dot->SetVisibility(false);
+        }
+    }
+}
+
+void AHouseSeeker::UpdateAimChargeState(float DeltaSeconds)
+{
+    if (GetNetMode() == NM_DedicatedServer)
+    {
+        return;
+    }
+
+    const bool bChargingVisual = IsLocallyControlled() ? bLocalCharging : bIsChargingSlipper;
+    const float TargetWindup = (bChargingVisual && !bPassedOut && !CarriedKid) ? (0.35f + 0.65f * GetChargeAlpha()) : 0.f;
+    ChargeWindupAlpha = FMath::FInterpTo(ChargeWindupAlpha, TargetWindup, DeltaSeconds, 16.f);
+
+    if (ChargeWindupAlpha > 0.01f)
+    {
+        FRotator MeshRot = GetMesh()->GetRelativeRotation();
+        MeshRot.Yaw += ChargeWindupAlpha * 24.f;
+        MeshRot.Roll -= ChargeWindupAlpha * 8.f;
+        GetMesh()->SetRelativeRotation(MeshRot);
+    }
+
+    if (!IsLocallyControlled())
+    {
+        return;
+    }
+
+    const AHouseGameState* State = GetWorld() ? GetWorld()->GetGameState<AHouseGameState>() : nullptr;
+    const double ServerNow = State ? State->GetServerWorldTimeSeconds() : (GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+    if (!bLocalCharging || !IsSlipperReady(ServerNow) || AimArcDots.IsEmpty() || !GetWorld())
+    {
+        if (bLocalCharging && !IsSlipperReady(ServerNow))
+        {
+            bLocalCharging = false;
+            LocalChargeStartedAt = -1.0;
+            ServerSetCharging(false);
+        }
+        HideAimArc();
+        return;
+    }
+
+    const float ChargeAlpha = GetChargeAlpha();
+    FVector SimPos, SimVel;
+    float GravityScale = HouseSlipperTuning::BaseGravityScale;
+    ComputeThrowTrajectory(ChargeAlpha, SimPos, SimVel, GravityScale);
+
+    const float StepDt = 0.045f;
+    const float GravityAccelZ = GetWorld()->GetGravityZ() * GravityScale;
+    const FLinearColor DotTint = FMath::Lerp(FLinearColor(0.98f, 0.92f, 0.78f), FLinearColor(1.0f, 0.72f, 0.18f), ChargeAlpha);
+
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseSlipperArc), false, this);
+    if (Slipper)
+    {
+        Query.AddIgnoredActor(Slipper);
+    }
+
+    bool bBlocked = false;
+    for (int32 i = 0; i < AimArcDots.Num(); ++i)
+    {
+        UStaticMeshComponent* Dot = AimArcDots[i];
+        if (!Dot)
+        {
+            continue;
+        }
+        if (bBlocked)
+        {
+            Dot->SetVisibility(false);
+            continue;
+        }
+        SimVel.Z += GravityAccelZ * StepDt;
+        const FVector NextPos = SimPos + SimVel * StepDt;
+        FHitResult StepHit;
+        if (GetWorld()->LineTraceSingleByChannel(StepHit, SimPos, NextPos, ECC_Visibility, Query))
+        {
+            Dot->SetWorldLocation(StepHit.ImpactPoint + StepHit.ImpactNormal * 3.f);
+            Dot->SetWorldScale3D(FVector(0.085f));
+            bBlocked = true;
+        }
+        else
+        {
+            const float Alpha = static_cast<float>(i) / FMath::Max(1, AimArcDots.Num() - 1);
+            const float DotScale = FMath::Lerp(0.068f, 0.036f, Alpha);
+            Dot->SetWorldLocation(NextPos);
+            Dot->SetWorldScale3D(FVector(DotScale));
+        }
+        if (AimArcMaterials.IsValidIndex(i) && AimArcMaterials[i])
+        {
+            AimArcMaterials[i]->SetVectorParameterValue(TEXT("Color"), DotTint);
+        }
+        Dot->SetVisibility(true);
+        SimPos = NextPos;
     }
 }
 
@@ -372,50 +707,107 @@ void AHouseSeeker::ClearCarriedKid(const AHouseHider& Kid)
     }
 }
 
-FVector AHouseSeeker::ResolveThrow() const
+bool AHouseSeeker::ComputeThrowTrajectory(float ChargeAlpha, FVector& OutSpawn, FVector& OutVelocity, float& OutGravityScale) const
 {
-    const FVector Hand = Slipper->GetActorLocation();
+    const float ClampedCharge = FMath::Clamp(ChargeAlpha, 0.f, 1.f);
+    const float Speed = FMath::Lerp(HouseSlipperTuning::BaseThrowSpeed, HouseSlipperTuning::ChargedThrowSpeed, ClampedCharge);
+    OutGravityScale = FMath::Lerp(HouseSlipperTuning::BaseGravityScale, HouseSlipperTuning::ChargedGravityScale, ClampedCharge);
+
+    const FVector ChestOrigin = GetActorLocation() + FVector(0.f, 0.f, 62.f) + GetActorRightVector() * 14.f;
+    const FVector RawHand = IsValid(Slipper) ? Slipper->GetActorLocation() : (ChestOrigin + GetActorRightVector() * 34.f);
+    OutSpawn = RawHand;
+
     const FVector Aim = GetControlRotation().Vector();
     const APlayerController* Player = Cast<APlayerController>(GetController());
-    FVector ViewOrigin = Hand;
-    FRotator ViewRotation;
+    FVector ViewOrigin = ChestOrigin;
+    FRotator ViewRotation = GetControlRotation();
     if (Player)
     {
         Player->GetPlayerViewPoint(ViewOrigin, ViewRotation);
     }
-    FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseSlipperAim), false, this);
-    Query.AddIgnoredActor(Slipper);
-    FHitResult Center;
-    const FVector Far = ViewOrigin + Aim * 8500.f;
-    GetWorld()->LineTraceSingleByChannel(Center, ViewOrigin, Far, ECC_Visibility, Query);
-    FVector Direction = ((Center.bBlockingHit ? Center.ImpactPoint : Far) - Hand).GetSafeNormal();
-    if (FVector::DotProduct(Aim, Direction) < 0.25)
+
+    if (const UWorld* World = GetWorld())
     {
-        Direction = Aim;
+        FCollisionQueryParams SweepQuery(SCENE_QUERY_STAT(HouseSlipperSpawnSweep), false, this);
+        if (IsValid(Slipper))
+        {
+            SweepQuery.AddIgnoredActor(Slipper);
+        }
+        FHitResult HandSweep;
+        if (World->SweepSingleByChannel(HandSweep, ChestOrigin, RawHand, FQuat::Identity,
+            ECC_WorldStatic, FCollisionShape::MakeSphere(17.f), SweepQuery))
+        {
+            const FVector BackDir = (ChestOrigin - RawHand).GetSafeNormal();
+            OutSpawn = HandSweep.Location + BackDir * 4.f;
+        }
+
+        FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseSlipperAim), false, this);
+        if (IsValid(Slipper))
+        {
+            Query.AddIgnoredActor(Slipper);
+        }
+        FHitResult Center;
+        const FVector Far = ViewOrigin + Aim * 8500.f;
+        World->LineTraceSingleByChannel(Center, ViewOrigin, Far, ECC_Visibility, Query);
+        FVector AimPoint = Center.bBlockingHit ? FVector(Center.ImpactPoint) : Far;
+
+        const double ForwardDist = FVector::DotProduct(AimPoint - ViewOrigin, Aim);
+        if (ForwardDist < 160.0)
+        {
+            AimPoint = ViewOrigin + Aim * 650.0;
+        }
+
+        const double TravelDist = FVector::Distance(OutSpawn, AimPoint);
+        const double TimeEst = FMath::Clamp(TravelDist / Speed, 0.0, 0.55);
+        const double GravZ = FMath::Abs(World->GetGravityZ());
+        AimPoint.Z += 0.5 * GravZ * OutGravityScale * TimeEst * TimeEst;
+
+        FVector Direction = (AimPoint - OutSpawn).GetSafeNormal();
+        if (FVector::DotProduct(Aim, Direction) < 0.25)
+        {
+            Direction = Aim;
+        }
+
+        const FVector Intended = Direction;
+        double BestDot = FMath::Cos(FMath::DegreesToRadians(3.5));
+        for (TActorIterator<AHouseHider> It(World); It; ++It)
+        {
+            if (It->Detention != EHouseDetention::Free || It->HideSpot || It->HasJailbreakGrace() ||
+                It->HasDodgeRollInvulnerability() || It->IsActorBeingDestroyed())
+            {
+                continue;
+            }
+            const FVector ToHider = It->GetActorLocation() - OutSpawn;
+            const double Dot = FVector::DotProduct(ToHider.GetSafeNormal(), Intended);
+            if (Dot <= BestDot || ToHider.SizeSquared() > FMath::Square(1700.f))
+            {
+                continue;
+            }
+            FHitResult Cover;
+            if (!World->LineTraceSingleByChannel(Cover, OutSpawn, It->GetActorLocation(), ECC_Visibility, Query) || Cover.GetActor() == *It)
+            {
+                BestDot = Dot;
+                FVector MagAim = It->GetActorLocation();
+                const double MagTime = FMath::Clamp(ToHider.Size() / Speed, 0.0, 0.55);
+                MagAim.Z += 0.5 * GravZ * OutGravityScale * MagTime * MagTime;
+                Direction = (MagAim - OutSpawn).GetSafeNormal();
+            }
+        }
+
+        OutVelocity = Direction * Speed;
+        return true;
     }
 
-    const FVector Intended = Direction;
-    double BestDot = FMath::Cos(FMath::DegreesToRadians(5.0));
-    for (TActorIterator<AHouseHider> It(GetWorld()); It; ++It)
-    {
-        if (It->Detention != EHouseDetention::Free || It->HideSpot || It->HasJailbreakGrace() || It->IsActorBeingDestroyed())
-        {
-            continue;
-        }
-        const FVector ToHider = It->GetActorLocation() - Hand;
-        const double Dot = FVector::DotProduct(ToHider.GetSafeNormal(), Intended);
-        if (Dot <= BestDot || ToHider.SizeSquared() > FMath::Square(1700.f))
-        {
-            continue;
-        }
-        FHitResult Cover;
-        if (!GetWorld()->LineTraceSingleByChannel(Cover, Hand, It->GetActorLocation(), ECC_Visibility, Query) || Cover.GetActor() == *It)
-        {
-            BestDot = Dot;
-            Direction = ToHider.GetSafeNormal();
-        }
-    }
-    return Direction;
+    OutVelocity = Aim * Speed;
+    return false;
+}
+
+FVector AHouseSeeker::ResolveThrow() const
+{
+    FVector SpawnLoc, Vel;
+    float GravScale = HouseSlipperTuning::BaseGravityScale;
+    ComputeThrowTrajectory(0.f, SpawnLoc, Vel, GravScale);
+    return Vel.GetSafeNormal();
 }
 
 void AHouseSeeker::Stun()
@@ -424,6 +816,9 @@ void AHouseSeeker::Stun()
     {
         return;
     }
+    bIsChargingSlipper = false;
+    ServerChargeStartedAt = -1.0;
+
     const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
     const double Now = State ? State->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
     StunnedUntil = Now + 3.0;
@@ -456,6 +851,8 @@ void AHouseSeeker::OnRep_PassedOut()
     UCharacterMovementComponent* Movement = GetCharacterMovement();
     if (bPassedOut)
     {
+        bLocalCharging = false;
+        HideAimArc();
         Movement->StopMovementImmediately();
         Movement->DisableMovement();
         GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -551,15 +948,17 @@ void AHouseSeeker::MulticastPlayGetUpAnim_Implementation()
     }
 }
 
-void AHouseSeeker::MulticastPlayThrowAnim_Implementation()
+void AHouseSeeker::MulticastPlayThrowAnim_Implementation(float ChargeAlpha)
 {
     if (GetNetMode() == NM_DedicatedServer || !ThrowAnim)
     {
         return;
     }
+    ChargeWindupAlpha = 0.f;
     if (UAnimInstance* AnimInst = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
     {
-        AnimInst->PlaySlotAnimationAsDynamicMontage(ThrowAnim, TEXT("DefaultSlot"), 0.08f, 0.2f, 1.45f, 1);
+        const float PlayRate = 1.48f + ChargeAlpha * 0.28f;
+        AnimInst->PlaySlotAnimationAsDynamicMontage(ThrowAnim, TEXT("DefaultSlot"), 0.06f, 0.18f, PlayRate, 1);
     }
 }
 
@@ -607,6 +1006,9 @@ void AHouseSeeker::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
     DOREPLIFETIME(AHouseSeeker, CarryGesture);
     DOREPLIFETIME(AHouseSeeker, Slipper);
     DOREPLIFETIME(AHouseSeeker, StunnedUntil);
+    DOREPLIFETIME(AHouseSeeker, SlipperCooldownUntil);
+    DOREPLIFETIME(AHouseSeeker, SlipperCooldownDuration);
+    DOREPLIFETIME(AHouseSeeker, bIsChargingSlipper);
     DOREPLIFETIME(AHouseSeeker, CheckBusyUntil);
     DOREPLIFETIME(AHouseSeeker, bPassedOut);
     DOREPLIFETIME(AHouseSeeker, PassOutAnchor);

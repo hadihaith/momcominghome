@@ -1,6 +1,7 @@
 #pragma once
 
 #include "HouseCharacter.h"
+#include "Engine/NetSerialization.h"
 #include "HouseHider.generated.h"
 
 class AHouseProp;
@@ -71,6 +72,31 @@ struct FHouseHideMotion
 
     UPROPERTY()
     float Duration = 0.f;
+};
+
+USTRUCT()
+struct FHouseRollMotion
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FVector_NetQuantizeNormal Direction = FVector_NetQuantizeNormal(FVector::ForwardVector);
+
+    UPROPERTY()
+    double StartedAt = -10.0;
+
+    UPROPERTY()
+    uint8 Sequence = 0;
+};
+
+struct FHouseMantlePlan
+{
+    FVector Floor = FVector::ZeroVector;
+    FRotator Facing = FRotator::ZeroRotator;
+    TWeakObjectPtr<UPrimitiveComponent> Obstacle;
+    EHouseMantleTier Tier = EHouseMantleTier::None;
+    bool bEndCrouched = false;
+    float CarrySpeed = 0.f;
 };
 
 UCLASS(Blueprintable)
@@ -156,6 +182,18 @@ public:
     UPROPERTY(EditDefaultsOnly, Category = "Audio")
     TObjectPtr<USoundBase> DodgeRollSound;
 
+    UPROPERTY(EditDefaultsOnly, Category = "Audio")
+    TObjectPtr<USoundBase> RollLandSound;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Audio")
+    TObjectPtr<USoundBase> FootstepHardSound;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Audio")
+    TObjectPtr<USoundBase> FootstepSoftSound;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Audio")
+    TObjectPtr<USoundBase> MantleSound;
+
     UPROPERTY(Transient)
     TObjectPtr<USoundAttenuation> SneezeAttenuation;
 
@@ -171,13 +209,14 @@ public:
     bool FlushFromSpot(AHouseSpot& Spot, bool bFromSlipper);
     void SetVoiceTransmitting(bool bTalking);
     void SyncHiddenVisibility();
-    bool KnockDown();
+    bool KnockDown(const FVector* KnockbackImpulse = nullptr);
     bool PickUp(AHouseSeeker& Mom);
     bool EnterCage(const FVector& WorldFloor, const FTransform& CageTransform);
     bool LeaveCage(const FVector& WorldFloor, bool bIgnorePawns = false);
     void RecoverFromBonk();
     bool CanSolveCage() const;
     bool HasJailbreakGrace() const;
+    bool HasDodgeRollInvulnerability() const;
     float GetJailbreakGraceRemaining() const;
     float GetDodgeRollCooldownRemaining() const;
     float GetRagdollCooldownRemaining() const;
@@ -203,15 +242,21 @@ protected:
     virtual void Destroyed() override;
     virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
     virtual void JumpPressed(const FInputActionValue& Value) override;
+    virtual void JumpReleased(const FInputActionValue& Value) override;
+    virtual void OnJumped_Implementation() override;
     virtual bool CanJumpInternal_Implementation() const override;
     virtual void Landed(const FHitResult& Hit) override;
     virtual void OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode) override;
     virtual bool AllowsMovementInput() const override;
-    virtual bool AllowsProceduralMeshPhysics() const override { return !bRagdoll && !HideSpot && HideMotion.Phase == EHouseHidePhase::None && !bMantling && HideAnimTimer <= 0.f && Detention != EHouseDetention::Carried; }
+    virtual bool AllowsProceduralMeshPhysics() const override { return !bRagdoll && !HideSpot && HideMotion.Phase == EHouseHidePhase::None && !bMantling && !bDodgeRolling && HideAnimTimer <= 0.f && Detention != EHouseDetention::Carried; }
     virtual void RefreshSkin() override;
     virtual void SetBodyVisible(bool bVisible) override;
 
 private:
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
+    friend class FHouseSlipperTest;
+    friend class FHouseMovementTest;
+#endif
     bool IsInPlay() const;
     void Interact();
     void Sabotage();
@@ -233,14 +278,25 @@ private:
     void StopCrouch();
     void UpdateCrouchAnimation();
     void UpdateLocomotionPlayRate(float DeltaSeconds);
-    bool StartDodgeRoll();
-    void OnDodgeRollEnded(UAnimMontage* Montage, bool bInterrupted);
+    void UpdateFootsteps(float DeltaSeconds);
+    void PlaySurfaceStepAudio(const FHitResult& SurfaceHit, float Volume, float Pitch) const;
+    bool CanCoyoteJump() const;
+    bool CanCancelDodgeRoll() const;
+    FVector ResolveDodgeRollDirection(const FVector* OverrideDirection = nullptr) const;
+    bool StartDodgeRoll(const FVector* OverrideDirection = nullptr, bool bAllowLandingBufferGrace = false);
+    void BeginDodgeRollMotion(const FVector& RollDir, double StartTime);
+    void UpdateActiveDodgeRoll(float DeltaSeconds);
+    void EndDodgeRoll(bool bCanceled);
+    void SpawnDustPuff(const FVector& WorldLocation, const FVector& DriftVelocity);
+    void UpdateDustPuffs(float DeltaSeconds);
     void StopEmoteSlot();
     void SetRagdoll(bool bEnabled, const FVector* OverrideImpulse = nullptr);
     bool FindRagdollRecoveryLocation(FVector& OutLocation) const;
     void UpdateRagdoll(float DeltaSeconds);
-    bool FindMantle(FHitResult& Wall, FVector& Floor) const;
-    void FinishMantle();
+    bool FindMantle(FHouseMantlePlan& OutPlan) const;
+    void BeginMantle(const FHouseMantlePlan& Plan);
+    void UpdateActiveMantle(float DeltaSeconds);
+    void FinishMantle(bool bCanceled = false);
     void UpdateDust(float DeltaSeconds);
     void UpdateHidingTells(float DeltaSeconds);
     bool CanStandAt(const FVector& Location, bool bIgnorePawns = false) const;
@@ -277,7 +333,7 @@ private:
     void ServerTryMantle();
 
     UFUNCTION(NetMulticast, Reliable)
-    void MulticastMantle(FVector_NetQuantize Floor, FRotator Facing, UPrimitiveComponent* Obstacle);
+    void MulticastMantle(FVector_NetQuantize Floor, FRotator Facing, UPrimitiveComponent* Obstacle, uint8 TierByte, bool bEndCrouched, float CarrySpeed);
 
     UFUNCTION(NetMulticast, Unreliable)
     void MulticastSneeze(FVector_NetQuantize Origin);
@@ -291,14 +347,17 @@ private:
     UFUNCTION(Server, Reliable)
     void ServerDodgeRoll();
 
-    UFUNCTION(NetMulticast, Reliable)
-    void MulticastDodgeRoll();
+    UFUNCTION(Server, Reliable)
+    void ServerDodgeRollDirected(FVector_NetQuantizeNormal RollDirection);
 
     UFUNCTION(NetMulticast, Reliable)
     void MulticastStopDodgeRoll();
 
     UFUNCTION(NetMulticast, Unreliable)
     void MulticastPlayActionAnim(uint8 ActionType);
+
+    UFUNCTION()
+    void OnRep_RollMotion();
 
     UFUNCTION()
     void OnRep_Ragdoll();
@@ -314,6 +373,9 @@ private:
 
     UPROPERTY(Replicated)
     FVector_NetQuantize10 RagdollImpulse;
+
+    UPROPERTY(ReplicatedUsing = OnRep_RollMotion)
+    FHouseRollMotion RollMotion;
 
     UPROPERTY(Transient)
     TObjectPtr<UAnimMontage> ActiveDodgeRollMontage;
@@ -359,18 +421,50 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<UStaticMeshComponent>> BonkSparkles;
 
+    UPROPERTY()
+    TArray<TObjectPtr<UStaticMeshComponent>> RollDustPuffs;
+
+    struct FDustPuffState
+    {
+        bool bActive = false;
+        float Age = 0.f;
+        FVector Origin = FVector::ZeroVector;
+        FVector Velocity = FVector::ZeroVector;
+    };
+    TArray<FDustPuffState> DustPuffStates;
+    int32 NextDustPuffIndex = 0;
+
     double PlayedBabyMotionAt = -1.0;
 
     TWeakObjectPtr<UPrimitiveComponent> MantleObstacle;
     TWeakObjectPtr<AHouseSeeker> Carrier;
     FVector MantleFloor = FVector::ZeroVector;
+    EHouseMantleTier ActiveMantleTier = EHouseMantleTier::None;
+    bool bMantleEndCrouched = false;
+    float MantleCarrySpeed = 0.f;
+    float MantleDuration = 0.25f;
+    double MantleStartedAt = -1.0;
+    uint16 MantleRootMotionId = 0;
     FVector LastStandingLocation = FVector::ZeroVector;
     TOptional<FVector> LastGroundedLocation;
     FVector HideAnimStartOffset = FVector::ZeroVector;
     double RagdollUntil = 0;
     double RagdollWobbleUntil = 0;
     double DodgeRollUntil = 0;
+    double DodgeRollStartedAt = -10.0;
     double BufferedDodgeTime = -1.0;
+    FVector BufferedDodgeDirection = FVector::ZeroVector;
+    FVector ActiveRollDirection = FVector::ForwardVector;
+    float RollElapsed = 0.f;
+    uint16 RollRootMotionId = 0;
+    uint8 PlayedRollSequence = 0;
+    bool bDodgeRolling = false;
+    double LastGroundedTime = -1.0;
+    double BufferedJumpUntil = -1.0;
+    bool bJumpedSinceGrounded = false;
+    bool bJumpKeyHeld = false;
+    bool bCrouchKeyHeld = false;
+    float FootstepStrideAccum = 0.f;
     double LocalJailbreakGraceUntil = -1.0;
     double LocalDodgeRollUntil = -1.0;
     double LocalRagdollCooldownUntil = -1.0;
@@ -384,6 +478,7 @@ private:
     bool bApplyRagdoll = false;
     bool bHardLandingPending = false;
     FTimerHandle MantleTimer;
+    FTimerHandle DodgeRollTimer;
     FTimerHandle KnockdownTimer;
     FTimerHandle JailbreakGraceTimer;
 };

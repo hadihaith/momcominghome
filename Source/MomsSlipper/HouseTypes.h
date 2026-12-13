@@ -51,6 +51,51 @@ enum class EHidingSpotEvent : uint8
     None, Enter, Exit, SneezeSuppress, SneezeFail, RestlessTell, MomCheckStart, MomCheckEmpty, FlushedSlipper, FlushedManual
 };
 
+UENUM()
+enum class EHouseSlipperImpact : uint8
+{
+    None, KidBonk, SpotFlush, SpotEmpty, Bounce, PropHit
+};
+
+namespace HouseSlipperTuning
+{
+    inline constexpr float BaseThrowSpeed = 1900.f;
+    inline constexpr float ChargedThrowSpeed = 2450.f;
+    inline constexpr float BaseGravityScale = 0.42f;
+    inline constexpr float ChargedGravityScale = 0.22f;
+    inline constexpr float MaxChargeSeconds = 0.45f;
+    inline constexpr float HitCooldownSeconds = 0.55f;
+    inline constexpr uint8 MaxLethalBounces = 1;
+    inline constexpr uint8 MaxTotalBounces = 2;
+    inline constexpr float MinLethalSpeedSq = 380.f * 380.f;
+    inline constexpr float DodgeRollIFrameSeconds = 0.24f;
+}
+
+UENUM()
+enum class EHouseMantleTier : uint8
+{
+    None, LowVault, HighMantle
+};
+
+namespace HouseMovementTuning
+{
+    inline constexpr float CoyoteTime = 0.12f;
+    inline constexpr float JumpBufferTime = 0.12f;
+    inline constexpr float LowVaultMinHeight = 30.f;
+    inline constexpr float LowVaultMaxHeight = 62.f;
+    inline constexpr float HighMantleMaxHeight = 118.f;
+    inline constexpr float AirMantleMinHeight = 10.f;
+    inline constexpr float LowVaultDuration = 0.25f;
+    inline constexpr float HighMantleDuration = 0.40f;
+    inline constexpr float DodgeRollDuration = 0.52f;
+    inline constexpr float DodgeRollCooldown = 2.5f;
+    inline constexpr float DodgeRollCancelFraction = 0.75f;
+    inline constexpr float DodgeRollStartSpeed = 520.f;
+    inline constexpr float DodgeRollEndSpeed = 200.f;
+    inline constexpr float BaseCameraFov = 90.f;
+    inline constexpr float BurstCameraFovBoost = 5.f;
+}
+
 namespace HouseHidingTiming
 {
     inline constexpr float EnterDuration = 0.30f;

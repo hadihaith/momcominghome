@@ -30,6 +30,8 @@ public:
     virtual void NotifyControllerChanged() override;
     virtual void OnJumped_Implementation() override;
     virtual void Landed(const FHitResult& Hit) override;
+    virtual void OnStartCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust) override;
+    virtual void OnEndCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust) override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
     USkeletalMeshComponent* GetVisibleBody() const;
@@ -50,6 +52,7 @@ protected:
     virtual bool AllowsMovementInput() const { return true; }
     virtual bool AllowsProceduralMeshPhysics() const { return true; }
     virtual void JumpPressed(const FInputActionValue& Value);
+    virtual void JumpReleased(const FInputActionValue& Value);
 
     virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
     virtual void RefreshSkin() {}
@@ -68,6 +71,12 @@ protected:
     float CurrentLeanPitch = 0.f;
     float CurrentLeanRoll = 0.f;
     float SquashAlpha = 0.f;
+    float BaseBoomZ = 44.f;
+    float CameraCrouchLagZ = 0.f;
+    float ExtraCameraOffsetZ = 0.f;
+    float ExtraCameraRollDeg = 0.f;
+    float TargetCameraFov = HouseMovementTuning::BaseCameraFov;
+    float CurrentCameraFov = HouseMovementTuning::BaseCameraFov;
 
 private:
     UPROPERTY(EditDefaultsOnly, Category = "Character Visual")
@@ -85,7 +94,6 @@ private:
     void Move(const FInputActionValue& Value);
     void Look(const FInputActionValue& Value);
     void GamepadLook(const FInputActionValue& Value);
-    void JumpReleased(const FInputActionValue& Value);
     void RegisterVoice();
 
     UFUNCTION()

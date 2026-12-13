@@ -38,6 +38,8 @@ public:
     void PlayUiTab();
     void PlayUiHover();
     void PlayAwardRevealChime(int32 Index);
+    void NotifySlipperThrown(float ChargeAlpha);
+    void NotifySlipperHitmarker(EHouseSlipperImpact Impact);
     double GetResultsElapsedReal() const;
     EHouseLobbyView GetLobbyView() const;
 
@@ -171,6 +173,9 @@ private:
     double NextVictoryDioramaAttempt = 0.0;
     double ResultsShownRealTime = -1.0;
     double LastUiHover = -1.0;
+    double HitmarkerUntil = -1.0;
+    float SlipperBloom = 0.f;
+    bool bHitmarkerGold = false;
     bool bLobbyShown = false;
     bool bResultsShown = false;
     bool bResultsAudioPlayed = false;

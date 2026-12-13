@@ -67,6 +67,9 @@ private:
         bool bYeetAvailablePhase = false;
         bool bMomSlipperReady = false;
         bool bMomSlipperInFlight = false;
+        bool bMomCharging = false;
+        float MomSlipperCooldownRemaining = 0.f;
+        float MomSlipperCooldownRatio = 0.f;
         bool bMomCanInteract = false;
         bool bMomCanCheckSpot = false;
         bool bMomCarrying = false;

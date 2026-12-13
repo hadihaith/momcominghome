@@ -107,9 +107,16 @@ void AHouseCharacter::SetBodySize(float Size, float Speed)
     Move->StandingDownwardForceScale = bHeavy ? 2.0f : 0.8f;
 
     BaseEyeHeight = 64.f * Size;
-    Boom->SetRelativeLocation(FVector(0, 0, 44 * Size));
+    BaseBoomZ = 44.f * Size;
+    Boom->SetRelativeLocation(FVector(0, 0, BaseBoomZ));
     Boom->TargetArmLength = bHeavy ? 440.f : 340.f;
     Boom->ProbeSize = bHeavy ? 14.f : 12.f;
+    TargetCameraFov = HouseMovementTuning::BaseCameraFov;
+    CurrentCameraFov = HouseMovementTuning::BaseCameraFov;
+    if (Camera)
+    {
+        Camera->SetFieldOfView(CurrentCameraFov);
+    }
 }
 
 void AHouseCharacter::BeginPlay()
@@ -162,6 +169,17 @@ void AHouseCharacter::Tick(float DeltaSeconds)
     if (GetNetMode() == NM_DedicatedServer || !GetMesh())
     {
         return;
+    }
+    CameraCrouchLagZ = FMath::FInterpTo(CameraCrouchLagZ, 0.f, DeltaSeconds, 14.f);
+    if (Boom)
+    {
+        Boom->SetRelativeLocation(FVector(0.f, 0.f, BaseBoomZ + CameraCrouchLagZ + ExtraCameraOffsetZ));
+    }
+    if (Camera)
+    {
+        Camera->SetRelativeRotation(FRotator(0.f, 0.f, ExtraCameraRollDeg));
+        CurrentCameraFov = FMath::FInterpTo(CurrentCameraFov, TargetCameraFov, DeltaSeconds, 9.f);
+        Camera->SetFieldOfView(CurrentCameraFov);
     }
     if (!AllowsProceduralMeshPhysics())
     {
@@ -217,6 +235,18 @@ void AHouseCharacter::Landed(const FHitResult& Hit)
     const float Impact = FMath::Clamp(-GetVelocity().Z / 720.f, 0.14f, 0.34f);
     Super::Landed(Hit);
     SquashAlpha = -Impact;
+}
+
+void AHouseCharacter::OnStartCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust)
+{
+    Super::OnStartCrouch(HalfHeightAdjust, ScaledHalfHeightAdjust);
+    CameraCrouchLagZ += ScaledHalfHeightAdjust;
+}
+
+void AHouseCharacter::OnEndCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust)
+{
+    Super::OnEndCrouch(HalfHeightAdjust, ScaledHalfHeightAdjust);
+    CameraCrouchLagZ -= ScaledHalfHeightAdjust;
 }
 
 void AHouseCharacter::PossessedBy(AController* NewController)
