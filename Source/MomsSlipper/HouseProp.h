@@ -25,6 +25,7 @@ public:
 
     bool Sabotage(const FVector& Direction);
     void ResetProp();
+    virtual void Tick(float DeltaSeconds) override;
 
 protected:
     virtual void BeginPlay() override;
@@ -34,4 +35,5 @@ private:
     void MulticastPlayYeetSound();
     FTransform CleanTransform;
     bool bSabotaged = false;
+    float PhysicsActiveSeconds = 0.f;
 };

@@ -4,6 +4,7 @@ from pathlib import Path
 import math
 import random
 import struct
+import sys
 import wave
 
 import unreal as ue
@@ -38,6 +39,11 @@ def native_class(name):
     if not result:
         raise RuntimeError(f"Native class {name} is unavailable. Build MomsSlipperEditor first.")
     return result
+
+
+def spawn_height(role):
+    cdo = ue.get_default_object(native_class(role))
+    return cdo.get_editor_property("capsule_component").get_editor_property("capsule_half_height") + 3.0
 
 
 def blueprint(name, parent):
@@ -303,9 +309,9 @@ def build_level(palette):
     movable_prop("the blue tin", (-531, 1100, 56), (101, 85, 112), p["Ink"], mesh=CYLINDER)
 
     for index in range(7):
-        start = spawn(ue.PlayerStart, f"Kid {index + 1}", (-1430 + index * 188, -1130, 51), 90)
+        start = spawn(ue.PlayerStart, f"Kid {index + 1}", (-1430 + index * 188, -1130, spawn_height("HouseHider")), 90)
         start.set_editor_property("player_start_tag", "Kid")
-    mom = spawn(ue.PlayerStart, "Mom at the front door", (1160, -1140, 149), 90)
+    mom = spawn(ue.PlayerStart, "Mom at the front door", (1160, -1140, spawn_height("HouseSeeker")), 90)
     mom.set_editor_property("player_start_tag", "Mom")
 
     box("Time-out shelf", (-1780, -1840, 330), (410, 510, 105), "Wood")
@@ -325,6 +331,12 @@ def build_level(palette):
         component.set_intensity(9500)
         component.set_editor_property("light_color", color)
         component.set_editor_property("cast_shadows", False)
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from house_furniture_layout import apply as apply_furniture_layout
+    from refine_house_presentation import tune_menu_camera
+    apply_furniture_layout(ACTORS, ASSETS)
+    tune_menu_camera(ACTORS, {})
 
     ACTORS.set_selected_level_actors([])
     if not LEVELS.save_current_level():

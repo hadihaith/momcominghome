@@ -4,12 +4,14 @@
 #include "Components/AudioComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/SpotLightComponent.h"
+#include "Components/TextRenderComponent.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SpotLight.h"
+#include "Engine/StaticMeshActor.h"
 #include "EngineUtils.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Application/SlateUser.h"
@@ -24,6 +26,7 @@
 #include "HouseLullabyLockWidget.h"
 #include "HousePlayerState.h"
 #include "HouseProp.h"
+#include "HouseRoundEndWidget.h"
 #include "HouseSeeker.h"
 #include "HouseSkins.h"
 #include "HouseSlipper.h"
@@ -44,10 +47,20 @@ AHouseHUD::AHouseHUD()
     static ConstructorHelpers::FObjectFinder<USoundBase> AmbienceAsset(TEXT("/Game/Free_Sounds_Pack/cue/Ambient_Birds_Loop_04_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> ClickAsset(TEXT("/Game/Free_Sounds_Pack/cue/Interface_1-1_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> TabAsset(TEXT("/Game/Free_Sounds_Pack/cue/Interface_3-3_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> ClimaxAsset(TEXT("/Game/Free_Sounds_Pack/cue/Explosion_Medium_2-1_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> MomWinAsset(TEXT("/Game/Free_Sounds_Pack/cue/Magical_Interface_8-1_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> MomBellAsset(TEXT("/Game/Free_Sounds_Pack/cue/Cash_Register_1-2_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> KidsWinAsset(TEXT("/Game/Free_Sounds_Pack/cue/Special_Collectible_26-1_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> AwardAsset(TEXT("/Game/Free_Sounds_Pack/cue/Coins_2-1_Cue"));
     HomeThemeSound = ThemeAsset.Object;
     HomeAmbienceSound = AmbienceAsset.Object;
     UiClickSound = ClickAsset.Object;
     UiTabSound = TabAsset.Object;
+    ClimaxImpactSound = ClimaxAsset.Object;
+    MomVictorySound = MomWinAsset.Object;
+    MomVictoryBellSound = MomBellAsset.Object;
+    KidsVictorySound = KidsWinAsset.Object;
+    AwardRevealSound = AwardAsset.Object;
 
     static ConstructorHelpers::FObjectFinder<USkeletalMesh> MomMeshAsset(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Quinn_Simple"));
     static ConstructorHelpers::FObjectFinder<USkeletalMesh> KidMeshAsset(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple"));
@@ -55,12 +68,28 @@ AHouseHUD::AHouseHUD()
     static ConstructorHelpers::FObjectFinder<UAnimSequence> DeadAnimAsset(TEXT("/Game/DeadBodies_Poses_nikoff/Animations/AS_DeadBody_Pose_Lie_05"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> SnackAnimAsset(TEXT("/Game/FreeAnimationsPack/Animations/AS_EatingOnParty"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> PeekAnimAsset(TEXT("/Game/FreeAnimationLibrary/Animations/Crouch/anim_Crouch_Idle"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> VicMomWinAsset(TEXT("/Game/FreeAnimationsPack/Animations/AS_AirKiss"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> VicMomLoseAsset(TEXT("/Game/FreeAnimationLibrary/Animations/Update_2/Computer/AS_Angry_People_Computer_02"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> VicKidCheerAsset(TEXT("/Game/FreeAnimationLibrary/Animations/Jump/anim_InPlace_Jump_L"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> VicKidDanceAsset(TEXT("/Game/FreeAnimationsPack/Animations/AS_RightLegKick2"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> VicKidPoutAsset(TEXT("/Game/DeadBodies_Poses_nikoff/Animations/AS_DeadBody_Pose_Sit_03"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> VicKidFlailAsset(TEXT("/Game/FreeAnimationsPack/Animations/AS_FlyingUp"));
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> SlipperMeshAsset(TEXT("/Engine/BasicShapes/Sphere"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> SlipperMatAsset(TEXT("/Game/House/Materials/M_Yellow"));
     DioramaMomMesh = MomMeshAsset.Object;
     DioramaKidMesh = KidMeshAsset.Object;
     DioramaMomAnim = MomAnimAsset.Object;
     DioramaKidDeadAnim = DeadAnimAsset.Object;
     DioramaKidSnackAnim = SnackAnimAsset.Object;
     DioramaKidPeekAnim = PeekAnimAsset.Object;
+    VictoryMomWinAnim = VicMomWinAsset.Object;
+    VictoryMomLoseAnim = VicMomLoseAsset.Object;
+    VictoryKidCheerAnim = VicKidCheerAsset.Object;
+    VictoryKidDanceAnim = VicKidDanceAsset.Object;
+    VictoryKidPoutAnim = VicKidPoutAsset.Object;
+    VictoryKidFlailAnim = VicKidFlailAsset.Object;
+    SlipperSphereMesh = SlipperMeshAsset.Object;
+    SlipperMaterial = SlipperMatAsset.Object;
 
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> SkinMatAsset(TEXT("/Game/House/Materials/M_SkinSolid"));
     SkinSolidMaterial = SkinMatAsset.Object;
@@ -129,11 +158,22 @@ void AHouseHUD::Tick(float DeltaSeconds)
     }
     const UWorld* World = GetWorld();
     const AHouseGameState* State = World ? World->GetGameState<AHouseGameState>() : nullptr;
-    const bool bShouldShow = State && State->Round.Phase == EHousePhase::Lobby;
-    if (bShouldShow != bLobbyShown || (bShouldShow && !LobbyWidget))
+    const bool bShouldShowLobby = State && State->Round.Phase == EHousePhase::Lobby;
+    const bool bShouldShowResults = State && State->Round.Phase == EHousePhase::Results;
+
+    if (!bShouldShowResults && bResultsShown)
     {
-        SetLobbyVisible(bShouldShow);
+        SetResultsVisible(false, !bShouldShowLobby);
     }
+    if (bShouldShowLobby != bLobbyShown || (bShouldShowLobby && !LobbyWidget))
+    {
+        SetLobbyVisible(bShouldShowLobby);
+    }
+    if (bShouldShowResults && !bResultsShown)
+    {
+        SetResultsVisible(true, true);
+    }
+
     if (bRestoreLobbyInput)
     {
         bRestoreLobbyInput = false;
@@ -147,10 +187,58 @@ void AHouseHUD::Tick(float DeltaSeconds)
             }
         }
     }
+    if (bRestoreResultsInput)
+    {
+        bRestoreResultsInput = false;
+        if (bResultsShown && RoundEndWidget && FSlateApplication::IsInitialized())
+        {
+            FSlateApplication& Slate = FSlateApplication::Get();
+            const TSharedPtr<SWindow> Active = Slate.GetActiveTopLevelWindow();
+            if (!Active || Active == Slate.FindWidgetWindow(RoundEndWidget.ToSharedRef()))
+            {
+                ApplyResultsInput();
+            }
+        }
+    }
     if (bLobbyShown && DioramaActors.IsEmpty() && World->GetTimeSeconds() >= NextDioramaAttempt)
     {
         NextDioramaAttempt = World->GetTimeSeconds() + .35;
         UpdateLobbyDiorama(true);
+    }
+    if (bResultsShown && State)
+    {
+        const double ElapsedReal = GetResultsElapsedReal();
+        if (ElapsedReal >= (HouseRoundEndTiming::ClimaxTotalSeconds - 0.15))
+        {
+            if (!bResultsInputActive)
+            {
+                ApplyResultsInput();
+            }
+            if (!bResultsAudioPlayed && GetNetMode() != NM_DedicatedServer)
+            {
+                bResultsAudioPlayed = true;
+                USoundBase* VictoryCue = State->Round.bMomWon ? MomVictorySound.Get() : KidsVictorySound.Get();
+                if (VictoryCue)
+                {
+                    ResultsStingAudio = UGameplayStatics::CreateSound2D(this, VictoryCue, 0.72f, 1.f, 0.f, nullptr, false, true);
+                    if (ResultsStingAudio)
+                    {
+                        ResultsStingAudio->bIsUISound = true;
+                        ResultsStingAudio->Play();
+                    }
+                }
+                if (State->Round.bMomWon && MomVictoryBellSound)
+                {
+                    UGameplayStatics::PlaySound2D(this, MomVictoryBellSound, 0.50f, 1.04f, 0.f, nullptr, nullptr, true);
+                }
+            }
+        }
+        if (ElapsedReal >= HouseRoundEndTiming::ClimaxTotalSeconds && VictoryDioramaActors.IsEmpty() &&
+            World->GetRealTimeSeconds() >= NextVictoryDioramaAttempt)
+        {
+            NextVictoryDioramaAttempt = World->GetRealTimeSeconds() + .25;
+            UpdateVictoryDiorama(true, State->Round.bMomWon);
+        }
     }
 }
 
@@ -166,7 +254,13 @@ void AHouseHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
         SteamExternalUI.Reset();
     }
     SetLobbyVisible(false);
+    SetResultsVisible(false, false);
     UpdateLobbyAudio(false, true);
+    StopResultsAudio();
+    if (UWorld* World = GetWorld())
+    {
+        UGameplayStatics::SetGlobalTimeDilation(World, 1.0f);
+    }
     if (LobbyWidget.IsValid())
     {
         ULocalPlayer* Local = PlayerOwner ? PlayerOwner->GetLocalPlayer() : nullptr;
@@ -175,6 +269,15 @@ void AHouseHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
             Viewport->RemoveViewportWidgetForPlayer(Local, LobbyWidget.ToSharedRef());
         }
         LobbyWidget.Reset();
+    }
+    if (RoundEndWidget.IsValid())
+    {
+        ULocalPlayer* Local = PlayerOwner ? PlayerOwner->GetLocalPlayer() : nullptr;
+        if (UGameViewportClient* Viewport = Local ? Local->ViewportClient.Get() : nullptr)
+        {
+            Viewport->RemoveViewportWidgetForPlayer(Local, RoundEndWidget.ToSharedRef());
+        }
+        RoundEndWidget.Reset();
     }
     if (LockWidget.IsValid())
     {
@@ -220,6 +323,34 @@ void AHouseHUD::PlayUiHover()
     {
         LastUiHover = Now;
         UGameplayStatics::PlaySound2D(this, UiTabSound, .15f, 1.12f, 0.f, nullptr, nullptr, true);
+    }
+}
+
+void AHouseHUD::PlayAwardRevealChime(int32 Index)
+{
+    if (GetNetMode() != NM_DedicatedServer && AwardRevealSound)
+    {
+        const float Pitch = 1.0f + FMath::Clamp(Index, 0, 4) * 0.08f;
+        UGameplayStatics::PlaySound2D(this, AwardRevealSound, 0.48f, Pitch, 0.f, nullptr, nullptr, true);
+    }
+}
+
+double AHouseHUD::GetResultsElapsedReal() const
+{
+    const UWorld* World = GetWorld();
+    if (!bResultsShown || ResultsShownRealTime < 0.0 || !World)
+    {
+        return -1.0;
+    }
+    return World->GetRealTimeSeconds() - ResultsShownRealTime;
+}
+
+void AHouseHUD::StopResultsAudio()
+{
+    if (ResultsStingAudio)
+    {
+        ResultsStingAudio->Stop();
+        ResultsStingAudio = nullptr;
     }
 }
 
@@ -308,7 +439,7 @@ void AHouseHUD::UpdateLobbyDiorama(bool bShow)
         return;
     }
 
-    auto SpawnPoser = [this, World, Mode](USkeletalMesh* Mesh, UAnimSequence* Anim, const FVector& Loc, float Yaw, float ScaleVal, bool bMom, int32 KidSkinIdx)
+    auto SpawnPoser = [this, World, Mode](USkeletalMesh* Mesh, UAnimSequence* Anim, const FVector& Loc, float Yaw, bool bMom, int32 KidSkinIdx)
     {
         if (!Mesh)
         {
@@ -320,18 +451,21 @@ void AHouseHUD::UpdateLobbyDiorama(bool bShow)
         Params.ObjectFlags |= RF_Transient;
         if (ASkeletalMeshActor* Actor = World->SpawnActor<ASkeletalMeshActor>(Loc, FRotator(0.f, Yaw, 0.f), Params))
         {
+            const AHouseCharacter* Role = bMom
+                ? static_cast<AHouseCharacter*>(Mode->SeekerClass.GetDefaultObject())
+                : static_cast<AHouseCharacter*>(Mode->HiderClass.GetDefaultObject());
             USkeletalMeshComponent* MeshComp = Actor->GetSkeletalMeshComponent();
             MeshComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
             MeshComp->SetSkeletalMeshAsset(Mesh);
-            Actor->SetActorScale3D(FVector(ScaleVal));
+            if (Role)
+            {
+                Actor->SetActorScale3D(Role->GetMesh()->GetRelativeScale3D());
+            }
             if (Anim)
             {
                 MeshComp->SetAnimationMode(EAnimationMode::AnimationSingleNode);
                 MeshComp->PlayAnimation(Anim, true);
             }
-            const AHouseCharacter* Role = bMom
-                ? static_cast<AHouseCharacter*>(Mode->SeekerClass.GetDefaultObject())
-                : static_cast<AHouseCharacter*>(Mode->HiderClass.GetDefaultObject());
             if (Role && Role->HasRetargetedBody())
             {
                 USkeletalMeshComponent* Visual = NewObject<USkeletalMeshComponent>(Actor);
@@ -357,10 +491,10 @@ void AHouseHUD::UpdateLobbyDiorama(bool bShow)
         }
     };
 
-    SpawnPoser(DioramaMomMesh, DioramaMomAnim, FVector(-847, 515, 4), -63.f, 1.5f, true, 0);
-    SpawnPoser(DioramaKidMesh, DioramaKidDeadAnim, FVector(-578, 25, 5), -36.f, .70f, false, 0);
-    SpawnPoser(DioramaKidMesh, DioramaKidSnackAnim, FVector(-795, 105, 264), -56.f, .70f, false, 1);
-    SpawnPoser(DioramaKidMesh, DioramaKidPeekAnim, FVector(-900, 749, 4), -77.f, .70f, false, 2);
+    SpawnPoser(DioramaMomMesh, DioramaMomAnim, FVector(-1234, 640, 3), -46.f, true, 0);
+    SpawnPoser(DioramaKidMesh, DioramaKidDeadAnim, FVector(-755, -42, 4), -32.f, false, 0);
+    SpawnPoser(DioramaKidMesh, DioramaKidSnackAnim, FVector(-950, 189, 73), -56.f, false, 1);
+    SpawnPoser(DioramaKidMesh, DioramaKidPeekAnim, FVector(-1140, 400, 3), -77.f, false, 2);
     auto StageLight = [this, World](const FVector& Location, const FVector& Target, FLinearColor Color, float Intensity)
     {
         FActorSpawnParameters Params;
@@ -374,13 +508,286 @@ void AHouseHUD::UpdateLobbyDiorama(bool bShow)
             Spot->SetIntensity(Intensity);
             Spot->SetLightColor(Color, false);
             Spot->SetAttenuationRadius(1200.f);
+            Spot->SetCastShadows(false);
             Spot->SetInnerConeAngle(23.f);
             Spot->SetOuterConeAngle(47.f);
             DioramaActors.Add(Actor);
         }
     };
-    StageLight(FVector(-505, 82, 462), FVector(-900, 465, 140), FLinearColor(1.f, .76f, .51f), 2100.f);
-    StageLight(FVector(-1530, 735, 348), FVector(-889, 505, 150), FLinearColor(.53f, .72f, 1.f), 1200.f);
+    StageLight(FVector(-593, 106, 479), FVector(-1070, 567, 143), FLinearColor(1.f, .76f, .51f), 1500.f);
+    StageLight(FVector(-1525, 792, 358), FVector(-1195, 578, 151), FLinearColor(.53f, .72f, 1.f), 720.f);
+}
+
+void AHouseHUD::UpdateVictoryDiorama(bool bShow, bool bMomWon)
+{
+    if (!bShow)
+    {
+        for (AActor* Actor : VictoryDioramaActors)
+        {
+            if (IsValid(Actor))
+            {
+                Actor->Destroy();
+            }
+        }
+        VictoryDioramaActors.Empty();
+        return;
+    }
+
+    if (!VictoryDioramaActors.IsEmpty() || GetNetMode() == NM_DedicatedServer || !PlayerOwner || !PlayerOwner->IsLocalController())
+    {
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return;
+    }
+
+    const AHouseGameState* State = World->GetGameState<AHouseGameState>();
+    const AHouseGameMode* Mode = State ? State->GetDefaultGameMode<AHouseGameMode>() : nullptr;
+    if (!Mode)
+    {
+        return;
+    }
+
+    auto SpawnVictoryPoser = [this, World, Mode](USkeletalMesh* Mesh, UAnimSequence* Anim, const FVector& Loc, float Yaw,
+        bool bMom, int32 KidSkinIdx, bool bWithSlipper)
+    {
+        if (!Mesh)
+        {
+            return;
+        }
+        FActorSpawnParameters Params;
+        Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+        Params.Owner = this;
+        Params.ObjectFlags |= RF_Transient;
+        if (ASkeletalMeshActor* Actor = World->SpawnActor<ASkeletalMeshActor>(Loc, FRotator(0.f, Yaw, 0.f), Params))
+        {
+            const AHouseCharacter* Role = bMom
+                ? static_cast<AHouseCharacter*>(Mode->SeekerClass.GetDefaultObject())
+                : static_cast<AHouseCharacter*>(Mode->HiderClass.GetDefaultObject());
+            USkeletalMeshComponent* MeshComp = Actor->GetSkeletalMeshComponent();
+            MeshComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            MeshComp->SetSkeletalMeshAsset(Mesh);
+            if (Role)
+            {
+                Actor->SetActorScale3D(Role->GetMesh()->GetRelativeScale3D());
+            }
+            if (Anim)
+            {
+                MeshComp->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+                MeshComp->PlayAnimation(Anim, true);
+            }
+            USkeletalMeshComponent* AttachMesh = MeshComp;
+            if (Role && Role->HasRetargetedBody())
+            {
+                USkeletalMeshComponent* Visual = NewObject<USkeletalMeshComponent>(Actor);
+                Visual->SetupAttachment(MeshComp);
+                Visual->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                Visual->PrimaryComponentTick.TickGroup = TG_PostPhysics;
+                Visual->RegisterComponent();
+                Role->InitializeRetargetedBody(*MeshComp, *Visual);
+                AttachMesh = Visual;
+            }
+            else
+            {
+                TArray<TObjectPtr<UStaticMeshComponent>> TempCosmetics;
+                if (bMom)
+                {
+                    HouseSkins::ApplyMomSkin(MeshComp, SkinSolidMaterial, TempCosmetics);
+                }
+                else
+                {
+                    HouseSkins::ApplyKidSkin(MeshComp, KidSkinIdx, SkinSolidMaterial, TempCosmetics);
+                }
+            }
+
+            if (bMom && bWithSlipper && SlipperSphereMesh)
+            {
+                const FName HandSocket = AttachMesh->DoesSocketExist(TEXT("WeaponR")) ? FName(TEXT("WeaponR")) : NAME_None;
+                UStaticMeshComponent* Sole = NewObject<UStaticMeshComponent>(Actor);
+                Sole->SetStaticMesh(SlipperSphereMesh);
+                Sole->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                Sole->SetRelativeScale3D(FVector(0.50f, 0.23f, 0.06f));
+                if (SlipperMaterial) { Sole->SetMaterial(0, SlipperMaterial); }
+                Sole->SetupAttachment(AttachMesh, HandSocket);
+                Sole->RegisterComponent();
+
+                UStaticMeshComponent* Strap = NewObject<UStaticMeshComponent>(Actor);
+                Strap->SetStaticMesh(SlipperSphereMesh);
+                Strap->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                Strap->SetRelativeLocation(FVector(8.f, 0.f, 4.f));
+                Strap->SetRelativeScale3D(FVector(0.20f, 0.24f, 0.16f));
+                if (SlipperMaterial) { Strap->SetMaterial(0, SlipperMaterial); }
+                Strap->SetupAttachment(Sole);
+                Strap->RegisterComponent();
+            }
+
+            VictoryDioramaActors.Add(Actor);
+        }
+    };
+
+    auto StageVictoryLight = [this, World](const FVector& Location, const FVector& Target, FLinearColor Color, float Intensity)
+    {
+        FActorSpawnParameters Params;
+        Params.Owner = this;
+        Params.ObjectFlags |= RF_Transient;
+        if (ASpotLight* Actor = World->SpawnActor<ASpotLight>(Location, (Target - Location).Rotation(), Params))
+        {
+            USpotLightComponent* Spot = CastChecked<USpotLightComponent>(Actor->GetLightComponent());
+            Spot->SetMobility(EComponentMobility::Movable);
+            Spot->SetIntensityUnits(ELightUnits::Lumens);
+            Spot->SetIntensity(Intensity);
+            Spot->SetLightColor(Color, false);
+            Spot->SetAttenuationRadius(1350.f);
+            Spot->SetCastShadows(false);
+            Spot->SetInnerConeAngle(24.f);
+            Spot->SetOuterConeAngle(48.f);
+            VictoryDioramaActors.Add(Actor);
+        }
+    };
+
+    int32 KidCount = 0;
+    if (State)
+    {
+        for (const FHousePlayerSummary& Row : State->Round.RosterSummary)
+        {
+            KidCount += (Row.Role == EHouseRole::Hider) ? 1 : 0;
+        }
+    }
+    KidCount = FMath::Clamp(KidCount, 1, 3);
+
+    if (bMomWon)
+    {
+        const AHouseCage* Cage = AHouseCage::FindAny(World);
+        const FTransform Anchor = Cage ? Cage->GetActorTransform() : FTransform(FVector(-1050.0, 320.0, 0.0));
+        const FVector MomLoc = Anchor.TransformPosition(FVector(235.0, 25.0, 3.0));
+        const FVector CamHint = Anchor.TransformPosition(FVector(490.0, 230.0, 3.0));
+        const float MomYaw = (CamHint - MomLoc).Rotation().Yaw;
+        SpawnVictoryPoser(DioramaMomMesh, VictoryMomWinAnim ? VictoryMomWinAnim.Get() : DioramaMomAnim.Get(),
+            MomLoc, MomYaw, true, 0, true);
+
+        const FVector CageSeats[] = { FVector(-75.0, -52.0, 3.0), FVector(12.0, 56.0, 3.0), FVector(78.0, -40.0, 3.0) };
+        UAnimSequence* PoutAnims[] = {
+            VictoryKidPoutAnim ? VictoryKidPoutAnim.Get() : DioramaKidPeekAnim.Get(),
+            VictoryKidFlailAnim ? VictoryKidFlailAnim.Get() : DioramaKidPeekAnim.Get(),
+            DioramaKidPeekAnim.Get()
+        };
+        const FVector GateHint = Anchor.TransformPosition(FVector(210.0, 0.0, 3.0));
+        for (int32 i = 0; i < KidCount; ++i)
+        {
+            const FVector KidLoc = Anchor.TransformPosition(CageSeats[i]);
+            SpawnVictoryPoser(DioramaKidMesh, PoutAnims[i % UE_ARRAY_COUNT(PoutAnims)],
+                KidLoc, (GateHint - KidLoc).Rotation().Yaw, false, i, false);
+        }
+
+        StageVictoryLight(Anchor.TransformPosition(FVector(420.0, -140.0, 340.0)), MomLoc + FVector(0.0, 0.0, 90.0),
+            FLinearColor(1.f, 0.78f, 0.42f), 2200.f);
+        StageVictoryLight(Anchor.TransformPosition(FVector(-260.0, 260.0, 320.0)), Anchor.GetLocation() + FVector(0.0, 0.0, 75.0),
+            FLinearColor(0.48f, 0.68f, 1.f), 1200.f);
+    }
+    else
+    {
+        const FVector KidLocs[] = {
+            FVector(-1130.0, 920.0, 304.0),
+            FVector(-940.0, 40.0, 265.0),
+            FVector(-830.0, 380.0, 4.0)
+        };
+        const float KidYaws[] = { -72.f, -68.f, -64.f };
+        UAnimSequence* PartyAnims[] = {
+            VictoryKidCheerAnim ? VictoryKidCheerAnim.Get() : DioramaKidSnackAnim.Get(),
+            VictoryKidDanceAnim ? VictoryKidDanceAnim.Get() : DioramaKidSnackAnim.Get(),
+            DioramaKidSnackAnim.Get()
+        };
+        for (int32 i = 0; i < KidCount; ++i)
+        {
+            SpawnVictoryPoser(DioramaKidMesh, PartyAnims[i % UE_ARRAY_COUNT(PartyAnims)],
+                KidLocs[i], KidYaws[i], false, i, false);
+        }
+        SpawnVictoryPoser(DioramaMomMesh, VictoryMomLoseAnim ? VictoryMomLoseAnim.Get() : DioramaMomAnim.Get(),
+            FVector(-1285.0, 740.0, 4.0), -62.f, true, 0, false);
+
+        StageVictoryLight(FVector(-580.0, 120.0, 480.0), FVector(-980.0, 520.0, 140.0),
+            FLinearColor(1.f, 0.80f, 0.46f), 2200.f);
+        StageVictoryLight(FVector(-1520.0, 820.0, 360.0), FVector(-1240.0, 720.0, 145.0),
+            FLinearColor(0.52f, 0.72f, 1.f), 980.f);
+    }
+}
+
+void AHouseHUD::SetResultsVisible(bool bVisible, bool bRestoreGameInput)
+{
+    if (bVisible && !RoundEndWidget && PlayerOwner)
+    {
+        if (ULocalPlayer* Local = PlayerOwner->GetLocalPlayer(); Local && Local->ViewportClient)
+        {
+            SAssignNew(RoundEndWidget, SHouseRoundEndWidget).OwnerHUD(this);
+            Local->ViewportClient->AddViewportWidgetForPlayer(Local, RoundEndWidget.ToSharedRef(), 9);
+        }
+    }
+    if (bVisible == bResultsShown || (bVisible && !RoundEndWidget))
+    {
+        return;
+    }
+
+    bResultsShown = bVisible;
+    if (bVisible)
+    {
+        const UWorld* World = GetWorld();
+        ResultsShownRealTime = World ? World->GetRealTimeSeconds() : 0.0;
+        NextVictoryDioramaAttempt = 0.0;
+        bResultsAudioPlayed = false;
+        bResultsInputActive = false;
+        RoundEndWidget->Show();
+        if (GetNetMode() != NM_DedicatedServer && ClimaxImpactSound)
+        {
+            UGameplayStatics::PlaySound2D(this, ClimaxImpactSound, 0.62f, 0.94f, 0.f, nullptr, nullptr, true);
+        }
+    }
+    else
+    {
+        ResultsShownRealTime = -1.0;
+        bResultsAudioPlayed = false;
+        bRestoreResultsInput = false;
+        if (RoundEndWidget)
+        {
+            RoundEndWidget->Hide();
+        }
+        UpdateVictoryDiorama(false, false);
+        if (ResultsStingAudio)
+        {
+            ResultsStingAudio->FadeOut(0.45f, 0.0f);
+            ResultsStingAudio = nullptr;
+        }
+        if (bResultsInputActive && bRestoreGameInput && PlayerOwner)
+        {
+            PlayerOwner->SetShowMouseCursor(false);
+            PlayerOwner->SetInputMode(FInputModeGameOnly());
+        }
+        bResultsInputActive = false;
+    }
+}
+
+void AHouseHUD::ApplyResultsInput()
+{
+    if (!RoundEndWidget || !PlayerOwner || !PlayerOwner->IsLocalController())
+    {
+        return;
+    }
+    const ULocalPlayer* Local = PlayerOwner->GetLocalPlayer();
+    const TSharedPtr<const FSlateUser> User = Local ? Local->GetSlateUser() : nullptr;
+    TSharedPtr<SWidget> Focus = User && RoundEndWidget->HasFocusedDescendants() ? User->GetFocusedWidget() : nullptr;
+    PlayerOwner->SetShowMouseCursor(true);
+    FInputModeGameAndUI Mode;
+    Mode.SetWidgetToFocus(Focus ? Focus : RoundEndWidget);
+    Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+    Mode.SetHideCursorDuringCapture(false);
+    PlayerOwner->SetInputMode(Mode);
+    if (!Focus)
+    {
+        RoundEndWidget->RestoreFocus();
+    }
+    bResultsInputActive = true;
 }
 
 void AHouseHUD::SetLobbyVisible(bool bVisible)
@@ -398,6 +805,17 @@ void AHouseHUD::SetLobbyVisible(bool bVisible)
         return;
     }
     bLobbyShown = bVisible;
+    for (TActorIterator<AHouseSpot> It(GetWorld()); It; ++It)
+    {
+        It->Label->SetVisibility(!bVisible);
+    }
+    for (TActorIterator<AStaticMeshActor> It(GetWorld()); It; ++It)
+    {
+        if (It->ActorHasTag(TEXT("LobbyScenery")))
+        {
+            It->SetActorHiddenInGame(!bVisible);
+        }
+    }
     UpdateLobbyAudio(bVisible);
     if (bVisible)
     {
@@ -423,6 +841,10 @@ void AHouseHUD::OnAppActivation(bool bActive)
     if (bActive && bLobbyShown)
     {
         bRestoreLobbyInput = true;
+    }
+    if (bActive && bResultsShown)
+    {
+        bRestoreResultsInput = true;
     }
 }
 
@@ -500,7 +922,7 @@ void AHouseHUD::DrawHUD()
     const AHouseController* Player = Cast<AHouseController>(PlayerOwner);
     const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
     const AHousePlayerState* LocalState = Player ? Player->GetPlayerState<AHousePlayerState>() : nullptr;
-    if (!Canvas || !State || !LocalState || State->Round.Phase == EHousePhase::Lobby)
+    if (!Canvas || !State || !LocalState || State->Round.Phase == EHousePhase::Lobby || State->Round.Phase == EHousePhase::Results)
     {
         return;
     }
@@ -568,14 +990,6 @@ void AHouseHUD::DrawHUD()
     if (Phase == EHousePhase::Glance && bMom)
     {
         Center(TEXT("Memorize the house. Someone definitely broke something."), Canvas->ClipY - 80 * Scale, 1.2f, Cream);
-    }
-    else if (Phase == EHousePhase::Results)
-    {
-        DrawRect(Ink, Canvas->ClipX * .15f, Mid - 32 * Scale, Canvas->ClipX * .7f, 108 * Scale);
-        Center(State->Round.Result, Mid - 12 * Scale, 1.35f, Yellow);
-        Center(FString::Printf(TEXT("Round %d   Mom %d - %d Kids"), State->Round.RoundNumber,
-            State->Round.MomWins, State->Round.KidsWins), Mid + 22 * Scale, 1.f, Cream);
-        Center(FString::Printf(TEXT("Back to the lobby in %d"), Seconds), Mid + 48 * Scale, .9f, Rose);
     }
     else if (LocalState->HouseRole == EHouseRole::Waiting)
     {
@@ -651,6 +1065,39 @@ void AHouseHUD::DrawSeeker(AHouseSeeker* Seeker, double ServerNow)
         {
             const float BounceY = FMath::Abs(FMath::Sin(Now * 10.f)) * 8.f * Scale;
             Text(TEXT("! PLAYPEN !"), Point.X - 48 * Scale, Point.Y - BounceY, 1.25f, Rose);
+        }
+    }
+
+    bool bSneezeBannerDrawn = false;
+    for (TActorIterator<AHouseSpot> It(GetWorld()); It; ++It)
+    {
+        if (It->HasActiveSneezeAlert(Now))
+        {
+            if (!bSneezeBannerDrawn)
+            {
+                bSneezeBannerDrawn = true;
+                const float ShakeX = FMath::Sin(Now * 36.f) * 4.f * Scale;
+                const FString SneezeAlert = TEXT("! SOMEONE SNEEZED NEARBY !");
+                float AlertW = 0.f, AlertH = 0.f;
+                GetTextSize(SneezeAlert, AlertW, AlertH, GEngine->GetMediumFont(), 1.15f * Scale);
+                DrawRect(Ink, MidX - AlertW * 0.5f - 16.f * Scale + ShakeX, 74.f * Scale, AlertW + 32.f * Scale, AlertH + 14.f * Scale);
+                Text(SneezeAlert, MidX - AlertW * 0.5f + ShakeX, 81.f * Scale, 1.15f, Rose);
+            }
+            FVector2D Point;
+            if (PlayerOwner->ProjectWorldLocationToScreen(It->GetActorLocation() + FVector(0, 0, 75), Point))
+            {
+                const float BounceY = FMath::Abs(FMath::Sin(Now * 12.f)) * 8.f * Scale;
+                Text(TEXT("! ACHOO !"), Point.X - 42 * Scale, Point.Y - BounceY, 1.25f, Rose);
+            }
+        }
+        else if (It->HasActiveBustedBanner(Now))
+        {
+            FVector2D Point;
+            if (PlayerOwner->ProjectWorldLocationToScreen(It->GetActorLocation() + FVector(0, 0, 88), Point))
+            {
+                const float BounceY = FMath::Abs(FMath::Sin(Now * 14.f)) * 9.f * Scale;
+                Text(TEXT("BUSTED!"), Point.X - 38 * Scale, Point.Y - BounceY, 1.35f, Yellow);
+            }
         }
     }
 

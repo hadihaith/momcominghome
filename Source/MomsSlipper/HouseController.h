@@ -4,6 +4,7 @@
 #include "HouseController.generated.h"
 
 class ACameraActor;
+class AHouseSpot;
 
 UCLASS()
 class AHouseController : public APlayerController
@@ -26,16 +27,25 @@ public:
     void LobbyLeave();
     void LobbySelect(int32 Index);
     void LobbyQuit();
+    void ResultsPlayAgain();
+    void ResultsReturnToLobby();
+    void ResultsToggleAutoRotateMom();
+    void ResultsToggleAutoReturn();
 
     void RequestStartRescue();
     void SubmitRescueInput(uint8 Note);
     void CancelRescue();
+    void RequestHideInteract(AHouseSpot* Spot);
+    void RequestMomCheckSpot(AHouseSpot* Spot);
+    bool IsPeeking() const { return bWasPeeking; }
 
 protected:
     virtual void SetupInputComponent() override;
 
 private:
     void UpdateLobbyCamera(float DeltaSeconds);
+    void UpdateVictoryCamera(float DeltaSeconds, bool bMomWon);
+    void UpdatePeekCamera(float DeltaSeconds, AHouseSpot& Spot);
     void StartVoice();
     void StopVoice();
 
@@ -46,6 +56,18 @@ private:
     void ServerAssignMom(int32 TargetPlayerId);
 
     UFUNCTION(Server, Reliable)
+    void ServerPlayAgain();
+
+    UFUNCTION(Server, Reliable)
+    void ServerReturnToLobby();
+
+    UFUNCTION(Server, Reliable)
+    void ServerToggleAutoRotateMom();
+
+    UFUNCTION(Server, Reliable)
+    void ServerToggleAutoReturn();
+
+    UFUNCTION(Server, Reliable)
     void ServerRequestStartRescue();
 
     UFUNCTION(Server, Reliable)
@@ -53,6 +75,15 @@ private:
 
     UFUNCTION(Server, Reliable)
     void ServerCancelRescue();
+
+    UFUNCTION(Server, Reliable)
+    void ServerRequestHideInteract(AHouseSpot* Spot);
+
+    UFUNCTION(Server, Reliable)
+    void ServerRequestMomCheckSpot(AHouseSpot* Spot);
+
+    UFUNCTION(Server, Reliable)
+    void ServerSetVoiceTalking(bool bTalking);
 
     UPROPERTY(Transient)
     TObjectPtr<ACameraActor> GlanceCamera;
@@ -69,9 +100,20 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<ACameraActor> LobbyCameraAnchor;
 
+    UPROPERTY(Transient)
+    TObjectPtr<ACameraActor> VictoryCamera;
+
+    UPROPERTY(Transient)
+    TObjectPtr<ACameraActor> PeekCamera;
+
     TWeakObjectPtr<ACameraActor> AppliedLobbyCameraAnchor;
+    TWeakObjectPtr<ACameraActor> AppliedVictoryCameraAnchor;
     TWeakObjectPtr<AActor> RequestedViewTarget;
+    TWeakObjectPtr<AHouseSpot> ActivePeekSpot;
+    FRotator PeekBaseRot = FRotator::ZeroRotator;
     FVector LobbyCameraOffset = FVector::ZeroVector;
     float LobbyCameraYaw = 0.f;
     double NextCameraSearch = 0.0;
+    double ResultsPhaseEnteredRealTime = -1.0;
+    bool bWasPeeking = false;
 };

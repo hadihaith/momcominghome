@@ -33,7 +33,8 @@ private:
         HideOrYeet,
         CarryBaby,
         DepositBaby,
-        MoveToPlaypen
+        MoveToPlaypen,
+        CheckSpot
     };
 
     struct FHudSnapshot
@@ -49,11 +50,13 @@ private:
         bool bDustySpot = false;
         uint8 DustPercent = 0;
         uint8 SneezeKey = 0;
+        float SneezeTimeRatio = 0.f;
         int32 CarrySecondsLeft = 0;
 
         bool bCanJump = false;
         bool bCanMantle = false;
         bool bIsCrouched = false;
+        bool bIsHiding = false;
         bool bIsRagdoll = false;
         bool bHasRoll = false;
         float RollCooldownRemaining = 0.f;
@@ -65,8 +68,10 @@ private:
         bool bMomSlipperReady = false;
         bool bMomSlipperInFlight = false;
         bool bMomCanInteract = false;
+        bool bMomCanCheckSpot = false;
         bool bMomCarrying = false;
         bool bMomStunned = false;
+        bool bMomCheckingSpot = false;
 
         bool bKeySpaceDown = false;
         bool bKeyCtrlDown = false;
@@ -88,6 +93,7 @@ private:
     TWeakObjectPtr<APawn> NearbyActionsPawn;
     TWeakObjectPtr<AHouseProp> NearbyProp;
     TWeakObjectPtr<AHouseSpot> NearbySpot;
+    TWeakObjectPtr<AHouseSpot> NearbyMomSpot;
     EHousePhase NearbyActionsPhase = EHousePhase::Lobby;
     double NextNearbyActionUpdate = 0.0;
     bool bNearbyMantle = false;

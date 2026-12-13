@@ -1,19 +1,27 @@
 #include "HouseSpot.h"
-#include "HouseHider.h"
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshActor.h"
-#include "EngineUtils.h"
+#include "HouseGameMode.h"
+#include "HouseGameState.h"
+#include "HouseHider.h"
+#include "HouseSeeker.h"
+#include "HouseSpotAnimatorComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Net/UnrealNetwork.h"
+#include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 
 AHouseSpot::AHouseSpot()
 {
-    PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.bCanEverTick = false;
     bReplicates = true;
+    bAlwaysRelevant = true;
+    SetNetDormancy(DORM_DormantAll);
+    SetNetUpdateFrequency(20.f);
+    SetMinNetUpdateFrequency(2.f);
 
     HitBox = CreateDefaultSubobject<UBoxComponent>(TEXT("Entrance"));
     SetRootComponent(HitBox);
@@ -27,6 +35,8 @@ AHouseSpot::AHouseSpot()
     Label->SetRelativeRotation(FRotator(0, 180, 0));
     Label->SetHorizontalAlignment(EHTA_Center);
     Label->SetWorldSize(30);
+
+    SpotAnimator = CreateDefaultSubobject<UHouseSpotAnimatorComponent>(TEXT("SpotAnimator"));
 
     static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereAsset(TEXT("/Engine/BasicShapes/Sphere"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> PuffMatAsset(TEXT("/Game/House/Materials/M_SkinSolid"));
@@ -82,35 +92,30 @@ void AHouseSpot::BeginPlay()
             }
         }
     }
-
-    ShakingProps.Empty();
-    const FVector SpotLoc = GetActorLocation();
-    for (TActorIterator<AStaticMeshActor> It(GetWorld()); It; ++It)
+    if (SpotAnimator)
     {
-        AStaticMeshActor* MeshActor = *It;
-        UStaticMeshComponent* Comp = MeshActor ? MeshActor->GetStaticMeshComponent() : nullptr;
-        if (!Comp || Comp->Mobility != EComponentMobility::Movable)
-        {
-            continue;
-        }
-        if (FVector::DistSquared(SpotLoc, MeshActor->GetActorLocation()) <= FMath::Square(380.f))
-        {
-            FShakingProp Prop;
-            Prop.Actor = MeshActor;
-            Prop.BaseLoc = MeshActor->GetActorLocation();
-            Prop.BaseRot = MeshActor->GetActorRotation();
-            Prop.PhaseOffset = ShakingProps.Num() * 0.45f;
-            ShakingProps.Add(Prop);
-        }
+        SpotAnimator->InitializeVisuals(*this);
     }
 }
 
-void AHouseSpot::SetOccupant(AHouseHider* Hider)
+void AHouseSpot::EndPlay(EEndPlayReason::Type Reason)
 {
-    if (HasAuthority())
+    if (GetWorld())
     {
-        Occupant = Hider;
+        GetWorldTimerManager().ClearAllTimersForObject(this);
     }
+    Super::EndPlay(Reason);
+}
+
+double AHouseSpot::ServerNow() const
+{
+    const AHouseGameState* State = GetWorld() ? GetWorld()->GetGameState<AHouseGameState>() : nullptr;
+    return State ? State->GetServerWorldTimeSeconds() : (GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+}
+
+EHidingSpotArchetype AHouseSpot::GetResolvedArchetype() const
+{
+    return UHouseSpotAnimatorComponent::ResolveArchetype(SpotName, GetActorNameOrLabel(), Archetype);
 }
 
 FVector AHouseSpot::GetExitLocation() const
@@ -118,91 +123,555 @@ FVector AHouseSpot::GetExitLocation() const
     return GetActorTransform().TransformPosition(ExitOffset);
 }
 
+FVector AHouseSpot::GetOutwardDirection() const
+{
+    const FVector Dir = (GetExitLocation() - GetActorLocation()).GetSafeNormal2D();
+    return Dir.IsNearlyZero() ? -GetActorForwardVector().GetSafeNormal2D() : Dir;
+}
+
+FVector AHouseSpot::GetHiddenPoseLocation() const
+{
+    const FVector Extent = HitBox ? HitBox->GetUnscaledBoxExtent() : FVector(22.f, 80.f, 65.f);
+    return GetActorLocation() + FVector(0.0, 0.0, -Extent.Z + 54.0);
+}
+
+FRotator AHouseSpot::GetHiddenPoseRotation() const
+{
+    return GetOutwardDirection().Rotation();
+}
+
+FTransform AHouseSpot::GetPeekCameraTransform() const
+{
+    const FVector Outward = GetOutwardDirection();
+    const FRotator Facing = Outward.Rotation();
+    const FVector Extent = HitBox ? HitBox->GetUnscaledBoxExtent() : FVector(22.f, 80.f, 65.f);
+    const EHidingSpotArchetype Kind = GetResolvedArchetype();
+
+    double HeightOffset = 10.0;
+    if (Kind == EHidingSpotArchetype::LiftLid)
+    {
+        HeightOffset = Extent.Z * 0.42;
+    }
+    else if (Kind == EHidingSpotArchetype::UnderCover)
+    {
+        HeightOffset = -Extent.Z * 0.22;
+    }
+
+    const FVector Anchor = GetActorLocation() + FVector(0.0, 0.0, HeightOffset);
+    const FVector Desired = Anchor + Outward * (Extent.X + 20.0);
+    if (!GetWorld())
+    {
+        return FTransform(Facing, Desired);
+    }
+
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(HousePeekCamera), false, this);
+    if (IsValid(RepState.Occupant))
+    {
+        Query.AddIgnoredActor(RepState.Occupant.Get());
+    }
+    const FVector ExitAir = GetExitLocation() + FVector(0.0, 0.0, FMath::Max(24.0, Extent.Z * 0.45));
+    FHitResult Hit;
+    if (!GetWorld()->LineTraceSingleByChannel(Hit, ExitAir, Desired, ECC_Visibility, Query) ||
+        Hit.GetActor() == this)
+    {
+        return FTransform(Facing, Desired);
+    }
+    const FVector BackedOff = Hit.ImpactPoint + Outward * 14.0;
+    return FTransform(Facing, BackedOff);
+}
+
+bool AHouseSpot::IsDoorVisuallyOpen() const
+{
+    return RepState.State == EHidingSpotState::Entering ||
+        RepState.State == EHidingSpotState::Exiting ||
+        RepState.State == EHidingSpotState::FlushedOpen ||
+        IsValid(RepState.CheckingSeeker);
+}
+
+bool AHouseSpot::HasActiveSneezeAlert(double LocalNow) const
+{
+    return SneezeAlertUntil > LocalNow;
+}
+
+bool AHouseSpot::HasActiveBustedBanner(double LocalNow) const
+{
+    return BustedBannerUntil > LocalNow;
+}
+
+void AHouseSpot::SetOccupant(AHouseHider* Hider)
+{
+    if (!HasAuthority())
+    {
+        return;
+    }
+    if (Hider)
+    {
+        RepState.Occupant = Hider;
+        RepState.State = EHidingSpotState::Occupied;
+        RepState.StateStartedAt = ServerNow();
+        RepState.StateEndsAt = 0.0;
+        OnRep_SpotState();
+        FlushSpotNet();
+    }
+    else
+    {
+        ClearOccupantImmediate();
+    }
+}
+
+bool AHouseSpot::CanEnter(const AHouseHider& Hider) const
+{
+    return Hider.Detention == EHouseDetention::Free &&
+        RepState.State == EHidingSpotState::Empty &&
+        !IsValid(RepState.Occupant) &&
+        !IsValid(RepState.CheckingSeeker);
+}
+
+bool AHouseSpot::CanManualCheck(const AHouseSeeker& Seeker) const
+{
+    return Seeker.DetentionCheckAllowed() &&
+        RepState.State != EHidingSpotState::Exiting &&
+        RepState.State != EHidingSpotState::FlushedOpen &&
+        RepState.State != EHidingSpotState::CheckedEmpty &&
+        !IsValid(RepState.CheckingSeeker);
+}
+
+bool AHouseSpot::BeginEnter(AHouseHider& Hider)
+{
+    if (!HasAuthority() || !CanEnter(Hider) || !GetWorld())
+    {
+        return false;
+    }
+    GetWorldTimerManager().ClearTimer(StateTimer);
+    const double Now = ServerNow();
+    RepState.State = EHidingSpotState::Entering;
+    RepState.LastEvent = EHidingSpotEvent::Enter;
+    RepState.Occupant = &Hider;
+    RepState.CheckingSeeker = nullptr;
+    RepState.bOccupantTalking = false;
+    RepState.StateStartedAt = Now;
+    RepState.StateEndsAt = Now + HouseHidingTiming::EnterDuration;
+    ++RepState.EventId;
+    OnRep_SpotState();
+    FlushSpotNet();
+
+    TWeakObjectPtr<AHouseHider> Expected(&Hider);
+    GetWorldTimerManager().SetTimer(StateTimer, [this, Expected]()
+    {
+        FinishEnter(Expected.Get());
+    }, HouseHidingTiming::EnterDuration, false);
+    return true;
+}
+
+void AHouseSpot::FinishEnter(AHouseHider* Expected)
+{
+    if (!HasAuthority() || RepState.State != EHidingSpotState::Entering)
+    {
+        return;
+    }
+    if (Expected && RepState.Occupant.Get() != Expected)
+    {
+        return;
+    }
+    if (!IsValid(RepState.Occupant) || RepState.Occupant->Detention != EHouseDetention::Free)
+    {
+        ClearOccupantImmediate();
+        return;
+    }
+    RepState.State = EHidingSpotState::Occupied;
+    RepState.LastEvent = EHidingSpotEvent::None;
+    RepState.StateStartedAt = ServerNow();
+    RepState.StateEndsAt = 0.0;
+    OnRep_SpotState();
+    FlushSpotNet();
+}
+
+bool AHouseSpot::BeginExit(AHouseHider& Hider)
+{
+    if (!HasAuthority() || RepState.Occupant.Get() != &Hider || !GetWorld())
+    {
+        return false;
+    }
+    if (RepState.State != EHidingSpotState::Entering && RepState.State != EHidingSpotState::Occupied)
+    {
+        return false;
+    }
+    GetWorldTimerManager().ClearTimer(StateTimer);
+    const double Now = ServerNow();
+    RepState.State = EHidingSpotState::Exiting;
+    RepState.LastEvent = EHidingSpotEvent::Exit;
+    RepState.bOccupantTalking = false;
+    RepState.StateStartedAt = Now;
+    RepState.StateEndsAt = Now + HouseHidingTiming::ExitDuration;
+    ++RepState.EventId;
+    OnRep_SpotState();
+    FlushSpotNet();
+
+    TWeakObjectPtr<AHouseHider> Expected(&Hider);
+    GetWorldTimerManager().SetTimer(StateTimer, [this, Expected]()
+    {
+        FinishExit(Expected.Get());
+    }, HouseHidingTiming::ExitDuration, false);
+    return true;
+}
+
+void AHouseSpot::FinishExit(AHouseHider* Expected)
+{
+    if (!HasAuthority() || RepState.State != EHidingSpotState::Exiting)
+    {
+        return;
+    }
+    if (Expected && RepState.Occupant.Get() != Expected)
+    {
+        return;
+    }
+    RepState.State = EHidingSpotState::Empty;
+    RepState.LastEvent = EHidingSpotEvent::None;
+    RepState.Occupant = nullptr;
+    RepState.CheckingSeeker = nullptr;
+    RepState.bOccupantTalking = false;
+    RepState.StateStartedAt = ServerNow();
+    RepState.StateEndsAt = 0.0;
+    OnRep_SpotState();
+    FlushSpotNet();
+}
+
+bool AHouseSpot::BeginManualCheck(AHouseSeeker& Seeker)
+{
+    if (!HasAuthority() || IsValid(RepState.CheckingSeeker) || !GetWorld())
+    {
+        return false;
+    }
+    if (RepState.State == EHidingSpotState::Exiting || RepState.State == EHidingSpotState::FlushedOpen ||
+        RepState.State == EHidingSpotState::CheckedEmpty)
+    {
+        return false;
+    }
+    RepState.CheckingSeeker = &Seeker;
+    RepState.LastEvent = EHidingSpotEvent::MomCheckStart;
+    ++RepState.EventId;
+    Seeker.BeginSpotCheck(*this, HouseHidingTiming::MomCheckWindup);
+    OnRep_SpotState();
+    FlushSpotNet();
+
+    GetWorldTimerManager().ClearTimer(CheckTimer);
+    GetWorldTimerManager().SetTimer(CheckTimer, this, &ThisClass::ResolveManualCheck,
+        HouseHidingTiming::MomCheckWindup, false);
+    return true;
+}
+
+void AHouseSpot::ResolveManualCheck()
+{
+    if (!HasAuthority())
+    {
+        return;
+    }
+    AHouseSeeker* Seeker = RepState.CheckingSeeker.Get();
+    AHouseHider* Hider = RepState.Occupant.Get();
+    RepState.CheckingSeeker = nullptr;
+
+    if (IsValid(Hider) && Hider->HideSpot == this && Hider->Detention == EHouseDetention::Free)
+    {
+        GetWorldTimerManager().ClearTimer(StateTimer);
+        const double Now = ServerNow();
+        RepState.State = EHidingSpotState::FlushedOpen;
+        RepState.LastEvent = EHidingSpotEvent::FlushedManual;
+        RepState.Occupant = nullptr;
+        RepState.bOccupantTalking = false;
+        RepState.StateStartedAt = Now;
+        RepState.StateEndsAt = Now + HouseHidingTiming::FlushedOpenDuration;
+        ++RepState.EventId;
+        OnRep_SpotState();
+        FlushSpotNet();
+
+        if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
+        {
+            Mode->CatchFromSpot(Hider, *this, false);
+        }
+        else
+        {
+            Hider->FlushFromSpot(*this, false);
+        }
+
+        if (GetWorld())
+        {
+            GetWorldTimerManager().SetTimer(StateTimer, this, &ThisClass::FinishFlushedOpen,
+                HouseHidingTiming::FlushedOpenDuration, false);
+        }
+        return;
+    }
+
+    const double Now = ServerNow();
+    if (RepState.State == EHidingSpotState::Empty || !IsValid(Hider))
+    {
+        RepState.Occupant = nullptr;
+        RepState.State = EHidingSpotState::CheckedEmpty;
+        RepState.LastEvent = EHidingSpotEvent::MomCheckEmpty;
+        RepState.bOccupantTalking = false;
+        RepState.StateStartedAt = Now;
+        RepState.StateEndsAt = Now + HouseHidingTiming::EmptyCheckFlashDuration;
+        ++RepState.EventId;
+        OnRep_SpotState();
+        FlushSpotNet();
+
+        if (GetWorld())
+        {
+            GetWorldTimerManager().SetTimer(StateTimer, this, &ThisClass::FinishCheckedEmpty,
+                HouseHidingTiming::EmptyCheckFlashDuration, false);
+        }
+    }
+    if (IsValid(Seeker))
+    {
+        Seeker->BeginSpotCheckRecovery(HouseHidingTiming::MomCheckEmptyRecovery);
+    }
+}
+
+bool AHouseSpot::HandleSlipperImpact(const FVector& ImpactPoint)
+{
+    if (!HasAuthority())
+    {
+        return false;
+    }
+    GetWorldTimerManager().ClearTimer(CheckTimer);
+    RepState.CheckingSeeker = nullptr;
+
+    AHouseHider* Hider = RepState.Occupant.Get();
+    if (IsValid(Hider) && Hider->HideSpot == this && Hider->Detention == EHouseDetention::Free)
+    {
+        const FHouseSpotRepState PriorState = RepState;
+        RepState.Occupant = nullptr;
+        bool bCaught = false;
+        if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
+        {
+            bCaught = Mode->CatchFromSpot(Hider, *this, true);
+        }
+        else
+        {
+            bCaught = Hider->FlushFromSpot(*this, true);
+        }
+
+        if (bCaught)
+        {
+            GetWorldTimerManager().ClearTimer(StateTimer);
+            const double Now = ServerNow();
+            RepState.State = EHidingSpotState::FlushedOpen;
+            RepState.LastEvent = EHidingSpotEvent::FlushedSlipper;
+            RepState.Occupant = nullptr;
+            RepState.bOccupantTalking = false;
+            RepState.StateStartedAt = Now;
+            RepState.StateEndsAt = Now + HouseHidingTiming::FlushedOpenDuration;
+            ++RepState.EventId;
+            OnRep_SpotState();
+            FlushSpotNet();
+
+            if (GetWorld())
+            {
+                GetWorldTimerManager().SetTimer(StateTimer, this, &ThisClass::FinishFlushedOpen,
+                    HouseHidingTiming::FlushedOpenDuration, false);
+            }
+            return true;
+        }
+        RepState = PriorState;
+    }
+
+    if (RepState.State == EHidingSpotState::Empty)
+    {
+        GetWorldTimerManager().ClearTimer(StateTimer);
+        const double Now = ServerNow();
+        RepState.State = EHidingSpotState::CheckedEmpty;
+        RepState.LastEvent = EHidingSpotEvent::MomCheckEmpty;
+        RepState.StateStartedAt = Now;
+        RepState.StateEndsAt = Now + HouseHidingTiming::EmptyCheckFlashDuration;
+        ++RepState.EventId;
+        OnRep_SpotState();
+        FlushSpotNet();
+
+        if (GetWorld())
+        {
+            GetWorldTimerManager().SetTimer(StateTimer, this, &ThisClass::FinishCheckedEmpty,
+                HouseHidingTiming::EmptyCheckFlashDuration, false);
+        }
+    }
+    return false;
+}
+
+void AHouseSpot::FinishFlushedOpen()
+{
+    if (!HasAuthority() || RepState.State != EHidingSpotState::FlushedOpen)
+    {
+        return;
+    }
+    RepState.State = EHidingSpotState::Empty;
+    RepState.LastEvent = EHidingSpotEvent::None;
+    RepState.StateStartedAt = ServerNow();
+    RepState.StateEndsAt = 0.0;
+    OnRep_SpotState();
+    FlushSpotNet();
+}
+
+void AHouseSpot::FinishCheckedEmpty()
+{
+    if (!HasAuthority() || RepState.State != EHidingSpotState::CheckedEmpty)
+    {
+        return;
+    }
+    RepState.State = EHidingSpotState::Empty;
+    RepState.LastEvent = EHidingSpotEvent::None;
+    RepState.StateStartedAt = ServerNow();
+    RepState.StateEndsAt = 0.0;
+    OnRep_SpotState();
+    FlushSpotNet();
+}
+
+void AHouseSpot::NotifySneeze(bool bSuppressed)
+{
+    if (!HasAuthority())
+    {
+        return;
+    }
+    RepState.LastEvent = bSuppressed ? EHidingSpotEvent::SneezeSuppress : EHidingSpotEvent::SneezeFail;
+    ++RepState.EventId;
+    OnRep_SpotState();
+    FlushSpotNet();
+}
+
+void AHouseSpot::NotifyRestlessTell()
+{
+    if (!HasAuthority() || RepState.State != EHidingSpotState::Occupied)
+    {
+        return;
+    }
+    RepState.LastEvent = EHidingSpotEvent::RestlessTell;
+    ++RepState.EventId;
+    OnRep_SpotState();
+    FlushSpotNet();
+}
+
+void AHouseSpot::SetOccupantTalking(bool bTalking)
+{
+    if (!HasAuthority() || RepState.bOccupantTalking == bTalking)
+    {
+        return;
+    }
+    RepState.bOccupantTalking = bTalking;
+    OnRep_SpotState();
+    FlushSpotNet();
+}
+
+void AHouseSpot::ClearOccupantImmediate(AHouseHider* Expected)
+{
+    if (!HasAuthority())
+    {
+        return;
+    }
+    if (Expected && RepState.Occupant.Get() != Expected)
+    {
+        return;
+    }
+    GetWorldTimerManager().ClearTimer(StateTimer);
+    RepState.Occupant = nullptr;
+    RepState.bOccupantTalking = false;
+    if (RepState.State == EHidingSpotState::Entering || RepState.State == EHidingSpotState::Occupied ||
+        RepState.State == EHidingSpotState::Exiting)
+    {
+        RepState.State = EHidingSpotState::Empty;
+        RepState.LastEvent = EHidingSpotEvent::None;
+        RepState.StateStartedAt = ServerNow();
+        RepState.StateEndsAt = 0.0;
+    }
+    OnRep_SpotState();
+    FlushSpotNet();
+}
+
+void AHouseSpot::ClearCheckingSeeker(AHouseSeeker* Expected)
+{
+    if (!HasAuthority() || (Expected && RepState.CheckingSeeker.Get() != Expected))
+    {
+        return;
+    }
+    GetWorldTimerManager().ClearTimer(CheckTimer);
+    RepState.CheckingSeeker = nullptr;
+    OnRep_SpotState();
+    FlushSpotNet();
+}
+
+void AHouseSpot::ResetForNewRound()
+{
+    if (!HasAuthority())
+    {
+        return;
+    }
+    if (GetWorld())
+    {
+        GetWorldTimerManager().ClearTimer(StateTimer);
+        GetWorldTimerManager().ClearTimer(CheckTimer);
+    }
+    RepState = FHouseSpotRepState();
+    LastProcessedEventId = 0;
+    SneezeAlertUntil = 0.0;
+    BustedBannerUntil = 0.0;
+    if (SpotAnimator)
+    {
+        SpotAnimator->ResetVisuals();
+    }
+    FlushSpotNet();
+}
+
+void AHouseSpot::FlushSpotNet()
+{
+    FlushNetDormancy();
+    ForceNetUpdate();
+}
+
 void AHouseSpot::TriggerShake(float Intensity, float Duration)
 {
     if (HasAuthority())
     {
-        MulticastTriggerShake(Intensity, Duration);
+        NotifySneeze(false);
+    }
+    else if (SpotAnimator)
+    {
+        SpotAnimator->TriggerLegacyShake(Intensity, Duration);
     }
 }
 
-void AHouseSpot::MulticastTriggerShake_Implementation(float Intensity, float Duration)
+void AHouseSpot::OnRep_SpotState()
 {
-    if (GetNetMode() == NM_DedicatedServer)
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    if (RepState.EventId != LastProcessedEventId)
     {
-        return;
+        LastProcessedEventId = RepState.EventId;
+        if (RepState.LastEvent == EHidingSpotEvent::SneezeFail)
+        {
+            SneezeAlertUntil = Now + HouseHidingTiming::SneezeAlertDuration;
+        }
+        else if (RepState.LastEvent == EHidingSpotEvent::FlushedSlipper ||
+                 RepState.LastEvent == EHidingSpotEvent::FlushedManual)
+        {
+            BustedBannerUntil = Now + HouseHidingTiming::BustedBannerDuration;
+        }
+        if (SpotAnimator)
+        {
+            SpotAnimator->HandleSpotEvent(RepState.State, RepState.LastEvent, RepState.bOccupantTalking);
+        }
     }
-    ShakeIntensity = FMath::Max(ShakeIntensity * (ShakeRemaining > 0.f ? 0.5f : 0.f), Intensity);
-    ShakeDuration = FMath::Max(0.15f, Duration);
-    ShakeRemaining = ShakeDuration;
+    else if (SpotAnimator)
+    {
+        SpotAnimator->SetVoiceActive(RepState.bOccupantTalking);
+        if (RepState.State == EHidingSpotState::Empty)
+        {
+            SpotAnimator->HandleSpotEvent(RepState.State, EHidingSpotEvent::None, false);
+        }
+    }
+
+    if (AHouseHider* Hider = RepState.Occupant.Get())
+    {
+        Hider->SyncHiddenVisibility();
+    }
 }
 
-void AHouseSpot::Tick(float DeltaSeconds)
+void AHouseSpot::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
-    Super::Tick(DeltaSeconds);
-    if (ShakeRemaining <= 0.f || GetNetMode() == NM_DedicatedServer)
-    {
-        return;
-    }
-
-    ShakeRemaining = FMath::Max(0.f, ShakeRemaining - DeltaSeconds);
-    const float Alpha = ShakeRemaining / FMath::Max(0.01f, ShakeDuration);
-    const float Progress = 1.f - Alpha;
-    const float Elapsed = ShakeDuration - ShakeRemaining;
-
-    if (ShakeRemaining <= 0.f)
-    {
-        Label->SetRelativeLocation(BaseLabelLocation);
-        for (const FShakingProp& Prop : ShakingProps)
-        {
-            if (AActor* Target = Prop.Actor.Get())
-            {
-                Target->SetActorLocationAndRotation(Prop.BaseLoc, Prop.BaseRot);
-            }
-        }
-        for (UStaticMeshComponent* Puff : RustlePuffs)
-        {
-            if (Puff)
-            {
-                Puff->SetVisibility(false);
-            }
-        }
-        ShakeIntensity = 1.f;
-        return;
-    }
-
-    Label->SetRelativeLocation(BaseLabelLocation + FVector(
-        FMath::Sin(Elapsed * 48.f) * 6.f * ShakeIntensity * Alpha,
-        FMath::Cos(Elapsed * 39.f) * 8.f * ShakeIntensity * Alpha,
-        FMath::Abs(FMath::Sin(Elapsed * 32.f)) * 4.f * Alpha));
-
-    for (const FShakingProp& Prop : ShakingProps)
-    {
-        if (AActor* Target = Prop.Actor.Get())
-        {
-            const float S = FMath::Sin(Elapsed * 42.f + Prop.PhaseOffset);
-            const float C = FMath::Cos(Elapsed * 36.f + Prop.PhaseOffset);
-            Target->SetActorLocationAndRotation(
-                Prop.BaseLoc + FVector(S * 10.f * ShakeIntensity * Alpha, C * 10.f * ShakeIntensity * Alpha, FMath::Abs(S) * 4.f * ShakeIntensity * Alpha),
-                Prop.BaseRot + FRotator(S * 4.5f * ShakeIntensity * Alpha, C * 2.5f * ShakeIntensity * Alpha, C * 4.5f * ShakeIntensity * Alpha));
-        }
-    }
-
-    const FVector BaseExitDir = (GetExitLocation() - GetActorLocation()).GetSafeNormal2D();
-    for (int32 i = 0; i < RustlePuffs.Num(); ++i)
-    {
-        UStaticMeshComponent* Puff = RustlePuffs[i];
-        if (!Puff)
-        {
-            continue;
-        }
-        const float AngleDeg = (i - 2) * 32.f;
-        const FVector Dir = BaseExitDir.RotateAngleAxis(AngleDeg, FVector::UpVector);
-        const FVector WorldPos = GetActorLocation() + Dir * (40.f + 135.f * Progress * ShakeIntensity)
-            + FVector(0.f, 0.f, 15.f + FMath::Sin(Progress * PI) * 55.f + (i % 2) * 18.f);
-        const float PuffScale = FMath::Sin(Progress * PI) * (0.34f + 0.08f * (i % 2)) * FMath::Clamp(ShakeIntensity, 0.7f, 1.4f);
-        Puff->SetWorldLocation(WorldPos);
-        Puff->SetWorldScale3D(FVector(FMath::Max(0.02f, PuffScale)));
-        Puff->SetVisibility(PuffScale > 0.03f);
-    }
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(AHouseSpot, RepState);
 }

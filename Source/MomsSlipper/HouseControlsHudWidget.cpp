@@ -137,7 +137,7 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildPromptZone()
                             {
                                 return (Snap.Prompt == EPromptType::HideSpot || Snap.Prompt == EPromptType::ExitSpot ||
                                         Snap.Prompt == EPromptType::HideOrYeet || Snap.Prompt == EPromptType::CarryBaby ||
-                                        Snap.Prompt == EPromptType::DepositBaby)
+                                        Snap.Prompt == EPromptType::DepositBaby || Snap.Prompt == EPromptType::CheckSpot)
                                     ? EVisibility::Visible : EVisibility::Collapsed;
                             })
                             + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 9, 0)
@@ -156,12 +156,16 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildPromptZone()
                                         {
                                         case EPromptType::ExitSpot:
                                             return Snap.SpotName.IsEmpty()
-                                                ? FText::FromString(TEXT("EXIT"))
-                                                : FText::FromString(FString::Printf(TEXT("EXIT  •  %s"), *Snap.SpotName.ToUpper()));
+                                                ? FText::FromString(TEXT("EXIT  •  MOUSE TO PEEK"))
+                                                : FText::FromString(FString::Printf(TEXT("EXIT  •  %s  •  PEEK"), *Snap.SpotName.ToUpper()));
                                         case EPromptType::CarryBaby:
                                             return FText::FromString(TEXT("CARRY BABY"));
                                         case EPromptType::DepositBaby:
                                             return FText::FromString(FString::Printf(TEXT("PUT IN PLAYPEN  (%ds)"), Snap.CarrySecondsLeft));
+                                        case EPromptType::CheckSpot:
+                                            return Snap.SpotName.IsEmpty()
+                                                ? FText::FromString(TEXT("CHECK"))
+                                                : FText::FromString(FString::Printf(TEXT("CHECK  •  %s"), *Snap.SpotName.ToUpper()));
                                         default:
                                             return Snap.SpotName.IsEmpty()
                                                 ? FText::FromString(TEXT("HIDE"))
@@ -278,15 +282,28 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildPromptZone()
                                 + SHorizontalBox::Slot()
                                 .FillWidth(TAttribute<float>::CreateLambda([this]
                                 {
-                                    return FMath::Max(0.0001f, Snap.DustPercent / 100.f);
+                                    const float Ratio = Snap.Prompt == EPromptType::SneezeSuppress
+                                        ? Snap.SneezeTimeRatio
+                                        : (Snap.DustPercent / 100.f);
+                                    return FMath::Max(0.0001f, Ratio);
                                 }))
                                 [
-                                    SNew(SBorder).BorderImage(White).BorderBackgroundColor(HudRose)
+                                    SNew(SBorder)
+                                    .BorderImage(White)
+                                    .BorderBackgroundColor_Lambda([this]
+                                    {
+                                        return Snap.Prompt == EPromptType::SneezeSuppress
+                                            ? FMath::Lerp(HudGold, HudRose, UrgencyPulse)
+                                            : HudRose;
+                                    })
                                 ]
                                 + SHorizontalBox::Slot()
                                 .FillWidth(TAttribute<float>::CreateLambda([this]
                                 {
-                                    return FMath::Max(0.0001f, 1.f - Snap.DustPercent / 100.f);
+                                    const float Ratio = Snap.Prompt == EPromptType::SneezeSuppress
+                                        ? Snap.SneezeTimeRatio
+                                        : (Snap.DustPercent / 100.f);
+                                    return FMath::Max(0.0001f, 1.f - Ratio);
                                 }))
                                 [SNew(SSpacer)]
                             ]
@@ -374,7 +391,8 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
                                     return Snap.bIsCrouched ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Neutral;
                                 }),
                                 TAttribute<bool>::CreateLambda([this] { return Snap.bKeyCtrlDown; }),
-                                AlwaysAvail, ZeroFloat, ZeroFloat)
+                                TAttribute<bool>::CreateLambda([this] { return Snap.bIsHiding; }),
+                                ZeroFloat, ZeroFloat)
                         ]
                         + SHorizontalBox::Slot().AutoWidth()
                         [
@@ -382,10 +400,10 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
                                 FText::FromString(TEXT("ROLL")),
                                 TAttribute<EHouseKeycapStyle>::CreateLambda([this]
                                 {
-                                    return Snap.RollCooldownRemaining > 0.f ? EHouseKeycapStyle::Muted : EHouseKeycapStyle::Neutral;
+                                    return (Snap.bIsHiding || Snap.RollCooldownRemaining > 0.f) ? EHouseKeycapStyle::Muted : EHouseKeycapStyle::Neutral;
                                 }),
                                 TAttribute<bool>::CreateLambda([this] { return Snap.bKeyCDown; }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.RollCooldownRemaining > 0.f; }),
+                                TAttribute<bool>::CreateLambda([this] { return Snap.bIsHiding || Snap.RollCooldownRemaining > 0.f; }),
                                 TAttribute<float>::CreateLambda([this] { return Snap.RollCooldownRatio; }),
                                 TAttribute<float>::CreateLambda([this] { return Snap.RollCooldownRemaining; }))
                         ]
@@ -395,10 +413,11 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
                                 FText::FromString(TEXT("FAINT")),
                                 TAttribute<EHouseKeycapStyle>::CreateLambda([this]
                                 {
+                                    if (Snap.bIsHiding) { return EHouseKeycapStyle::Muted; }
                                     return Snap.bIsRagdoll ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Neutral;
                                 }),
                                 TAttribute<bool>::CreateLambda([this] { return Snap.bKeyRDown; }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.RagdollCooldownRemaining > 0.f; }),
+                                TAttribute<bool>::CreateLambda([this] { return Snap.bIsHiding || Snap.RagdollCooldownRemaining > 0.f; }),
                                 TAttribute<float>::CreateLambda([this] { return Snap.RagdollCooldownRatio; }),
                                 TAttribute<float>::CreateLambda([this] { return Snap.RagdollCooldownRemaining; }))
                         ]
@@ -451,7 +470,11 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
                             DockTile(TEXT("E"), EHouseMouseButton::None,
                                 TAttribute<FText>::CreateLambda([this]
                                 {
-                                    return FText::FromString(Snap.bMomCarrying ? TEXT("DEPOSIT") : TEXT("CARRY"));
+                                    if (Snap.bMomCarrying)
+                                    {
+                                        return FText::FromString(TEXT("DEPOSIT"));
+                                    }
+                                    return FText::FromString(Snap.bMomCanCheckSpot ? TEXT("CHECK") : TEXT("CARRY"));
                                 }),
                                 TAttribute<EHouseKeycapStyle>::CreateLambda([this]
                                 {
@@ -467,10 +490,10 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
                                 FText::FromString(TEXT("JUMP")),
                                 TAttribute<EHouseKeycapStyle>::CreateLambda([this]
                                 {
-                                    return Snap.bMomStunned ? EHouseKeycapStyle::Muted : EHouseKeycapStyle::Neutral;
+                                    return (Snap.bMomStunned || Snap.bMomCheckingSpot) ? EHouseKeycapStyle::Muted : EHouseKeycapStyle::Neutral;
                                 }),
                                 TAttribute<bool>::CreateLambda([this] { return Snap.bKeySpaceDown; }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bMomStunned; }),
+                                TAttribute<bool>::CreateLambda([this] { return Snap.bMomStunned || Snap.bMomCheckingSpot; }),
                                 ZeroFloat, ZeroFloat)
                         ]
                         + SHorizontalBox::Slot().AutoWidth()
@@ -530,6 +553,7 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
         NextNearbyActionUpdate = InCurrentTime + .08;
         NearbyProp.Reset();
         NearbySpot.Reset();
+        NearbyMomSpot.Reset();
         bNearbyMantle = false;
         bNearbyPlaypen = false;
         bNearbyDownedKid = false;
@@ -564,7 +588,8 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
         }
 
         Snap.bHasDock = true;
-        Snap.bCanJump = Hider->CanJump();
+        Snap.bIsHiding = (Hider->HideSpot != nullptr);
+        Snap.bCanJump = !Snap.bIsHiding && Hider->CanJump();
         Snap.bIsCrouched = Hider->bIsCrouched;
         Snap.bIsRagdoll = Hider->bRagdoll;
         Snap.RollCooldownRemaining = Hider->GetDodgeRollCooldownRemaining();
@@ -573,7 +598,7 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
         Snap.RagdollCooldownRatio = FMath::Clamp(Snap.RagdollCooldownRemaining / 0.45f, 0.f, 1.f);
 
         const bool bCanProbe = !Hider->bRagdoll && !Hider->HideSpot;
-        Snap.bYeetAvailablePhase = Phase == EHousePhase::Chaos && !Hider->bUsedSabotage;
+        Snap.bYeetAvailablePhase = Phase == EHousePhase::Chaos && !Hider->bUsedSabotage && !Snap.bIsHiding;
         if (bRefreshNearby && bCanProbe)
         {
             bNearbyMantle = Hider->CanMantleNow();
@@ -600,6 +625,10 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
             Snap.bDustySpot = Hider->HideSpot->bDusty;
             Snap.DustPercent = Hider->DustPercent;
             Snap.SneezeKey = Hider->SneezeKey;
+            const double ServerNow = GameState->GetServerWorldTimeSeconds();
+            Snap.SneezeTimeRatio = Snap.SneezeKey != 0
+                ? FMath::Clamp(static_cast<float>((Hider->SneezeDeadline - ServerNow) / 1.8), 0.f, 1.f)
+                : 0.f;
             Snap.Prompt = (Hider->HideSpot->bDusty && Hider->SneezeKey != 0)
                 ? EPromptType::SneezeSuppress : EPromptType::ExitSpot;
         }
@@ -642,26 +671,36 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
         Snap.bMom = true;
         Snap.bHasDock = true;
         Snap.bMomStunned = (Seeker->StunnedUntil > ServerNow);
+        Snap.bMomCheckingSpot = (Seeker->CheckBusyUntil > ServerNow);
         Snap.bMomSlipperInFlight = (Seeker->Slipper && Seeker->Slipper->bInFlight);
         Snap.bMomCarrying = (Seeker->CarriedKid != nullptr);
-        Snap.bMomSlipperReady = !Snap.bMomStunned && !Snap.bMomCarrying && Seeker->Slipper && !Seeker->Slipper->bInFlight;
+        Snap.bMomSlipperReady = !Snap.bMomStunned && !Snap.bMomCheckingSpot && !Snap.bMomCarrying && Seeker->Slipper && !Seeker->Slipper->bInFlight;
 
         if (bRefreshNearby || Snap.bMomCarrying != bWasCarrying)
         {
             bNearbyPlaypen = Snap.bMomCarrying && AHouseCage::FindReachable(*Seeker);
-            bNearbyDownedKid = !Snap.bMomCarrying && !Snap.bMomStunned && Seeker->FindDownedKid();
+            bNearbyDownedKid = !Snap.bMomCarrying && !Snap.bMomStunned && !Snap.bMomCheckingSpot && Seeker->FindDownedKid();
+            NearbyMomSpot = (!Snap.bMomCarrying && !Snap.bMomStunned && !Snap.bMomCheckingSpot && !bNearbyDownedKid)
+                ? Seeker->FindNearbySpot() : nullptr;
             bWasCarrying = Snap.bMomCarrying;
         }
         if (Seeker->CarriedKid)
         {
-            Snap.bMomCanInteract = bNearbyPlaypen && !Snap.bMomStunned;
+            Snap.bMomCanInteract = bNearbyPlaypen && !Snap.bMomStunned && !Snap.bMomCheckingSpot;
             Snap.CarrySecondsLeft = FMath::Max(0, FMath::CeilToInt(Seeker->CarriedKid->KnockdownEndsAt - ServerNow));
             Snap.Prompt = bNearbyPlaypen ? EPromptType::DepositBaby : EPromptType::MoveToPlaypen;
         }
-        else if (!Snap.bMomStunned && bNearbyDownedKid)
+        else if (!Snap.bMomStunned && !Snap.bMomCheckingSpot && bNearbyDownedKid)
         {
             Snap.bMomCanInteract = true;
             Snap.Prompt = EPromptType::CarryBaby;
+        }
+        else if (const AHouseSpot* Spot = NearbyMomSpot.Get(); !Snap.bMomStunned && !Snap.bMomCheckingSpot && Spot)
+        {
+            Snap.bMomCanInteract = true;
+            Snap.bMomCanCheckSpot = true;
+            Snap.SpotName = Spot->SpotName;
+            Snap.Prompt = EPromptType::CheckSpot;
         }
         PromptAlpha = FMath::FInterpTo(PromptAlpha, Snap.Prompt != EPromptType::None ? 1.f : 0.f, InDeltaTime, 14.f);
     }

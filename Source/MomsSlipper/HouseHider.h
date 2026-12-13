@@ -19,6 +19,12 @@ enum class EHouseBabyMotion : uint8
     None, Lift, Place, Wriggle, Rescue, Recover
 };
 
+UENUM()
+enum class EHouseHidePhase : uint8
+{
+    None, Entering, Hidden, Exiting
+};
+
 USTRUCT()
 struct FHouseBabyMotion
 {
@@ -38,6 +44,33 @@ struct FHouseBabyMotion
 
     UPROPERTY()
     EHouseBabyMotion Kind = EHouseBabyMotion::None;
+};
+
+USTRUCT()
+struct FHouseHideMotion
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    EHouseHidePhase Phase = EHouseHidePhase::None;
+
+    UPROPERTY()
+    FVector_NetQuantize FromLocation;
+
+    UPROPERTY()
+    FVector_NetQuantize ToLocation;
+
+    UPROPERTY()
+    float FromYaw = 0.f;
+
+    UPROPERTY()
+    float ToYaw = 0.f;
+
+    UPROPERTY()
+    double StartedAt = 0.0;
+
+    UPROPERTY()
+    float Duration = 0.f;
 };
 
 UCLASS(Blueprintable)
@@ -132,6 +165,12 @@ public:
     double SneezeVisibleUntil = 0;
     AHouseSpot* FindNearbySpot() const;
     AHouseProp* FindNearbyProp() const;
+    bool IsHiding() const { return HideSpot != nullptr && HideMotion.Phase != EHouseHidePhase::Exiting && HideMotion.Phase != EHouseHidePhase::None; }
+    bool IsTransitioningHide() const { return HideMotion.Phase == EHouseHidePhase::Entering || HideMotion.Phase == EHouseHidePhase::Exiting; }
+    void HandleHideInteractRequest(AHouseSpot* Spot);
+    bool FlushFromSpot(AHouseSpot& Spot, bool bFromSlipper);
+    void SetVoiceTransmitting(bool bTalking);
+    void SyncHiddenVisibility();
     bool KnockDown();
     bool PickUp(AHouseSeeker& Mom);
     bool EnterCage(const FVector& WorldFloor, const FTransform& CageTransform);
@@ -144,6 +183,7 @@ public:
     float GetRagdollCooldownRemaining() const;
     bool CanMantleNow() const;
     void PlayLockPress();
+    void ClearDust();
     virtual bool CanCrouch() const override;
 
     UPROPERTY(ReplicatedUsing = OnRep_Detention)
@@ -160,13 +200,14 @@ public:
 protected:
     virtual void Tick(float DeltaSeconds) override;
     virtual void EndPlay(EEndPlayReason::Type Reason) override;
+    virtual void Destroyed() override;
     virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
     virtual void JumpPressed(const FInputActionValue& Value) override;
     virtual bool CanJumpInternal_Implementation() const override;
     virtual void Landed(const FHitResult& Hit) override;
     virtual void OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode) override;
     virtual bool AllowsMovementInput() const override;
-    virtual bool AllowsProceduralMeshPhysics() const override { return !bRagdoll && !HideSpot && !bMantling && HideAnimTimer <= 0.f && Detention != EHouseDetention::Carried; }
+    virtual bool AllowsProceduralMeshPhysics() const override { return !bRagdoll && !HideSpot && HideMotion.Phase == EHouseHidePhase::None && !bMantling && HideAnimTimer <= 0.f && Detention != EHouseDetention::Carried; }
     virtual void RefreshSkin() override;
     virtual void SetBodyVisible(bool bVisible) override;
 
@@ -195,15 +236,18 @@ private:
     bool StartDodgeRoll();
     void OnDodgeRollEnded(UAnimMontage* Montage, bool bInterrupted);
     void StopEmoteSlot();
-    void SetRagdoll(bool bEnabled);
+    void SetRagdoll(bool bEnabled, const FVector* OverrideImpulse = nullptr);
     bool FindRagdollRecoveryLocation(FVector& OutLocation) const;
     void UpdateRagdoll(float DeltaSeconds);
     bool FindMantle(FHitResult& Wall, FVector& Floor) const;
     void FinishMantle();
     void UpdateDust(float DeltaSeconds);
-    void ClearDust();
+    void UpdateHidingTells(float DeltaSeconds);
     bool CanStandAt(const FVector& Location, bool bIgnorePawns = false) const;
-    FVector ResolveFloorExit(const FVector& RawExit, const AActor* IgnoredActor) const;
+    bool FindHidingExit(const AHouseSpot& Spot, FVector& OutLocation, bool bAllowPawnOverlapFallback = false) const;
+    void CompleteHideEnter();
+    void CompleteHideExit();
+    void UpdateHideAnimation();
     void SetDetention(EHouseDetention NewState);
     void ApplyMovementSpeed();
     void EndJailbreakGrace();
@@ -262,6 +306,9 @@ private:
     UFUNCTION()
     void OnRep_Hiding();
 
+    UFUNCTION()
+    void OnRep_HideMotion();
+
     UPROPERTY(Replicated)
     FVector_NetQuantize RagdollAnchor;
 
@@ -273,6 +320,21 @@ private:
 
     UPROPERTY(Replicated)
     FHouseBabyMotion BabyMotion;
+
+    UPROPERTY(ReplicatedUsing = OnRep_HideMotion)
+    FHouseHideMotion HideMotion;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UAnimMontage> HidePoseMontage;
+
+    double PlayedHideMotionAt = -1.0;
+    EHouseHidePhase PlayedHidePhase = EHouseHidePhase::None;
+    FVector PendingExitLocation = FVector::ZeroVector;
+    TWeakObjectPtr<AHouseSpot> PendingExitSpot;
+    float ContinuousHideSeconds = 0.f;
+    float NextRestlessTellAt = HouseHidingTiming::RestlessStartSeconds;
+    FTimerHandle HideEnterTimer;
+    FTimerHandle HideExitTimer;
 
     UPROPERTY()
     TObjectPtr<UAnimSequence> RescueHop;

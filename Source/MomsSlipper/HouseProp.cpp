@@ -6,8 +6,13 @@
 
 AHouseProp::AHouseProp()
 {
+    PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.bStartWithTickEnabled = false;
     bReplicates = true;
     SetReplicateMovement(true);
+    SetNetDormancy(DORM_DormantAll);
+    SetNetUpdateFrequency(15.f);
+    SetMinNetUpdateFrequency(2.f);
     Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Furniture"));
     SetRootComponent(Mesh);
     Mesh->SetCollisionProfileName(TEXT("PhysicsActor"));
@@ -21,6 +26,10 @@ AHouseProp::AHouseProp()
 void AHouseProp::BeginPlay()
 {
     Super::BeginPlay();
+    if (ActorHasTag(TEXT("SmallThrowable")))
+    {
+        Mesh->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+    }
     CleanTransform = GetActorTransform();
 }
 
@@ -31,12 +40,35 @@ bool AHouseProp::Sabotage(const FVector& Direction)
         return false;
     }
     bSabotaged = true;
+    FlushNetDormancy();
+    PhysicsActiveSeconds = 0.f;
+    SetActorTickEnabled(true);
     Mesh->SetSimulatePhysics(true);
     Mesh->AddImpulse(Direction * 420.f + FVector(0, 0, 260), NAME_None, true);
     Mesh->AddAngularImpulseInDegrees(FVector(280, 380, 220), NAME_None, true);
     MulticastPlayYeetSound();
     ForceNetUpdate();
     return true;
+}
+
+void AHouseProp::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (!Mesh || !Mesh->IsSimulatingPhysics())
+    {
+        SetActorTickEnabled(false);
+        return;
+    }
+    PhysicsActiveSeconds += DeltaSeconds;
+    if (PhysicsActiveSeconds >= 3.0f &&
+        ((Mesh->GetComponentVelocity().SizeSquared() < 25.f && Mesh->GetPhysicsAngularVelocityInDegrees().SizeSquared() < 25.f) ||
+         PhysicsActiveSeconds >= 8.0f))
+    {
+        Mesh->PutRigidBodyToSleep();
+        Mesh->SetSimulatePhysics(false);
+        SetActorTickEnabled(false);
+        ForceNetUpdate();
+    }
 }
 
 void AHouseProp::MulticastPlayYeetSound_Implementation()
@@ -53,7 +85,11 @@ void AHouseProp::ResetProp()
     {
         return;
     }
+    FlushNetDormancy();
     bSabotaged = false;
+    PhysicsActiveSeconds = 0.f;
+    SetActorTickEnabled(false);
+    Mesh->PutRigidBodyToSleep();
     Mesh->SetSimulatePhysics(false);
     SetActorTransform(CleanTransform, false, nullptr, ETeleportType::TeleportPhysics);
     ForceNetUpdate();

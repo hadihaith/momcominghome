@@ -1,6 +1,8 @@
 """Upgrade /Game/House/L_House from blockout shapes to stylized Cute_Furniture_Free assets."""
 
 import math
+from pathlib import Path
+import sys
 import unreal as ue
 
 
@@ -555,6 +557,9 @@ def main():
 
     upgraded_props = upgrade_props()
     verify_layout()
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from house_furniture_layout import apply as apply_furniture_layout
+    apply_furniture_layout(ACTORS, ASSETS)
 
     ACTORS.set_selected_level_actors([])
     if not LEVELS.save_current_level():

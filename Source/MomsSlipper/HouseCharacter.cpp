@@ -82,7 +82,7 @@ void AHouseCharacter::SetBodySize(float Size, float Speed)
     GetMesh()->SetRelativeScale3D(FVector(Size));
 
     UCharacterMovementComponent* Move = GetCharacterMovement();
-    const bool bHeavy = Size > 1.f;
+    const bool bHeavy = Size > 1.4f;
     Move->MaxWalkSpeed = Speed;
     Move->GravityScale = bHeavy ? 1.85f : 1.65f;
     Move->JumpZVelocity = bHeavy ? 640.f : 620.f;
@@ -108,7 +108,8 @@ void AHouseCharacter::SetBodySize(float Size, float Speed)
 
     BaseEyeHeight = 64.f * Size;
     Boom->SetRelativeLocation(FVector(0, 0, 44 * Size));
-    Boom->TargetArmLength = Size > 1.f ? 400.f : 295.f;
+    Boom->TargetArmLength = bHeavy ? 440.f : 340.f;
+    Boom->ProbeSize = bHeavy ? 14.f : 12.f;
 }
 
 void AHouseCharacter::BeginPlay()
@@ -183,7 +184,7 @@ void AHouseCharacter::Tick(float DeltaSeconds)
     const FVector Accel = DeltaSeconds > KINDA_SMALL_NUMBER ? (Vel - PreviousVelocity) / DeltaSeconds : FVector::ZeroVector;
     PreviousVelocity = Vel;
     const float ForwardAccel = FVector::DotProduct(Accel, GetActorForwardVector());
-    const bool bSmall = BaseMeshScale < 1.f;
+    const bool bSmall = BaseMeshScale < 1.4f;
     const float MaxPitch = bSmall ? 8.5f : 7.f;
     const float MaxRoll = bSmall ? 15.f : 11.f;
     const float CrouchLean = (bSmall && bIsCrouched) ? 7.f : 0.f;

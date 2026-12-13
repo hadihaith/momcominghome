@@ -11,11 +11,13 @@ class IOnlineExternalUI;
 class SHouseControlsHudWidget;
 class SHouseLobbyWidget;
 class SHouseLullabyLockWidget;
+class SHouseRoundEndWidget;
 class UAnimSequence;
 class UAudioComponent;
 class UMaterialInterface;
 class USkeletalMesh;
 class USoundBase;
+class UStaticMesh;
 class UStaticMeshComponent;
 enum class EHouseLobbyView : uint8;
 
@@ -35,6 +37,8 @@ public:
     void PlayUiClick();
     void PlayUiTab();
     void PlayUiHover();
+    void PlayAwardRevealChime(int32 Index);
+    double GetResultsElapsedReal() const;
     EHouseLobbyView GetLobbyView() const;
 
     struct FPlaypenPrompt
@@ -48,12 +52,16 @@ public:
 
 private:
     void SetLobbyVisible(bool bVisible);
+    void SetResultsVisible(bool bVisible, bool bRestoreGameInput = true);
     void OnAppActivation(bool bActive);
     void OnSteamOverlayChanged(bool bOverlayOpen);
     void ApplyLobbyInput();
+    void ApplyResultsInput();
     void StopLobbyAudio();
+    void StopResultsAudio();
     void UpdateLobbyAudio(bool bPlay, bool bImmediateStop = false);
     void UpdateLobbyDiorama(bool bShow);
+    void UpdateVictoryDiorama(bool bShow, bool bMomWon);
     void Text(const FString& Value, float X, float Y, float Size, const FLinearColor& Color);
     void Center(const FString& Value, float Y, float Size, const FLinearColor& Color);
     void DrawHider(AHouseHider* Hider);
@@ -70,6 +78,21 @@ private:
 
     UPROPERTY()
     TObjectPtr<USoundBase> UiTabSound;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> ClimaxImpactSound;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> MomVictorySound;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> MomVictoryBellSound;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> KidsVictorySound;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> AwardRevealSound;
 
     UPROPERTY()
     TObjectPtr<USkeletalMesh> DioramaMomMesh;
@@ -89,6 +112,30 @@ private:
     UPROPERTY()
     TObjectPtr<UAnimSequence> DioramaKidPeekAnim;
 
+    UPROPERTY()
+    TObjectPtr<UAnimSequence> VictoryMomWinAnim;
+
+    UPROPERTY()
+    TObjectPtr<UAnimSequence> VictoryMomLoseAnim;
+
+    UPROPERTY()
+    TObjectPtr<UAnimSequence> VictoryKidCheerAnim;
+
+    UPROPERTY()
+    TObjectPtr<UAnimSequence> VictoryKidDanceAnim;
+
+    UPROPERTY()
+    TObjectPtr<UAnimSequence> VictoryKidPoutAnim;
+
+    UPROPERTY()
+    TObjectPtr<UAnimSequence> VictoryKidFlailAnim;
+
+    UPROPERTY()
+    TObjectPtr<UStaticMesh> SlipperSphereMesh;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> SlipperMaterial;
+
     UPROPERTY(EditDefaultsOnly, Category = "Skin")
     TObjectPtr<UMaterialInterface> SkinSolidMaterial;
 
@@ -99,9 +146,16 @@ private:
     TObjectPtr<UAudioComponent> HomeAmbienceAudio;
 
     UPROPERTY(Transient)
+    TObjectPtr<UAudioComponent> ResultsStingAudio;
+
+    UPROPERTY(Transient)
     TArray<TObjectPtr<AActor>> DioramaActors;
 
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<AActor>> VictoryDioramaActors;
+
     TSharedPtr<SHouseLobbyWidget> LobbyWidget;
+    TSharedPtr<SHouseRoundEndWidget> RoundEndWidget;
     TSharedPtr<SHouseLullabyLockWidget> LockWidget;
     TSharedPtr<SHouseControlsHudWidget> ControlsWidget;
     FDelegateHandle ActivationHandle;
@@ -114,9 +168,15 @@ private:
     double NextPlaypenPromptUpdate = 0.0;
     bool bPlaypenPromptCanSolve = false;
     double NextDioramaAttempt = 0.0;
+    double NextVictoryDioramaAttempt = 0.0;
+    double ResultsShownRealTime = -1.0;
     double LastUiHover = -1.0;
     bool bLobbyShown = false;
+    bool bResultsShown = false;
+    bool bResultsAudioPlayed = false;
     bool bRestoreLobbyInput = false;
+    bool bRestoreResultsInput = false;
     bool bLobbyInputActive = false;
+    bool bResultsInputActive = false;
     float Scale = 1.f;
 };

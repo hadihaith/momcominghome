@@ -13,6 +13,8 @@
 #include "HouseHider.h"
 #include "HouseSkins.h"
 #include "HouseSlipper.h"
+#include "HouseSpot.h"
+#include "HouseController.h"
 #include "InputCoreTypes.h"
 #include "Kismet/GameplayStatics.h"
 #include "Net/UnrealNetwork.h"
@@ -26,7 +28,9 @@ namespace
 
 AHouseSeeker::AHouseSeeker()
 {
-    SetBodySize(1.5f, 780.f);
+    SetBodySize(1.76f, 780.f);
+    GetCharacterMovement()->SetCrouchedHalfHeight(112.f);
+    CrouchedEyeHeight = 72.f;
     bUseControllerRotationYaw = true;
     GetCharacterMovement()->bOrientRotationToMovement = false;
     SlipperClass = AHouseSlipper::StaticClass();
@@ -43,12 +47,14 @@ AHouseSeeker::AHouseSeeker()
     static ConstructorHelpers::FObjectFinder<USoundBase> PassOutSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Hit_Generic_2-1_Cue"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> LiftAsset(TEXT("/Game/FreeSampleAnimationSet/Animations/LiftSet/Mannequin/InPlace/Lightweight/02/R/A_Lift_Light_PickUp_0cm_02_R"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> CarryHoldAsset(TEXT("/Game/House/Animation/A_MomCarryUpperBody"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> SpotCheckAsset(TEXT("/Game/FreeSampleAnimationSet/Animations/StorageUnitsSet/Mannequin/LockerSingleKnob/Idle/A_LockerSingleKnob_100cm_Open_R"));
     ThrowAnim = ThrowAnimAsset.Object;
     StunRageAnim = StunAnimAsset.Object;
     GetUpAnim = GetUpAnimAsset.Object;
     PassOutSound = PassOutSoundAsset.Object;
     LiftAnim = LiftAsset.Object;
     CarryHoldAnim = CarryHoldAsset.Object;
+    SpotCheckAnim = SpotCheckAsset.Object;
 }
 
 void AHouseSeeker::BeginPlay()
@@ -70,6 +76,13 @@ void AHouseSeeker::EndPlay(EEndPlayReason::Type Reason)
     if (HasAuthority() && Reason == EEndPlayReason::Destroyed && IsValid(CarriedKid))
     {
         CarriedKid->RecoverFromBonk();
+    }
+    if (HasAuthority())
+    {
+        for (TActorIterator<AHouseSpot> It(GetWorld()); It; ++It)
+        {
+            It->ClearCheckingSeeker(this);
+        }
     }
     if (HasAuthority() && IsValid(Slipper))
     {
@@ -113,7 +126,13 @@ void AHouseSeeker::SetupPlayerInputComponent(UInputComponent* PlayerInputCompone
 bool AHouseSeeker::AllowsMovementInput() const
 {
     const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
-    return State && State->Round.Phase == EHousePhase::Hunt && State->GetServerWorldTimeSeconds() >= StunnedUntil;
+    const double Now = State ? State->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
+    return State && State->Round.Phase == EHousePhase::Hunt && Now >= StunnedUntil && Now >= CheckBusyUntil;
+}
+
+bool AHouseSeeker::DetentionCheckAllowed() const
+{
+    return !bPassedOut && !CarriedKid && (!Slipper || !Slipper->bInFlight) && AllowsMovementInput();
 }
 
 void AHouseSeeker::RefreshSkin()
@@ -140,6 +159,17 @@ void AHouseSeeker::ServerThrow_Implementation()
 
 void AHouseSeeker::InteractWithKid()
 {
+    if (!CarriedKid && !FindDownedKid())
+    {
+        if (AHouseSpot* Spot = FindNearbySpot())
+        {
+            if (AHouseController* PC = Cast<AHouseController>(GetController()))
+            {
+                PC->RequestMomCheckSpot(Spot);
+                return;
+            }
+        }
+    }
     ServerInteractWithKid();
 }
 
@@ -170,7 +200,82 @@ void AHouseSeeker::HandleCarryInteraction()
             CarriedKid = Kid;
             SetCarryGesture(false, Pickup);
         }
+        return;
     }
+    if (AHouseSpot* Spot = FindNearbySpot())
+    {
+        HandleCheckSpotRequest(Spot);
+    }
+}
+
+void AHouseSeeker::HandleCheckSpotRequest(AHouseSpot* Spot)
+{
+    if (!HasAuthority() || !DetentionCheckAllowed() || !IsValid(Spot) || Spot != FindNearbySpot())
+    {
+        return;
+    }
+    Spot->BeginManualCheck(*this);
+}
+
+void AHouseSeeker::BeginSpotCheck(const AHouseSpot& Spot, float WindupSeconds)
+{
+    if (!HasAuthority())
+    {
+        return;
+    }
+    const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
+    const double Now = State ? State->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
+    CheckBusyUntil = Now + WindupSeconds;
+    GetCharacterMovement()->StopMovementImmediately();
+    const float FacingYaw = (Spot.GetActorLocation() - GetActorLocation()).Rotation().Yaw;
+    MulticastPlayCheckAnim(FacingYaw);
+    ForceNetUpdate();
+}
+
+void AHouseSeeker::BeginSpotCheckRecovery(float RecoverySeconds)
+{
+    if (!HasAuthority())
+    {
+        return;
+    }
+    const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
+    const double Now = State ? State->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
+    CheckBusyUntil = FMath::Max(CheckBusyUntil, Now + RecoverySeconds);
+    ForceNetUpdate();
+}
+
+AHouseSpot* AHouseSeeker::FindNearbySpot() const
+{
+    if (!GetWorld())
+    {
+        return nullptr;
+    }
+    const FVector Origin = GetActorLocation();
+    AHouseSpot* Best = nullptr;
+    double BestDistance = FMath::Square(265.0);
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseMomSpotCheck), false, this);
+    for (TActorIterator<AHouseSpot> It(GetWorld()); It; ++It)
+    {
+        AHouseSpot* Spot = *It;
+        if (!IsValid(Spot) || !Spot->CanManualCheck(*this))
+        {
+            continue;
+        }
+        const double Distance = FVector::DistSquared(Origin, Spot->GetActorLocation());
+        if (Distance >= BestDistance)
+        {
+            continue;
+        }
+        FHitResult Hit;
+        const FVector EntranceTarget = Spot->GetExitLocation() + FVector(0, 0, 45.f);
+        if (!GetWorld()->LineTraceSingleByChannel(Hit, Origin, EntranceTarget, ECC_Visibility, Query) ||
+            Hit.GetActor() == Spot)
+        {
+            Best = Spot;
+            BestDistance = Distance;
+        }
+    }
+    return Best;
 }
 
 void AHouseSeeker::AnimateSetDown(const FVector& Seat)
@@ -483,6 +588,18 @@ void AHouseSeeker::MulticastEndStun_Implementation()
     ActiveStunMontage = nullptr;
 }
 
+void AHouseSeeker::MulticastPlayCheckAnim_Implementation(float FacingYaw)
+{
+    if (GetNetMode() == NM_DedicatedServer || !SpotCheckAnim)
+    {
+        return;
+    }
+    if (UAnimInstance* AnimInst = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
+    {
+        AnimInst->PlaySlotAnimationAsDynamicMontage(SpotCheckAnim, TEXT("DefaultSlot"), 0.08f, 0.16f, 1.4f, 1);
+    }
+}
+
 void AHouseSeeker::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
@@ -490,6 +607,7 @@ void AHouseSeeker::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
     DOREPLIFETIME(AHouseSeeker, CarryGesture);
     DOREPLIFETIME(AHouseSeeker, Slipper);
     DOREPLIFETIME(AHouseSeeker, StunnedUntil);
+    DOREPLIFETIME(AHouseSeeker, CheckBusyUntil);
     DOREPLIFETIME(AHouseSeeker, bPassedOut);
     DOREPLIFETIME(AHouseSeeker, PassOutAnchor);
     DOREPLIFETIME(AHouseSeeker, PassOutImpulse);

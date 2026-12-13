@@ -111,6 +111,8 @@ private:
     void OnRep_LockData();
 
     void OnLockDataUpdated();
+    void UpdateTickState();
+    void FlushCageNet();
     void StartNewSequence(double ServerTime);
     void ReleasePrisoners(AHouseHider* Rescuer);
     void ResetPuzzle();

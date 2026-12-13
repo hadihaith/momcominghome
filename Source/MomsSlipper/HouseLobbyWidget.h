@@ -105,6 +105,7 @@ private:
     bool bPendingVSync = true;
     float MasterVolume = 1.f;
     float PendingFrameRate = 0.f;
+    float PendingResolutionScale = 100.f;
     float IntroElapsed = 0.f;
     float RailWidth = 510.f;
     double NextOnlineCheck = 0.0;

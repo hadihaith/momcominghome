@@ -5,6 +5,7 @@
 
 class AHouseSlipper;
 class AHouseHider;
+class AHouseSpot;
 class UAnimMontage;
 class UAnimSequence;
 class USoundBase;
@@ -41,6 +42,9 @@ public:
     UPROPERTY(Replicated, BlueprintReadOnly, Category = "Slipper")
     double StunnedUntil = 0;
 
+    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Hiding")
+    double CheckBusyUntil = 0.0;
+
     UPROPERTY(ReplicatedUsing = OnRep_PassedOut, BlueprintReadOnly, Category = "Slipper")
     bool bPassedOut = false;
 
@@ -53,6 +57,9 @@ public:
     UPROPERTY(EditDefaultsOnly, Category = "Animation")
     TObjectPtr<UAnimSequence> GetUpAnim;
 
+    UPROPERTY(EditDefaultsOnly, Category = "Animation")
+    TObjectPtr<UAnimSequence> SpotCheckAnim;
+
     UPROPERTY(EditDefaultsOnly, Category = "Audio")
     TObjectPtr<USoundBase> PassOutSound;
 
@@ -61,8 +68,13 @@ public:
 
     void Stun();
     AHouseHider* FindDownedKid() const;
+    AHouseSpot* FindNearbySpot() const;
+    bool DetentionCheckAllowed() const;
     void ClearCarriedKid(const AHouseHider& Kid);
     void HandleCarryInteraction();
+    void HandleCheckSpotRequest(AHouseSpot* Spot);
+    void BeginSpotCheck(const AHouseSpot& Spot, float WindupSeconds);
+    void BeginSpotCheckRecovery(float RecoverySeconds);
     void AnimateSetDown(const FVector& Seat);
 
     UPROPERTY(Replicated)
@@ -123,6 +135,9 @@ private:
 
     UFUNCTION(NetMulticast, Unreliable)
     void MulticastEndStun();
+
+    UFUNCTION(NetMulticast, Unreliable)
+    void MulticastPlayCheckAnim(float FacingYaw);
 
     UPROPERTY(Replicated)
     FVector_NetQuantize PassOutAnchor;

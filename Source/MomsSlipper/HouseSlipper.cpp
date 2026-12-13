@@ -17,10 +17,13 @@
 AHouseSlipper::AHouseSlipper()
 {
     PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.bStartWithTickEnabled = false;
     bReplicates = true;
     bAlwaysRelevant = true;
     SetReplicateMovement(true);
+    SetNetDormancy(DORM_DormantAll);
     SetNetUpdateFrequency(60.f);
+    SetMinNetUpdateFrequency(2.f);
 
     Contact = CreateDefaultSubobject<USphereComponent>(TEXT("Contact"));
     SetRootComponent(Contact);
@@ -174,6 +177,25 @@ void AHouseSlipper::Tick(float DeltaSeconds)
         Strap->SetRelativeLocationAndRotation(FVector(9.f, 0.f, 5.f), FQuat::Identity);
         Strap->SetRelativeScale3D(FVector(0.22f, 0.27f, 0.18f));
         ResetTrail();
+        SetActorTickEnabled(false);
+    }
+}
+
+void AHouseSlipper::OnRep_InFlight()
+{
+    if (bInFlight)
+    {
+        SetActorTickEnabled(true);
+    }
+    else
+    {
+        FlightTime = 0.f;
+        Sole->SetRelativeRotation(FQuat::Identity);
+        Sole->SetRelativeScale3D(FVector(0.55f, 0.25f, 0.065f));
+        Strap->SetRelativeLocationAndRotation(FVector(9.f, 0.f, 5.f), FQuat::Identity);
+        Strap->SetRelativeScale3D(FVector(0.22f, 0.27f, 0.18f));
+        ResetTrail();
+        SetActorTickEnabled(false);
     }
 }
 
@@ -187,7 +209,7 @@ void AHouseSlipper::ReturnToHand()
 
     GetWorldTimerManager().ClearTimer(ReturnTimer);
     bInFlight = false;
-    ResetTrail();
+    OnRep_InFlight();
     Projectile->StopMovementImmediately();
     Projectile->Deactivate();
     Contact->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -201,6 +223,7 @@ void AHouseSlipper::ReturnToHand()
         AttachToComponent(Seeker->GetMesh(), FAttachmentTransformRules::SnapToTargetNotIncludingScale, TEXT("hand_r"));
         SetActorRelativeLocation(FVector(0, 8, 0));
     }
+    FlushNetDormancy();
     ForceNetUpdate();
     Seeker->ForceNetUpdate();
 }
@@ -220,12 +243,14 @@ void AHouseSlipper::Throw(const FVector& Direction)
     SetActorRotation(LaunchDir.Rotation());
     Contact->IgnoreActorWhenMoving(Seeker, true);
     bInFlight = true;
+    OnRep_InFlight();
     Contact->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
     Projectile->SetUpdatedComponent(Contact);
     Projectile->ProjectileGravityScale = FlightGravityScale;
     Projectile->Velocity = LaunchDir * ThrowSpeed;
     Projectile->Activate(true);
     MulticastPlaySlipperSound(0, GetActorLocation());
+    FlushNetDormancy();
     ForceNetUpdate();
     GetWorldTimerManager().SetTimer(ReturnTimer, this, &ThisClass::ReturnToHand, FlightLimit);
 }
@@ -237,16 +262,18 @@ void AHouseSlipper::OnStopped(const FHitResult& Hit)
         return;
     }
 
-    AHouseHider* Hider = Cast<AHouseHider>(Hit.GetActor());
-    if (const AHouseSpot* Spot = Cast<AHouseSpot>(Hit.GetActor()))
-    {
-        Hider = Spot->GetOccupant();
-    }
-
     bool bCaught = false;
-    if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
+    if (AHouseSpot* Spot = Cast<AHouseSpot>(Hit.GetActor()))
     {
-        bCaught = Mode->Catch(Hider);
+        bCaught = Spot->HandleSlipperImpact(Hit.ImpactPoint);
+    }
+    else
+    {
+        AHouseHider* Hider = Cast<AHouseHider>(Hit.GetActor());
+        if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
+        {
+            bCaught = Mode->Catch(Hider);
+        }
     }
 
     if (!IsActorBeingDestroyed())

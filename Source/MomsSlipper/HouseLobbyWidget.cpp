@@ -51,6 +51,8 @@ namespace
     const FLinearColor LobbyLine(.48f, .38f, .24f, .52f);
     constexpr TCHAR AudioSection[] = TEXT("/Script/MomsSlipper.AudioSettings");
     constexpr float FrameRates[] = {0.f, 30.f, 60.f, 90.f, 120.f, 144.f, 165.f, 240.f};
+    constexpr float ResolutionScales[] = {50.f, 60.f, 70.f, 75.f, 80.f, 85.f, 90.f, 100.f};
+    constexpr float PresetResolutionScales[] = {70.f, 80.f, 90.f, 100.f, 100.f};
 
     FText Text(const TCHAR* Value) { return FText::FromString(Value); }
     FSlateFontInfo Font(int32 Size, bool bStrong = false, bool bDisplay = false, int32 Tracking = 0)
@@ -328,6 +330,10 @@ void SHouseLobbyWidget::Hide()
 void SHouseLobbyWidget::Tick(const FGeometry& Geometry, double Time, float Delta)
 {
     SCompoundWidget::Tick(Geometry, Time, Delta);
+    if (!GetVisibility().IsVisible())
+    {
+        return;
+    }
     const FVector2f Size = Geometry.GetLocalSize();
     // Limit the rail by both axes so a 21:9 viewport still gives the room most of its width.
     RailWidth = FMath::Clamp(FMath::Min(Size.X * .377f - 52.f, Size.Y * .70f), 210.f, 770.f);
@@ -988,7 +994,32 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildVideo()
         {
             static const TCHAR* Quality[] = {TEXT("Low"), TEXT("Medium"), TEXT("High"), TEXT("Epic"), TEXT("Cinematic")};
             return Text(PendingQuality >= 0 && PendingQuality < UE_ARRAY_COUNT(Quality) ? Quality[PendingQuality] : TEXT("Custom"));
-        }), [this](int32 Step) { PendingQuality = WrapIndex(PendingQuality, Step, 5); })]
+        }), [this](int32 Step)
+        {
+            PendingQuality = WrapIndex(PendingQuality, Step, 5);
+            if (PendingQuality >= 0 && PendingQuality < UE_ARRAY_COUNT(PresetResolutionScales))
+            {
+                PendingResolutionScale = PresetResolutionScales[PendingQuality];
+            }
+        })]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 7)
+        [Setting(TEXT("Resolution scale"), TAttribute<FText>::CreateLambda([this]
+        {
+            const TCHAR* Mode = PendingQuality == 0 ? TEXT("Spatial") : TEXT("TSR");
+            return FText::FromString(FString::Printf(TEXT("%d%% (%s)"), FMath::RoundToInt(PendingResolutionScale), Mode));
+        }), [this](int32 Step)
+        {
+            int32 Current = UE_ARRAY_COUNT(ResolutionScales) - 1;
+            for (int32 Index = 0; Index < UE_ARRAY_COUNT(ResolutionScales); ++Index)
+            {
+                if (FMath::Abs(ResolutionScales[Index] - PendingResolutionScale) <= 2.5f)
+                {
+                    Current = Index;
+                    break;
+                }
+            }
+            PendingResolutionScale = ResolutionScales[WrapIndex(Current, Step, UE_ARRAY_COUNT(ResolutionScales))];
+        })]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 7)
         [Setting(TEXT("V-Sync"), TAttribute<FText>::CreateLambda([this] { return Text(bPendingVSync ? TEXT("On") : TEXT("Off")); }),
             [this](int32) { bPendingVSync = !bPendingVSync; })]
@@ -1034,7 +1065,7 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildControls()
         {{TEXT("CTRL"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Crouch")},
         {{TEXT("C"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Dodge roll")},
         {{TEXT("R"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Faint / play dead")},
-        {{TEXT("E"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Hide, carry, deposit or lock")},
+        {{TEXT("E"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Hide, carry, deposit, lock or check spot")},
         {{TEXT("1"), TEXT("2"), TEXT("3"), nullptr}, EHouseMouseButton::None, TEXT("Moon / Star / Cloud")},
         {{TEXT("Q"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("YEET a prop")},
         {{TEXT("F"), TEXT("G"), TEXT("H"), nullptr}, EHouseMouseButton::None, TEXT("Suppress a sneeze")},
@@ -1459,6 +1490,11 @@ void SHouseLobbyWidget::LoadSettings()
         PendingQuality = Settings->GetOverallScalabilityLevel();
         bPendingVSync = Settings->IsVSyncEnabled();
         PendingFrameRate = Settings->GetFrameRateLimit();
+        float CurrentScale = 100.f;
+        float MinScale = 50.f;
+        float MaxScale = 100.f;
+        Settings->GetResolutionScaleInformationEx(CurrentScale, CurrentScale, MinScale, MaxScale);
+        PendingResolutionScale = FMath::Clamp(CurrentScale, 50.f, 100.f);
     }
 }
 
@@ -1519,9 +1555,18 @@ void SHouseLobbyWidget::ReadResolutions()
 bool SHouseLobbyWidget::IsVideoDirty() const
 {
     const UGameUserSettings* Settings = GEngine ? GEngine->GetGameUserSettings() : nullptr;
-    return Settings && (PendingResolution != Settings->GetScreenResolution() || PendingMode != Settings->GetFullscreenMode() ||
+    if (!Settings)
+    {
+        return false;
+    }
+    float CurrentScale = 100.f;
+    float MinScale = 50.f;
+    float MaxScale = 100.f;
+    Settings->GetResolutionScaleInformationEx(CurrentScale, CurrentScale, MinScale, MaxScale);
+    return PendingResolution != Settings->GetScreenResolution() || PendingMode != Settings->GetFullscreenMode() ||
         PendingQuality != Settings->GetOverallScalabilityLevel() || bPendingVSync != Settings->IsVSyncEnabled() ||
-        !FMath::IsNearlyEqual(PendingFrameRate, Settings->GetFrameRateLimit()));
+        !FMath::IsNearlyEqual(PendingFrameRate, Settings->GetFrameRateLimit()) ||
+        !FMath::IsNearlyEqual(PendingResolutionScale, CurrentScale, 0.5f);
 }
 
 void SHouseLobbyWidget::ApplyVideo()
@@ -1531,6 +1576,7 @@ void SHouseLobbyWidget::ApplyVideo()
         Settings->SetScreenResolution(PendingResolution);
         Settings->SetFullscreenMode(PendingMode);
         if (PendingQuality != INDEX_NONE) { Settings->SetOverallScalabilityLevel(PendingQuality); }
+        Settings->SetResolutionScaleValueEx(PendingResolutionScale);
         Settings->SetVSyncEnabled(bPendingVSync);
         Settings->SetFrameRateLimit(PendingFrameRate);
         Settings->ApplySettings(false);

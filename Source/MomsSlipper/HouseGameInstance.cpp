@@ -479,8 +479,10 @@ void UHouseGameInstance::OnCreated(FName SessionName, bool bSuccess)
     {
         return;
     }
+#if !UE_BUILD_SHIPPING
     UE_LOG(LogTemp, Display, TEXT("Mom's Coming Home %s lobby creation: %s"), bUsingLan ? TEXT("LAN") : TEXT("Steam"),
         bSuccess ? TEXT("succeeded") : TEXT("failed"));
+#endif
     if (bSuccess && !bUsingLan)
     {
         const FNamedOnlineSession* Session = Sessions->GetNamedSession(SessionName);
@@ -504,9 +506,11 @@ void UHouseGameInstance::OnFound(bool bSuccess)
     }
     Search->SearchResults.RemoveAll([](const FOnlineSessionSearchResult& Result) { return !IsHouseLobby(Result); });
     bPublicSearchSucceeded = bSuccess;
+#if !UE_BUILD_SHIPPING
     UE_LOG(LogTemp, Display, TEXT("Mom's Coming Home %s lobby search: %s, %d compatible lobbies"),
         bUsingLan ? TEXT("LAN") : TEXT("Steam public"), bSuccess ? TEXT("succeeded") : TEXT("failed"),
         Search->SearchResults.Num());
+#endif
     FinishOperation();
     if (!bUsingLan && !PendingInvite)
     {
@@ -561,7 +565,9 @@ void UHouseGameInstance::OnFriendsRead(int32, bool bSuccess, const FString& List
         }
     }
 
+#if !UE_BUILD_SHIPPING
     UE_LOG(LogTemp, Display, TEXT("Mom's Coming Home found %d active Steam friend lobbies"), FriendsToSearch.Num());
+#endif
     Sessions = GetSessions();
     if (!Sessions)
     {
@@ -668,8 +674,10 @@ void UHouseGameInstance::OnJoined(FName SessionName, EOnJoinSessionCompleteResul
     const bool bHasAddress = Result == EOnJoinSessionCompleteResult::Success &&
         Sessions->GetResolvedConnectString(SessionName, Address);
 
+#if !UE_BUILD_SHIPPING
     UE_LOG(LogTemp, Display, TEXT("Mom's Coming Home join result: %s, resolved address: %s"),
         LexToString(Result), bHasAddress ? *Address : TEXT("<none>"));
+#endif
     FinishOperation();
     if (bHasAddress)
     {
@@ -716,7 +724,9 @@ void UHouseGameInstance::LoadComplete(const float LoadTime, const FString& MapNa
             if (World->GetNetMode() == NM_ListenServer) OpenHouse(false);
             return;
         }
+#if !UE_BUILD_SHIPPING
         UE_LOG(LogTemp, Display, TEXT("Mom's Coming Home host ready using %s"), *Driver->GetClass()->GetName());
+#endif
         if (!bUsingLan)
         {
             FString Address;
@@ -744,7 +754,9 @@ void UHouseGameInstance::LoadComplete(const float LoadTime, const FString& MapNa
     {
         FinishOperation();
         LobbyStatus.Reset();
+#if !UE_BUILD_SHIPPING
         UE_LOG(LogTemp, Display, TEXT("Mom's Coming Home client entered host map %s"), *MapName);
+#endif
     }
 }
 

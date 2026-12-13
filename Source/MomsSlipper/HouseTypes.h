@@ -33,6 +33,47 @@ enum class EPlaypenLockState : uint8
     Idle, ShowingCues, AwaitingInput, CooldownPenalty, UnlockedBurst
 };
 
+UENUM(BlueprintType)
+enum class EHidingSpotState : uint8
+{
+    Empty, Entering, Occupied, Exiting, FlushedOpen, CheckedEmpty
+};
+
+UENUM(BlueprintType)
+enum class EHidingSpotArchetype : uint8
+{
+    Auto, HingedDoor, SlidingCurtain, LiftLid, UnderCover
+};
+
+UENUM(BlueprintType)
+enum class EHidingSpotEvent : uint8
+{
+    None, Enter, Exit, SneezeSuppress, SneezeFail, RestlessTell, MomCheckStart, MomCheckEmpty, FlushedSlipper, FlushedManual
+};
+
+namespace HouseHidingTiming
+{
+    inline constexpr float EnterDuration = 0.30f;
+    inline constexpr float ExitDuration = 0.24f;
+    inline constexpr float MomCheckWindup = 0.35f;
+    inline constexpr float MomCheckEmptyRecovery = 0.60f;
+    inline constexpr float FlushedOpenDuration = 1.60f;
+    inline constexpr float EmptyCheckFlashDuration = 0.60f;
+    inline constexpr float PeekCameraBlend = 0.25f;
+    inline constexpr float PeekExitBlend = 0.22f;
+    inline constexpr float PeekMaxYawDeg = 35.f;
+    inline constexpr float PeekMaxPitchDeg = 15.f;
+    inline constexpr float RestlessStartSeconds = 20.f;
+    inline constexpr float RestlessIntervalSeconds = 4.5f;
+    inline constexpr float SneezeAlertDuration = 3.2f;
+    inline constexpr float BustedBannerDuration = 1.5f;
+}
+
+namespace HousePlaypenGeometry
+{
+    inline constexpr double RailTop = 244.0;
+}
+
 namespace HousePlaypenTiming
 {
     inline constexpr float Knockdown = 20.f;
@@ -52,6 +93,88 @@ namespace HousePlaypenTiming
     inline constexpr float CarryForward = 19.f;
     inline constexpr float CarryUp = 14.f;
 }
+
+namespace HouseRoundEndTiming
+{
+    inline constexpr float ClimaxHoldSeconds = 0.80f;
+    inline constexpr float ClimaxTotalSeconds = 1.25f;
+    inline constexpr float ClimaxMinDilation = 0.25f;
+    inline constexpr float CameraBlendSeconds = 0.60f;
+    inline constexpr float AwardStaggerSeconds = 0.15f;
+    inline constexpr float AwardBaseDelaySeconds = 0.35f;
+    inline constexpr float DefaultResultsSeconds = 15.0f;
+}
+
+UENUM(BlueprintType)
+enum class EHouseAwardId : uint8
+{
+    None,
+    SlipperSniper,
+    MasterJailbreaker,
+    GhostOfLivingRoom,
+    AgentOfChaos,
+    IronNostrils,
+    SpeedySweeper,
+    LastKidStanding,
+    HouseMvp
+};
+
+USTRUCT(BlueprintType)
+struct FHouseAward
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly)
+    EHouseAwardId Id = EHouseAwardId::None;
+
+    UPROPERTY(BlueprintReadOnly)
+    FString Title;
+
+    UPROPERTY(BlueprintReadOnly)
+    FString WinnerName;
+
+    UPROPERTY(BlueprintReadOnly)
+    FString StatLine;
+
+    UPROPERTY(BlueprintReadOnly)
+    bool bMomAward = false;
+};
+
+USTRUCT(BlueprintType)
+struct FHousePlayerSummary
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly)
+    int32 PlayerId = 0;
+
+    UPROPERTY(BlueprintReadOnly)
+    FString PlayerName;
+
+    UPROPERTY(BlueprintReadOnly)
+    EHouseRole Role = EHouseRole::Waiting;
+
+    UPROPERTY(BlueprintReadOnly)
+    bool bDetained = false;
+
+    UPROPERTY(BlueprintReadOnly)
+    int32 SlipperBonks = 0;
+
+    UPROPERTY(BlueprintReadOnly)
+    int32 KidsRescued = 0;
+
+    UPROPERTY(BlueprintReadOnly)
+    int32 PropsYeeted = 0;
+
+    UPROPERTY(BlueprintReadOnly)
+    int32 SneezesSuppressed = 0;
+
+    UPROPERTY(BlueprintReadOnly)
+    int32 SecondsSurvived = 0;
+
+    UPROPERTY(BlueprintReadOnly)
+    int32 SecondsHidden = 0;
+};
 
 USTRUCT(BlueprintType)
 struct FHouseRound
@@ -84,4 +207,28 @@ struct FHouseRound
 
     UPROPERTY(BlueprintReadOnly)
     double LastEventUntil = 0;
+
+    UPROPERTY(BlueprintReadOnly)
+    bool bMomWon = false;
+
+    UPROPERTY(BlueprintReadOnly)
+    int32 RoundDurationSeconds = 0;
+
+    UPROPERTY(BlueprintReadOnly)
+    FString ClimaxBanner;
+
+    UPROPERTY(BlueprintReadOnly)
+    double ResultsStartedAt = 0.0;
+
+    UPROPERTY(BlueprintReadOnly)
+    bool bAutoReturnPaused = false;
+
+    UPROPERTY(BlueprintReadOnly)
+    bool bAutoRotateMom = false;
+
+    UPROPERTY(BlueprintReadOnly)
+    TArray<FHouseAward> Awards;
+
+    UPROPERTY(BlueprintReadOnly)
+    TArray<FHousePlayerSummary> RosterSummary;
 };

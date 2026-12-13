@@ -34,7 +34,7 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Slipper")
     TObjectPtr<UProjectileMovementComponent> Projectile;
 
-    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Slipper")
+    UPROPERTY(ReplicatedUsing = OnRep_InFlight, BlueprintReadOnly, Category = "Slipper")
     bool bInFlight = false;
 
     UPROPERTY(EditDefaultsOnly, Category = "Slipper")
@@ -76,6 +76,9 @@ protected:
 private:
     UFUNCTION()
     void OnStopped(const FHitResult& Hit);
+
+    UFUNCTION()
+    void OnRep_InFlight();
 
     UFUNCTION(NetMulticast, Reliable)
     void MulticastPlaySlipperSound(uint8 SoundType, FVector_NetQuantize Location);

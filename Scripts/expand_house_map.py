@@ -1,6 +1,8 @@
 """Expand /Game/House/L_House into a 6-room suburban house (Living Room, Kitchen, Hallway, Kids Bedroom, Bathroom, Master Bedroom)."""
 
 import math
+from pathlib import Path
+import sys
 import unreal as ue
 
 
@@ -17,7 +19,6 @@ ASSETS = ue.EditorAssetLibrary
 TOOLS = ue.AssetToolsHelpers.get_asset_tools()
 ACTORS = ue.get_editor_subsystem(ue.EditorActorSubsystem)
 LEVELS = ue.get_editor_subsystem(ue.LevelEditorSubsystem)
-STATIC_MESH_SUBSYS = ue.get_editor_subsystem(ue.StaticMeshEditorSubsystem)
 CUBE = ue.load_asset("/Engine/BasicShapes/Cube")
 
 
@@ -32,7 +33,8 @@ def ensure_simple_collision(mesh) -> bool:
     if not mesh:
         return False
     try:
-        if STATIC_MESH_SUBSYS and STATIC_MESH_SUBSYS.get_simple_collision_count(mesh) > 0:
+        subsystem = ue.get_editor_subsystem(ue.StaticMeshEditorSubsystem)
+        if subsystem and subsystem.get_simple_collision_count(mesh) > 0:
             return True
     except Exception:
         pass
@@ -818,7 +820,7 @@ def furnish_expansion(palette):
     spawn_hiding_spot("Mom's closet", (1695.0, 2860.0, 91.0), 0.0, (24.0, 88.0, 76.0), (-125.0, 0.0, -39.0), muffled, dusty=False)
 
     # Master Bedroom lounge & reading corner
-    place_cute_mesh("Master Love Seat", "Furniture/SM_Couch_11", (1040.0, 2290.0), 0.0, 270.0, 90.0, collision=True, mantle=True)
+    place_cute_mesh("Master Love Seat", "Furniture/SM_Couch_11", (1040.0, 2380.0), 0.0, 270.0, 90.0, collision=True, mantle=True)
     place_cute_mesh("Master Reading Chair", "Furniture/SM_Armchair_18", (1740.0, 2290.0), 0.0, 260.0, 135.0, collision=True, mantle=True)
     place_cute_mesh("Master Coffee Table", "Furniture/SM_Coffee_Table_03", (1180.0, 2660.0), 0.0, 165.0, 90.0, collision=True, target_size=(260.0, 220.0, 165.0))
     place_kenney_group(
@@ -900,6 +902,12 @@ def main():
     build_north_wing_shell(palette)
     furnish_expansion(palette)
     update_lighting_and_cameras()
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from house_furniture_layout import apply as apply_furniture_layout
+    from refine_house_presentation import tune_lighting
+    tune_lighting(ACTORS, {actor.get_actor_label(): actor for actor in ACTORS.get_all_level_actors()})
+    apply_furniture_layout(ACTORS, ASSETS)
 
     world = ue.get_editor_subsystem(ue.UnrealEditorSubsystem).get_editor_world()
     verify_house_expansion(world)

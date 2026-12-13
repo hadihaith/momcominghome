@@ -9,6 +9,7 @@
 #include "HouseGameMode.h"
 #include "HouseGameState.h"
 #include "HouseHider.h"
+#include "HousePlayerState.h"
 #include "HouseSeeker.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -30,8 +31,8 @@ namespace
     const FLinearColor WrongFlashColor(1.0f, 0.14f, 0.18f);
     const FLinearColor GoldFlashColor(1.0f, 0.84f, 0.28f);
     const FVector SeatFloors[] = {
-        { -97, -56, 0 }, { -97, 0, 0 }, { -97, 56, 0 },
-        { -17, -56, 0 }, { -17, 0, 0 }, { -17, 56, 0 }, { 63, 0, 0 }
+        { -100, -64, 0 }, { -100, 64, 0 }, { 0, -64, 0 }, { 0, 64, 0 },
+        { 100, -64, 0 }, { 100, 64, 0 }, { -50, 0, 0 }
     };
     constexpr int32 BurstParticleCount = 12;
     constexpr float BurstDurationSeconds = 1.35f;
@@ -42,7 +43,11 @@ AHouseCage::AHouseCage()
 {
     bReplicates = true;
     bAlwaysRelevant = true;
+    SetNetDormancy(DORM_DormantAll);
+    SetNetUpdateFrequency(20.f);
+    SetMinNetUpdateFrequency(2.f);
     PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.bStartWithTickEnabled = false;
     PrimaryActorTick.TickInterval = 0.f;
     SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("Root")));
     GateVisual = CreateDefaultSubobject<USceneComponent>(TEXT("Gate"));
@@ -91,11 +96,12 @@ AHouseCage::AHouseCage()
 
     Piece(TEXT("Mat"), RootComponent, Cube.Object, Wood.Object, {0, 0, -2}, {300, 236, 8});
     Piece(TEXT("PlayMat"), RootComponent, Cube.Object, Pink.Object, {0, 0, 0}, {261, 202, 4});
-    Barrier(TEXT("FrontBarrier"), {150, 0, 83}, {5, 118, 83});
-    Barrier(TEXT("BackBarrier"), {-150, 0, 83}, {5, 118, 83});
-    Barrier(TEXT("LeftBarrier"), {0, -112, 83}, {150, 5, 83});
-    Barrier(TEXT("RightBarrier"), {0, 112, 83}, {150, 5, 83});
-    Barrier(TEXT("LidBarrier"), {0, 0, 169}, {155, 117, 5});
+    constexpr double Top = HousePlaypenGeometry::RailTop;
+    Barrier(TEXT("FrontBarrier"), {150, 0, Top / 2}, {5, 118, Top / 2});
+    Barrier(TEXT("BackBarrier"), {-150, 0, Top / 2}, {5, 118, Top / 2});
+    Barrier(TEXT("LeftBarrier"), {0, -112, Top / 2}, {150, 5, Top / 2});
+    Barrier(TEXT("RightBarrier"), {0, 112, Top / 2}, {150, 5, Top / 2});
+    Barrier(TEXT("LidBarrier"), {0, 0, Top + 5}, {155, 117, 5});
 
     for (int32 Side : {-1, 1})
     {
@@ -103,12 +109,12 @@ AHouseCage::AHouseCage()
         for (int32 Height : {9, 156})
         {
             Piece(FName(*FString::Printf(TEXT("SideRail%d_%d"), Side, Height)), RootComponent, Cube.Object,
-                Mint.Object, {0, Y, static_cast<double>(Height)}, {312, 12, 14});
+                Mint.Object, {0, Y, Height == 9 ? 9.0 : Top - 12}, {312, 12, 14});
         }
         for (int32 Index = -5; Index <= 5; ++Index)
         {
             Piece(FName(*FString::Printf(TEXT("SideSpindle%d_%d"), Side, Index)), RootComponent, Cylinder.Object,
-                Wood.Object, {Index * 29.0, Y, 82}, {7, 7, 146});
+                Wood.Object, {Index * 29.0, Y, Top / 2}, {7, 7, Top - 20});
         }
     }
     for (int32 Side : {-1, 1})
@@ -117,15 +123,15 @@ AHouseCage::AHouseCage()
         for (int32 Height : {9, 156})
         {
             Piece(FName(*FString::Printf(TEXT("EndRail%d_%d"), Side, Height)), Parent, Cube.Object,
-                Mint.Object, {Side * 150.0, 0, static_cast<double>(Height)}, {12, 230, 14});
+                Mint.Object, {Side * 150.0, 0, Height == 9 ? 9.0 : Top - 12}, {12, 230, 14});
         }
         for (int32 Index = -4; Index <= 4; ++Index)
         {
             Piece(FName(*FString::Printf(TEXT("EndSpindle%d_%d"), Side, Index)), Parent, Cylinder.Object,
-                Wood.Object, {Side * 150.0, Index * 27.0, 82}, {7, 7, 146});
+                Wood.Object, {Side * 150.0, Index * 27.0, Top / 2}, {7, 7, Top - 20});
         }
         Piece(FName(*FString::Printf(TEXT("TopSlat%d"), Side)), RootComponent, Cube.Object, Mint.Object,
-            {0, Side * 112.0, 165}, {312, 10, 8});
+            {0, Side * 112.0, Top - 4}, {312, 10, 8});
     }
     Piece(TEXT("LockPlate"), GateVisual, Cube.Object, Ink.Object, {155, 0, 95}, {8, 99, 54});
     NoteButtons.Add(Piece(TEXT("MoonButton"), GateVisual, Cube.Object, ButtonMaterial.Object, {161, -31, 92}, {7, 20, 15}));
@@ -376,7 +382,7 @@ bool AHouseCage::StartPuzzle(AHouseHider& Kid)
     StartNewSequence(ServerNow());
     Kid.PlayLockPress();
     OnLockDataUpdated();
-    ForceNetUpdate();
+    FlushCageNet();
     return true;
 }
 
@@ -433,7 +439,7 @@ bool AHouseCage::SubmitNote(AHouseHider& Kid, uint8 Note)
         else
         {
             OnLockDataUpdated();
-            ForceNetUpdate();
+            FlushCageNet();
         }
     }
     else
@@ -450,7 +456,7 @@ bool AHouseCage::SubmitNote(AHouseHider& Kid, uint8 Note)
             Mode->PostEvent(TEXT("PLAYPEN ALARM! SOMEONE IS MESSING WITH THE LULLABY LOCK!"), 2.8f);
         }
         OnLockDataUpdated();
-        ForceNetUpdate();
+        FlushCageNet();
     }
     return true;
 }
@@ -469,7 +475,7 @@ void AHouseCage::CancelPuzzle(AHouseHider* ExpectedSolver)
     {
         LockData.ActiveRescuer = nullptr;
         OnLockDataUpdated();
-        ForceNetUpdate();
+        FlushCageNet();
     }
     else if (LockData.State == EPlaypenLockState::ShowingCues || LockData.State == EPlaypenLockState::AwaitingInput)
     {
@@ -501,7 +507,7 @@ void AHouseCage::ForceSequenceForTest(const TArray<uint8>& CustomSequence)
     LockData.PhaseStartedAt = ServerNow();
     LockData.LockoutEndTime = 0.0;
     OnLockDataUpdated();
-    ForceNetUpdate();
+    FlushCageNet();
 }
 
 void AHouseCage::ReleasePrisoners(AHouseHider* Rescuer)
@@ -571,6 +577,11 @@ void AHouseCage::ReleasePrisoners(AHouseHider* Rescuer)
 
     if (Released > 0)
     {
+        if (AHousePlayerState* RescuerPS = Rescuer ? Rescuer->GetPlayerState<AHousePlayerState>() : nullptr)
+        {
+            RescuerPS->KidsRescued += Released;
+            RescuerPS->ForceNetUpdate();
+        }
         if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
         {
             const APlayerState* PS = Rescuer ? Rescuer->GetPlayerState() : nullptr;
@@ -581,7 +592,7 @@ void AHouseCage::ReleasePrisoners(AHouseHider* Rescuer)
         }
     }
     OnLockDataUpdated();
-    ForceNetUpdate();
+    FlushCageNet();
 }
 
 void AHouseCage::ResetPuzzle()
@@ -594,7 +605,7 @@ void AHouseCage::ResetPuzzle()
     LockData.PhaseStartedAt = -1.0;
     LockData.LockoutEndTime = 0.0;
     OnLockDataUpdated();
-    ForceNetUpdate();
+    FlushCageNet();
 }
 
 FString AHouseCage::PuzzlePrompt(const AHouseHider& Kid, double) const
@@ -794,6 +805,22 @@ void AHouseCage::OnLockDataUpdated()
             }
         }
     }
+
+    UpdateTickState();
+}
+
+void AHouseCage::FlushCageNet()
+{
+    FlushNetDormancy();
+    ForceNetUpdate();
+}
+
+void AHouseCage::UpdateTickState()
+{
+    const double LocalNow = ClientLocalNow();
+    const bool bGateAnim = GetNetMode() != NM_DedicatedServer && LocalUnlockAt > -50.0 && (LocalNow - LocalUnlockAt) >= 0.0 && (LocalNow - LocalUnlockAt) < 2.35;
+    const bool bPressAnim = GetNetMode() != NM_DedicatedServer && LocalPressNote != 0 && (LocalNow - LocalPressAt) >= 0.0 && (LocalNow - LocalPressAt) < 0.65;
+    SetActorTickEnabled(LockData.State != EPlaypenLockState::Idle || bGateAnim || bPressAnim);
 }
 
 void AHouseCage::Tick(float DeltaSeconds)
@@ -823,7 +850,7 @@ void AHouseCage::Tick(float DeltaSeconds)
                     LockData.CurrentHighlightIndex = INDEX_NONE;
                     LockData.PhaseStartedAt = Time;
                     OnLockDataUpdated();
-                    ForceNetUpdate();
+                    FlushCageNet();
                 }
                 else
                 {
@@ -835,7 +862,7 @@ void AHouseCage::Tick(float DeltaSeconds)
                     {
                         LockData.CurrentHighlightIndex = NewHighlight;
                         OnLockDataUpdated();
-                        ForceNetUpdate();
+                        FlushCageNet();
                     }
                 }
             }
@@ -849,7 +876,7 @@ void AHouseCage::Tick(float DeltaSeconds)
             if (IsValid(LockData.ActiveRescuer) && (!LockData.ActiveRescuer->CanSolveCage() || !CanReach(*LockData.ActiveRescuer, true)))
             {
                 LockData.ActiveRescuer = nullptr;
-                ForceNetUpdate();
+                FlushCageNet();
             }
             if (!HasPrisoner())
             {
@@ -861,7 +888,7 @@ void AHouseCage::Tick(float DeltaSeconds)
                 {
                     StartNewSequence(Time);
                     OnLockDataUpdated();
-                    ForceNetUpdate();
+                    FlushCageNet();
                 }
                 else
                 {
@@ -884,6 +911,7 @@ void AHouseCage::Tick(float DeltaSeconds)
 
     if (GetNetMode() == NM_DedicatedServer)
     {
+        UpdateTickState();
         return;
     }
 
@@ -893,7 +921,7 @@ void AHouseCage::Tick(float DeltaSeconds)
         ? FMath::SmoothStep(0.0, static_cast<double>(HousePlaypenTiming::GateRise), OpenTime) *
           (1.0 - FMath::SmoothStep(1.55, 2.18, OpenTime))
         : 0.0;
-    GateVisual->SetRelativeLocation({0, 0, 165 * GateLift});
+    GateVisual->SetRelativeLocation({0, 0, HousePlaypenGeometry::RailTop * GateLift});
 
     const FHouseLockVisual Visual = LockVisual(LocalNow);
     const double LockShake = Visual.ShakeOffset * 2.4;
@@ -978,6 +1006,8 @@ void AHouseCage::Tick(float DeltaSeconds)
             Particle->SetRelativeScale3D(FVector(Scale));
         }
     }
+
+    UpdateTickState();
 }
 
 void AHouseCage::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
