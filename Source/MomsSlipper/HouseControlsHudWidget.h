@@ -60,6 +60,9 @@ private:
         bool bIsRagdoll = false;
         bool bCarried = false;
         bool bCanFart = false;
+        bool bCanCry = false;
+        float CryCooldownRemaining = 0.f;
+        float CryCooldownRatio = 0.f;
         float FartCooldownRemaining = 0.f;
         float FartCooldownRatio = 0.f;
         bool bHasRoll = false;

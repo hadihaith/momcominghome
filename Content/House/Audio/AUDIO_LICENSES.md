@@ -1,8 +1,35 @@
 # Audio sources and licenses
 
+## Recorded farts: CC BY 4.0, credit required
+
+The six fart sounds are real recordings cut from one field recording. The license allows commercial use and needs no royalties, but **the game's credits must include the attribution line below**. A Steam release is fine as long as the credit ships with it.
+
+- **Work:** "Farts // pieruja"
+- **Author:** YleArkisto (the Finnish Broadcasting Company Yle's sound archive)
+- **Source:** https://freesound.org/s/425594/
+- **Mirror used for the download:** https://commons.wikimedia.org/wiki/File:425594_ylearkisto_farts-pieruja.wav (uploaded to Commons by Zache; the Commons page lists CC BY 3.0, while Freesound lists CC BY 4.0. Both allow commercial use with credit.)
+- **License:** Creative Commons Attribution 4.0, https://creativecommons.org/licenses/by/4.0/
+- **Changes:** the clips were cut out, mixed to mono, high-passed at 40 Hz, normalized to −1 dBFS and faded. In-game the pitch varies by ±8%.
+
+**Credit line to ship:** `Fart sounds: "Farts // pieruja" by YleArkisto (freesound.org/s/425594), CC BY 4.0, edited.`
+
+`Scripts/import_real_farts.py` cuts the clips and imports them. The 80 MB source WAV lives in `Saved/HouseGenerator/Sources` and is not in git.
+
+| Asset | Length | Source range (s) |
+| --- | --- | --- |
+| S_Fart_Real_Thunder | 1.58 s | 284.82–286.22 |
+| S_Fart_Real_Rumble | 1.69 s | 280.81–282.32 |
+| S_Fart_Real_Pop | 0.75 s | 211.74–212.31 |
+| S_Fart_Real_Toot | 0.80 s | 135.75–136.37 |
+| S_Fart_Real_Squeak | 1.45 s | 120.70–121.97 |
+| S_Fart_Real_Classic | 1.23 s | 85.16–86.21 |
+| SC_Fart | cue | Random no-repeat, pitch 0.93–1.08, falloff 2200 (fallback only; the game picks the waves itself) |
+
+A pure CC0 alternative was checked but not used: "Gastric Distress" by LFA, https://opengameart.org/content/gastric-distress (CC0). Those sounds are made with mouth and hands, not real farts. Rejected: the Wikimedia Commons fart files under CC BY-SA (share-alike) and OpenGameArt "Synthetic Farts" (CC BY 3.0, synthetic).
+
 ## Original procedural audio (this project)
 
-These sounds were synthesized from scratch by `Scripts/create_comedy_audio.py`, using oscillators, noise and resonant filters written in plain Python. No samples, recordings or third-party sound libraries were used. They are original work owned by the project, with no third-party license, attribution or royalty obligations. They are safe for commercial release on Steam.
+These sounds are synthesized from scratch by `Scripts/create_comedy_audio.py` with oscillators, noise and resonant filters written in plain Python. No samples or third-party libraries are used. They are original project work with no license, attribution or royalty obligations.
 
 | Asset | Folder | Length | Source |
 | --- | --- | --- | --- |
@@ -10,26 +37,19 @@ These sounds were synthesized from scratch by `Scripts/create_comedy_audio.py`, 
 | S_BabyCry_Sob | Crying | 2.97 s | `make_cry_sob` (seed 12) |
 | S_BabyCry_Hiccup | Crying | 2.69 s | `make_cry_hiccup` (seed 13) |
 | SC_BabyCry | Crying | cue | Random no-repeat, pitch 0.92–1.08, falloff 2800 |
-| S_Fart_Squeaker | Farts | 0.60 s | `make_fart_squeaker` (seed 21) |
-| S_Fart_ClassicRip | Farts | 1.00 s | `make_fart_classic` (seed 22) |
-| S_Fart_Bubbly | Farts | 0.85 s | `make_fart_bubbly` (seed 23) |
-| S_Fart_TubaToot | Farts | 0.80 s | `make_fart_tuba` (seed 24) |
-| S_Fart_Flutter | Farts | 1.20 s | `make_fart_flutter` (seed 25) |
-| S_Fart_Sneaky | Farts | 1.36 s | `make_fart_sneaky` (seed 26) |
-| SC_Fart | Farts | cue | Random no-repeat, pitch 0.90–1.12, falloff 2200 |
 | S_MomEw_Cough | Mom | 1.18 s | `make_mom_ew` (seed 31) |
 | S_MomEw_Ugh | Mom | 1.43 s | `make_mom_ugh` (seed 32) |
 | SC_MomEw | Mom | cue | Random no-repeat, pitch 0.96–1.04, falloff 2000 |
+| S_Step_Kid_{Wood,Carpet,Tile,Stairs}_1–4 | Footsteps | 0.19–0.31 s | `step(surface, heavy=False)` (seeds 100–133) |
+| S_Step_Mom_{Wood,Carpet,Tile,Stairs}_1–4 | Footsteps | 0.29–0.48 s | `step(surface, heavy=True)` plus a slipper slap (seeds 200–233) |
+| SC_Step_{Kid,Mom}_{Wood,Carpet,Tile,Stairs} | Footsteps | cue | Random no-repeat, pitch 0.94–1.06; attenuation and occlusion come from code |
 
-Generated 2026-12-15. The seeds are fixed, so rerunning the script reproduces the same files.
+Regenerated 2026-12-16. The seeds are fixed, so rerunning the script reproduces the same files.
 
-## Optional CC0 replacements (not used, unverified)
+## Sound classes
 
-Automated downloads were blocked (OpenGameArt returned HTTP 403), so no third-party audio is in the project. To swap in recorded sounds later, check each page's license yourself before downloading. Only use files marked **CC0 1.0 / Public Domain**. "Attribution" or "NonCommercial" licenses are not equivalent. Log the URL, author and license here.
+`Content/House/Audio/Mix` holds `SCL_HouseMusic`, `SCL_HouseSFX` and `SMX_HouseVolumes`, created by `Scripts/setup_sound_classes.py`. SFX is the project's default sound class, so every sound without an explicit class is controlled by the SFX slider.
 
-- Freesound, CC0 filter, "baby cry": https://freesound.org/search/?q=baby+cry&f=license%3A%22Creative+Commons+0%22
-- Freesound, CC0 filter, "fart": https://freesound.org/search/?q=fart&f=license%3A%22Creative+Commons+0%22
-- Freesound, CC0 filter, "cough": https://freesound.org/search/?q=cough&f=license%3A%22Creative+Commons+0%22
-- OpenGameArt, CC0 sound effects: https://opengameart.org/art-search-advanced?field_art_type_tid%5B%5D=13&field_art_licenses_tid%5B%5D=4
+## Adding a sound
 
-To replace a sound, import the new WAV over the asset of the same name, or add it to the folder and rerun the cue build.
+Log every third-party file's URL, author and license here before importing it. CC0 needs nothing more. CC BY needs a credit line in the game. Avoid NonCommercial (NC) and ShareAlike (SA) licenses.

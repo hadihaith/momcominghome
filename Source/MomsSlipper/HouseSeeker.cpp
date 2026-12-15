@@ -64,6 +64,31 @@ AHouseSeeker::AHouseSeeker()
 
     static ConstructorHelpers::FObjectFinder<USoundBase> CoughAsset(TEXT("/Game/House/Audio/Mom/SC_MomEw"));
     StinkCoughSound = CoughAsset.Object;
+
+    static ConstructorHelpers::FObjectFinder<USoundBase> StepWoodAsset(TEXT("/Game/House/Audio/Footsteps/SC_Step_Mom_Wood"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> StepCarpetAsset(TEXT("/Game/House/Audio/Footsteps/SC_Step_Mom_Carpet"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> StepTileAsset(TEXT("/Game/House/Audio/Footsteps/SC_Step_Mom_Tile"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> StepStairsAsset(TEXT("/Game/House/Audio/Footsteps/SC_Step_Mom_Stairs"));
+    StepWoodSound = StepWoodAsset.Object;
+    StepCarpetSound = StepCarpetAsset.Object;
+    StepTileSound = StepTileAsset.Object;
+    StepStairsSound = StepStairsAsset.Object;
+    StepInnerRadius = HouseFootstepTuning::MomInnerRadius;
+    StepFalloff = HouseFootstepTuning::MomFalloff;
+}
+
+bool AHouseSeeker::GetStepProfile(const float Speed2D, FHouseStepProfile& OutProfile) const
+{
+    if (bPassedOut)
+    {
+        return false;
+    }
+    // Heavy, deliberate house-slipper stride, loud enough to warn kids through a wall.
+    OutProfile.StrideDistance = bIsCrouched ? 110.f : 150.f;
+    OutProfile.Volume = FMath::GetMappedRangeValueClamped(FVector2D(150.f, 600.f), FVector2D(0.6f, 1.f), Speed2D) *
+        (bIsCrouched ? 0.6f : 1.f);
+    OutProfile.Pitch = FMath::FRandRange(0.9f, 1.0f);
+    return true;
 }
 
 void AHouseSeeker::BeginPlay()
@@ -160,6 +185,16 @@ bool AHouseSeeker::IsStinkSlowed() const
     return StinkSlowUntil > Now;
 }
 
+bool AHouseSeeker::IsStinkFumbling(const double ServerNow) const
+{
+    return ServerNow < StinkSlowUntil - (HouseFartTuning::MomSlowSeconds - HouseFartTuning::ThrowFumbleSeconds);
+}
+
+bool AHouseSeeker::IsStinkImmune(const double ServerNow) const
+{
+    return StinkSlowUntil > 0.0 && ServerNow < StinkSlowUntil + HouseFartTuning::MomImmunitySeconds;
+}
+
 void AHouseSeeker::ApplyStinkSpeed()
 {
     // Runs on the server and on Mom's own client so movement prediction agrees on the speed.
@@ -184,7 +219,14 @@ bool AHouseSeeker::ReactToStink()
     }
     const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
     const double Now = State ? State->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
-    StinkSlowUntil = FMath::Max(StinkSlowUntil, Now + HouseFartTuning::MomSlowSeconds);
+    if (IsStinkImmune(Now))
+    {
+        return false;
+    }
+    // "Stink Stagger": slowed, gagging, and the slipper fumbled out of a charge.
+    StinkSlowUntil = Now + HouseFartTuning::MomSlowSeconds;
+    bIsChargingSlipper = false;
+    ServerChargeStartedAt = -1.0;
     ApplyStinkSpeed();
     MulticastStinkReaction();
     ForceNetUpdate();
@@ -212,6 +254,12 @@ void AHouseSeeker::MulticastStinkReaction_Implementation()
     }
     if (IsLocallyControlled())
     {
+        if (bLocalCharging)
+        {
+            bLocalCharging = false;
+            LocalChargeStartedAt = -1.0;
+            HideAimArc();
+        }
         if (APlayerController* PC = Cast<APlayerController>(GetController()))
         {
             // A small recoil, like turning away from the smell.
@@ -298,7 +346,7 @@ float AHouseSeeker::GetChargeAlpha() const
 bool AHouseSeeker::IsSlipperReady(double ServerNow) const
 {
     return AllowsMovementInput() && !CarriedKid && Slipper && !Slipper->bInFlight &&
-        GetSlipperCooldownRemaining(ServerNow) <= 0.f;
+        GetSlipperCooldownRemaining(ServerNow) <= 0.f && !IsStinkFumbling(ServerNow);
 }
 
 void AHouseSeeker::BeginAimCharge()

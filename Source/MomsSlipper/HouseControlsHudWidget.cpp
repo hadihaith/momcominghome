@@ -319,12 +319,22 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
         TAttribute<EHouseKeycapStyle> StyleAttr, TAttribute<bool> PressedAttr, TAttribute<bool> UnavailAttr,
         TAttribute<float> CdRatioAttr, TAttribute<float> CdSecAttr)
     {
-        // A carried kid can only fart, so every other kid tile folds away.
+        // A carried kid can only cry (LMB) or fart, so every other kid tile folds away; the cry tile exists only
+        // while carried and vanishes the moment the kid is deposited, dropped or freed.
         const bool bFartTile = FCString::Strcmp(KeyText, TEXT("X")) == 0;
+        const bool bCryTile = MouseBtn == EHouseMouseButton::Left;
         return SNew(SHorizontalBox)
-            .Visibility_Lambda([this, bFartTile]
+            .Visibility_Lambda([this, bFartTile, bCryTile]
             {
-                return (!Snap.bMom && Snap.bCarried && !bFartTile) ? EVisibility::Collapsed : EVisibility::Visible;
+                if (Snap.bMom)
+                {
+                    return EVisibility::Visible;
+                }
+                if (bCryTile)
+                {
+                    return Snap.bCarried ? EVisibility::Visible : EVisibility::Collapsed;
+                }
+                return (Snap.bCarried && !bFartTile) ? EVisibility::Collapsed : EVisibility::Visible;
             })
             + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
             [
@@ -372,6 +382,19 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
                     [
                         SNew(SHorizontalBox)
                         .Visibility_Lambda([this] { return !Snap.bMom ? EVisibility::Visible : EVisibility::Collapsed; })
+                        + SHorizontalBox::Slot().AutoWidth()
+                        [
+                            DockTile(TEXT("LMB"), EHouseMouseButton::Left,
+                                FText::FromString(TEXT("CRY!")),
+                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
+                                {
+                                    return Snap.CryCooldownRemaining > 0.f ? EHouseKeycapStyle::Muted : EHouseKeycapStyle::Highlight;
+                                }),
+                                TAttribute<bool>::CreateLambda([this] { return Snap.bMouseLeftDown; }),
+                                TAttribute<bool>::CreateLambda([this] { return !Snap.bCanCry; }),
+                                TAttribute<float>::CreateLambda([this] { return Snap.CryCooldownRatio; }),
+                                TAttribute<float>::CreateLambda([this] { return Snap.CryCooldownRemaining; }))
+                        ]
                         + SHorizontalBox::Slot().AutoWidth()
                         [
                             DockTile(TEXT("SPACE"), EHouseMouseButton::None,
@@ -616,9 +639,12 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
         Snap.FartCooldownRemaining = Hider->GetFartCooldownRemaining();
         Snap.FartCooldownRatio = FMath::Clamp(Snap.FartCooldownRemaining / HouseFartTuning::CooldownSeconds, 0.f, 1.f);
         Snap.bCanFart = Hider->CanFartNow();
+        Snap.bCanCry = Hider->CanCryNow();
+        Snap.CryCooldownRemaining = Snap.bCarried ? Hider->GetCryCooldownRemaining() : 0.f;
+        Snap.CryCooldownRatio = FMath::Clamp(Snap.CryCooldownRemaining / HouseCryTuning::BurstCooldownSeconds, 0.f, 1.f);
         if (Hider->Detention != EHouseDetention::Free)
         {
-            // Mom is carrying the kid: keep only the fart tile.
+            // Mom is carrying the kid: keep only the cry and fart tiles.
             Snap.bHasDock = Snap.bCarried;
             Snap.Prompt = EPromptType::None;
             PromptAlpha = FMath::FInterpTo(PromptAlpha, 0.f, InDeltaTime, 14.f);

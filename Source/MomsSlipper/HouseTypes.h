@@ -117,19 +117,53 @@ namespace HouseFartTuning
 {
     inline constexpr float CooldownSeconds = 9.0f;
     inline constexpr float StinkCloudSeconds = 2.5f;
-    inline constexpr float StinkCloudRadius = 150.f;
+    inline constexpr float StinkCloudRadius = 160.f;
     inline constexpr float StinkCloudHeight = 220.f;
-    inline constexpr float MomSlowMultiplier = 0.85f;
-    inline constexpr float MomSlowSeconds = 1.2f;
-    inline constexpr float PitchMin = 0.90f;
-    inline constexpr float PitchMax = 1.12f;
+    /** "Stink Stagger": Mom walks at 70% speed for this long. */
+    inline constexpr float MomSlowMultiplier = 0.70f;
+    inline constexpr float MomSlowSeconds = 2.0f;
+    /** Mom fumbles the slipper and cannot charge or throw for this long. */
+    inline constexpr float ThrowFumbleSeconds = 0.8f;
+    /** After a stagger ends Mom shrugs off stink for this long, so kids cannot stun-lock her. */
+    inline constexpr float MomImmunitySeconds = 4.0f;
+    inline constexpr float PitchMin = 0.92f;
+    inline constexpr float PitchMax = 1.08f;
     inline constexpr float ReplayWindowSeconds = 1.5f;
 }
 
 namespace HouseCryTuning
 {
-    inline constexpr float FadeInSeconds = 0.12f;
+    inline constexpr float FadeInSeconds = 0.08f;
     inline constexpr float FadeOutSeconds = 0.25f;
+    /** A carried kid's click-to-cry: minimum time between bursts, and how long the tears keep flying. */
+    inline constexpr float BurstCooldownSeconds = 1.5f;
+    inline constexpr float BurstSeconds = 1.4f;
+}
+
+/** What a foot landed on. Read from StepSurface.* actor tags (Scripts/tag_step_surfaces.py). */
+enum class EHouseStepSurface : uint8
+{
+    Wood, Carpet, Tile, Stairs
+};
+
+/** How a character's footsteps sound at its current speed. */
+struct FHouseStepProfile
+{
+    float StrideDistance = 110.f;
+    float Volume = 0.4f;
+    float Pitch = 1.f;
+};
+
+namespace HouseFootstepTuning
+{
+    /** Mom is heard across the house, muffled through walls and floors; kids only up close. */
+    inline constexpr float MomInnerRadius = 450.f;
+    inline constexpr float MomFalloff = 3400.f;
+    inline constexpr float KidInnerRadius = 200.f;
+    inline constexpr float KidFalloff = 1500.f;
+    inline constexpr float OcclusionLowPassHz = 900.f;
+    inline constexpr float OcclusionVolume = 0.42f;
+    inline constexpr float CrouchVolume = 0.11f;
 }
 
 namespace HousePlaypenGeometry

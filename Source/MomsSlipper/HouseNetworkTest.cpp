@@ -1145,8 +1145,8 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     TestNotNull(TEXT("Mom uses the house camera boom"), MomBoom);
     float MinArmFraction = 1.f;
     float MaxArmFraction = 0.f;
-    bool bCriedWholeCarry = true;
-    bool bTearsShown = true;
+    bool bNeverAutoCried = true;
+    bool bNoTearsWithoutCry = true;
 
     USkeletalMeshComponent* MomBody = Mom->GetVisibleBody();
     TestTrue(TEXT("Carry is checked against the imported Mom hands"), Mom->HasRetargetedBody() &&
@@ -1198,13 +1198,11 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
             MinArmFraction = FMath::Min(MinArmFraction, MomBoom->GetCurrentArmFraction());
             MaxArmFraction = FMath::Max(MaxArmFraction, MomBoom->GetCurrentArmFraction());
         }
-        bCriedWholeCarry &= Kid->IsCrying();
-        bool bAnyTear = false;
+        bNeverAutoCried &= !Kid->IsCrying();
         for (const UStaticMeshComponent* Tear : Kid->TearDrops)
         {
-            bAnyTear |= Tear && Tear->IsVisible();
+            bNoTearsWithoutCry &= !(Tear && Tear->IsVisible());
         }
-        bTearsShown &= bAnyTear;
         const FVector Hands = (MomBody->GetSocketLocation(TEXT("LeftHand")) + MomBody->GetSocketLocation(TEXT("RightHand"))) * .5;
         const FVector Torso = (BabyBody->GetSocketLocation(BabySpine) + BabyBody->GetSocketLocation(BabyHips)) * .5;
         const FVector Support = Hands + Mom->GetActorForwardVector() * HousePlaypenTiming::CarryForward + FVector(0, 0, HousePlaypenTiming::CarryUp);
@@ -1244,8 +1242,43 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     {
         MomBoom->bUsePawnControlRotation = true;
     }
-    TestTrue(TEXT("The baby cries for the whole carry"), bCriedWholeCarry);
-    TestTrue(TEXT("Tears spring from the carried baby's face"), bTearsShown);
+    TestTrue(TEXT("A carried baby never cries on its own"), bNeverAutoCried);
+    TestTrue(TEXT("No tears without a cry"), bNoTearsWithoutCry);
+
+    // Click-to-cry: a burst of sound and tears per press, with a cooldown, only while carried.
+    {
+        TestTrue(TEXT("A carried baby can cry"), Kid->CanCryNow());
+        const uint8 CriesBefore = Kid->CryBurstSequence;
+        TestTrue(TEXT("The server starts a cry burst"), Kid->TriggerCryAuthority());
+        TestEqual(TEXT("The cry burst replicates as a new sequence"), static_cast<int32>(Kid->CryBurstSequence), CriesBefore + 1);
+        EvaluateCarry(1.f / 60.f);
+        TestTrue(TEXT("The carried baby cries after the click"), Kid->IsCrying());
+        bool bAnyTear = false;
+        for (const UStaticMeshComponent* Tear : Kid->TearDrops)
+        {
+            bAnyTear |= Tear && Tear->IsVisible();
+        }
+        TestTrue(TEXT("A burst of tears springs from the baby's face"), bAnyTear);
+        TestFalse(TEXT("The server rejects a cry during the cooldown"), Kid->TriggerCryAuthority());
+        TestTrue(TEXT("Cry cooldown is 1.5 s"),
+            FMath::IsNearlyEqual(Kid->GetCryCooldownRemaining(), HouseCryTuning::BurstCooldownSeconds, 0.05f));
+        for (int32 Frame = 0; Frame < FMath::CeilToInt(HouseCryTuning::BurstSeconds * 60.f) + 2; ++Frame)
+        {
+            Advance(1, 1.f / 60.f);
+            EvaluateCarry(1.f / 60.f);
+        }
+        TestFalse(TEXT("The cry burst ends on its own"), Kid->IsCrying());
+        TestFalse(TEXT("The cooldown outlasts the burst"), Kid->CanCryNow());
+        for (int32 Frame = 0; Frame < FMath::CeilToInt((HouseCryTuning::BurstCooldownSeconds - HouseCryTuning::BurstSeconds) * 60.f) + 2; ++Frame)
+        {
+            Advance(1, 1.f / 60.f);
+            EvaluateCarry(1.f / 60.f);
+        }
+        TestTrue(TEXT("The baby can cry again after the cooldown"), Kid->CanCryNow());
+        TestTrue(TEXT("A second burst starts after the cooldown"), Kid->TriggerCryAuthority());
+        EvaluateCarry(1.f / 60.f);
+        TestTrue(TEXT("The second burst plays"), Kid->IsCrying());
+    }
 
     // Fart while carried: Mom gets a face full, is briefly slowed, and keeps hold of the baby.
     const float MomBaseSpeed = GetDefault<AHouseSeeker>(Mom->GetClass())->GetCharacterMovement()->MaxWalkSpeed;
@@ -1254,18 +1287,30 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("A carried baby can fart"), static_cast<int32>(Kid->FartEvent.Sequence), FartsBefore + 1);
     TestTrue(TEXT("A carried fart goes off in Mom's face"), Kid->FartEvent.Context == EHouseFartContext::Carried);
     TestTrue(TEXT("Mom is stink-slowed"), Mom->IsStinkSlowed());
+    const AHouseGameState* StinkClock = World->GetGameState<AHouseGameState>();
+    TestTrue(TEXT("The stink stagger lasts 2 s"), FMath::IsNearlyEqual(
+        static_cast<float>(Mom->StinkSlowUntil - StinkClock->GetServerWorldTimeSeconds()), HouseFartTuning::MomSlowSeconds, 0.05f));
+    TestTrue(TEXT("Mom fumbles the slipper at the start of a stagger"), Mom->IsStinkFumbling(StinkClock->GetServerWorldTimeSeconds()));
+    TestFalse(TEXT("Mom cannot throw while fumbling"), Mom->IsSlipperReady(StinkClock->GetServerWorldTimeSeconds()));
+    TestFalse(TEXT("A stagger cancels the slipper charge"), Mom->bIsChargingSlipper);
+    TestFalse(TEXT("A second fart cannot re-stagger Mom mid-stagger"), Mom->ReactToStink());
     static_cast<AActor*>(Mom)->Tick(1.f / 60.f);
-    TestTrue(TEXT("Stink slows Mom's walk by 15%"),
+    TestTrue(TEXT("Stink slows Mom's walk by 30%"),
         FMath::IsNearlyEqual(Mom->GetCharacterMovement()->MaxWalkSpeed, MomBaseSpeed * HouseFartTuning::MomSlowMultiplier, 0.5f));
     TestTrue(TEXT("A fart never makes Mom drop the baby"), Mom->CarriedKid == Kid && Kid->Detention == EHouseDetention::Carried);
     TestTrue(TEXT("Fart cooldown starts on the server"),
         FMath::IsNearlyEqual(Kid->GetFartCooldownRemaining(), HouseFartTuning::CooldownSeconds, 0.05f));
     Kid->TriggerFartAuthority();
     TestEqual(TEXT("The server rejects a fart during cooldown"), static_cast<int32>(Kid->FartEvent.Sequence), FartsBefore + 1);
-    Advance(FMath::CeilToInt(HouseFartTuning::MomSlowSeconds / .1f) + 1);
+    Advance(FMath::CeilToInt(HouseFartTuning::ThrowFumbleSeconds / .1f) + 1);
+    TestFalse(TEXT("The slipper fumble wears off after 0.8 s"), Mom->IsStinkFumbling(StinkClock->GetServerWorldTimeSeconds()));
+    TestTrue(TEXT("Mom is still staggered after the fumble"), Mom->IsStinkSlowed());
+    Advance(FMath::CeilToInt((HouseFartTuning::MomSlowSeconds - HouseFartTuning::ThrowFumbleSeconds) / .1f) + 1);
     static_cast<AActor*>(Mom)->Tick(1.f / 60.f);
     TestTrue(TEXT("Mom's speed recovers after the stink wears off"),
         !Mom->IsStinkSlowed() && FMath::IsNearlyEqual(Mom->GetCharacterMovement()->MaxWalkSpeed, MomBaseSpeed));
+    TestTrue(TEXT("Mom is briefly immune to stink after recovering"), Mom->IsStinkImmune(StinkClock->GetServerWorldTimeSeconds()));
+    TestFalse(TEXT("Stink during the immunity window is ignored"), Mom->ReactToStink());
 
     Mom->GetCharacterMovement()->StopMovementImmediately();
     Mom->SetActorLocationAndRotation({235, -60, MomFloorZ()}, FRotator(0, 180, 0), false, nullptr, ETeleportType::TeleportPhysics);
@@ -1278,6 +1323,8 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     }
     static_cast<AActor*>(Kid)->Tick(1.f / 60.f);
     TestFalse(TEXT("The baby stops crying once deposited"), Kid->IsCrying());
+    TestFalse(TEXT("A deposited baby cannot cry"), Kid->CanCryNow());
+    TestFalse(TEXT("The server rejects a cry from a deposited baby"), Kid->TriggerCryAuthority());
     {
         const AHouseHider* KidDefaults = GetDefault<AHouseHider>(Kid->GetClass());
         TestTrue(TEXT("Deposit restores the baby's camera and visibility responses"),
@@ -1290,6 +1337,7 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
 
     // On-foot fart: the cloud lingers, and Mom walking into it reacts once.
     {
+        Mom->StinkSlowUntil = 0.0; // Clear the immunity left by the carried fart.
         const AHouseGameState* Clock = World->GetGameState<AHouseGameState>();
         const FTransform HelperSpotTransform = Helper->GetActorTransform();
         const FTransform MomTransform = Mom->GetActorTransform();

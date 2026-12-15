@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "HouseAudioSettings.h"
 #include "GenericPlatform/GenericWindow.h"
 #include "Styling/SlateTypes.h"
 #include "Widgets/SCompoundWidget.h"
@@ -100,10 +101,9 @@ private:
     bool bNeedsFocus = true;
     bool bOnlineServiceReady = false;
     bool bGamepad = false;
-    bool bAudioMuted = false;
     bool bAudioDirty = false;
     bool bPendingVSync = true;
-    float MasterVolume = 1.f;
+    FHouseVolumeSettings Volumes;
     float PendingFrameRate = 0.f;
     float PendingResolutionScale = 100.f;
     float IntroElapsed = 0.f;

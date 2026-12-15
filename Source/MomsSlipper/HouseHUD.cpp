@@ -1,4 +1,8 @@
 #include "HouseHUD.h"
+#include "HouseAudioSettings.h"
+#include "Sound/SoundClass.h"
+#include "Sound/SoundMix.h"
+#include "Engine/Texture2D.h"
 #include "HouseWorldRegistry.h"
 #include "Components/TextRenderComponent.h"
 #include "Animation/AnimSequence.h"
@@ -60,6 +64,12 @@ AHouseHUD::AHouseHUD()
     MomVictoryBellSound = MomBellAsset.Object;
     KidsVictorySound = KidsWinAsset.Object;
     AwardRevealSound = AwardAsset.Object;
+    static ConstructorHelpers::FObjectFinder<USoundClass> MusicClassAsset(HouseAudio::MusicClassPath);
+    static ConstructorHelpers::FObjectFinder<USoundClass> SfxClassAsset(HouseAudio::SfxClassPath);
+    static ConstructorHelpers::FObjectFinder<USoundMix> VolumeMixAsset(HouseAudio::VolumeMixPath);
+    MusicSoundClass = MusicClassAsset.Object;
+    SfxSoundClass = SfxClassAsset.Object;
+    VolumeSoundMix = VolumeMixAsset.Object;
 
     static ConstructorHelpers::FObjectFinder<USkeletalMesh> MomMeshAsset(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Quinn_Simple"));
     static ConstructorHelpers::FObjectFinder<USkeletalMesh> KidMeshAsset(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple"));
@@ -117,6 +127,11 @@ void AHouseHUD::Center(const FString& Value, float Y, float Size, const FLinearC
 void AHouseHUD::BeginPlay()
 {
     Super::BeginPlay();
+    if (PlayerOwner && PlayerOwner->IsLocalController() && GetNetMode() != NM_DedicatedServer)
+    {
+        // Saved Master/Music/SFX levels apply before any music or effect plays.
+        FHouseVolumeSettings::Load().Apply(GetWorld());
+    }
     if (FSlateApplication::IsInitialized() && PlayerOwner && PlayerOwner->IsLocalController())
     {
         ActivationHandle = FSlateApplication::Get().OnApplicationActivationStateChanged().AddUObject(this, &ThisClass::OnAppActivation);
@@ -227,6 +242,7 @@ void AHouseHUD::Tick(float DeltaSeconds)
                     if (ResultsStingAudio)
                     {
                         ResultsStingAudio->bIsUISound = true;
+                        ResultsStingAudio->SoundClassOverride = MusicSoundClass;
                         ResultsStingAudio->Play();
                     }
                 }
@@ -392,7 +408,7 @@ void AHouseHUD::UpdateLobbyAudio(bool bPlay, bool bImmediateStop)
         StopLobbyAudio();
         return;
     }
-    auto SyncLoop = [this, bPlay](TObjectPtr<UAudioComponent>& Comp, USoundBase* Sound, float TargetVol)
+    auto SyncLoop = [this, bPlay](TObjectPtr<UAudioComponent>& Comp, USoundBase* Sound, float TargetVol, USoundClass* Class)
     {
         if (bPlay)
         {
@@ -403,6 +419,7 @@ void AHouseHUD::UpdateLobbyAudio(bool bPlay, bool bImmediateStop)
                 {
                     Comp->bIsUISound = true;
                     Comp->bAutoDestroy = false;
+                    Comp->SoundClassOverride = Class;
                 }
             }
             if (Comp)
@@ -417,8 +434,8 @@ void AHouseHUD::UpdateLobbyAudio(bool bPlay, bool bImmediateStop)
         }
     };
 
-    SyncLoop(HomeThemeAudio, HomeThemeSound, 0.42f);
-    SyncLoop(HomeAmbienceAudio, HomeAmbienceSound, 0.20f);
+    SyncLoop(HomeThemeAudio, HomeThemeSound, 0.42f, MusicSoundClass);
+    SyncLoop(HomeAmbienceAudio, HomeAmbienceSound, 0.20f, SfxSoundClass);
     if (!bPlay)
     {
         GetWorldTimerManager().SetTimer(LobbyFadeTimer, this, &ThisClass::StopLobbyAudio, .65f);
@@ -1118,13 +1135,7 @@ void AHouseHUD::DrawSeeker(AHouseSeeker* Seeker, double ServerNow)
 
     if (Seeker->IsStinkSlowed())
     {
-        const float StinkLeft = FMath::Clamp(static_cast<float>(Seeker->StinkSlowUntil - ServerNow) / HouseFartTuning::MomSlowSeconds, 0.f, 1.f);
-        DrawRect(FLinearColor(0.35f, 0.75f, 0.12f, 0.16f * StinkLeft), 0, 0, Canvas->ClipX, Canvas->ClipY);
-        const FString StinkText = TEXT("EW! WHO DID THAT?!");
-        float StinkW = 0.f, StinkH = 0.f;
-        GetTextSize(StinkText, StinkW, StinkH, GEngine->GetMediumFont(), 1.3f * Scale);
-        const float Bob = FMath::Sin(Now * 18.f) * 3.f * Scale;
-        Text(StinkText, MidX - StinkW * 0.5f, MidY - 80.f * Scale + Bob, 1.3f, FLinearColor(0.62f, 0.95f, 0.28f));
+        DrawStinkStagger(*Seeker, ServerNow, Now);
     }
 
     if (Seeker->StunnedUntil > ServerNow)
@@ -1208,3 +1219,90 @@ void AHouseHUD::DrawSeeker(AHouseSeeker* Seeker, double ServerNow)
         }
     }
 }
+
+UTexture2D* AHouseHUD::GetStinkVignette()
+{
+    if (StinkVignette)
+    {
+        return StinkVignette;
+    }
+    constexpr int32 Size = 128;
+    StinkVignette = UTexture2D::CreateTransient(Size, Size, PF_B8G8R8A8);
+    if (!StinkVignette)
+    {
+        return nullptr;
+    }
+    StinkVignette->SRGB = false;
+    StinkVignette->Filter = TF_Bilinear;
+    StinkVignette->AddressX = TA_Clamp;
+    StinkVignette->AddressY = TA_Clamp;
+    FTexture2DMipMap& Mip = StinkVignette->GetPlatformData()->Mips[0];
+    FColor* Pixels = static_cast<FColor*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
+    for (int32 Y = 0; Y < Size; ++Y)
+    {
+        for (int32 X = 0; X < Size; ++X)
+        {
+            const float U = (X + 0.5f) / Size * 2.f - 1.f;
+            const float V = (Y + 0.5f) / Size * 2.f - 1.f;
+            // A squarish ellipse so the corners fill, with a rippled inner edge that reads as liquid.
+            const float Radius = FMath::Pow(FMath::Pow(FMath::Abs(U), 3.f) + FMath::Pow(FMath::Abs(V), 3.f), 1.f / 3.f);
+            const float Angle = FMath::Atan2(V, U);
+            const float Ripple = 0.05f * FMath::Sin(Angle * 9.f) + 0.03f * FMath::Sin(Angle * 17.f + 1.3f);
+            const float Alpha = FMath::SmoothStep(0.52f + Ripple, 1.02f, Radius);
+            Pixels[Y * Size + X] = FColor(255, 255, 255, static_cast<uint8>(FMath::Clamp(Alpha, 0.f, 1.f) * 255.f));
+        }
+    }
+    Mip.BulkData.Unlock();
+    StinkVignette->UpdateResource();
+    return StinkVignette;
+}
+
+void AHouseHUD::DrawStinkStagger(const AHouseSeeker& Seeker, const double ServerNow, const float Now)
+{
+    const float Elapsed = HouseFartTuning::MomSlowSeconds - static_cast<float>(Seeker.StinkSlowUntil - ServerNow);
+    const float Left = static_cast<float>(Seeker.StinkSlowUntil - ServerNow);
+    const float Strength = FMath::Clamp(Elapsed / 0.15f, 0.f, 1.f) * FMath::Clamp(Left / 0.5f, 0.f, 1.f);
+    if (Strength <= 0.f || !Canvas)
+    {
+        return;
+    }
+    const float W = Canvas->ClipX;
+    const float H = Canvas->ClipY;
+    if (UTexture2D* Vignette = GetStinkVignette())
+    {
+        // Three layers breathing out of phase, each slightly rotated, give the rim a wavy, sloshing motion.
+        static const FLinearColor Greens[] = {
+            FLinearColor(0.22f, 0.62f, 0.06f), FLinearColor(0.42f, 0.78f, 0.12f), FLinearColor(0.12f, 0.42f, 0.04f)};
+        for (int32 Layer = 0; Layer < 3; ++Layer)
+        {
+            const float Phase = Now * (2.3f + Layer * 0.9f) + Layer * 2.1f;
+            const float Grow = 1.05f + 0.06f * FMath::Sin(Phase) + Layer * 0.05f;
+            const FVector2D Wobble(FMath::Sin(Phase * 0.7f) * 0.018f * W, FMath::Cos(Phase * 0.9f) * 0.022f * H);
+            const float SizeW = W * Grow;
+            const float SizeH = H * Grow;
+            DrawTexture(Vignette, (W - SizeW) * 0.5f + Wobble.X, (H - SizeH) * 0.5f + Wobble.Y, SizeW, SizeH, 0.f, 0.f, 1.f, 1.f,
+                Greens[Layer].CopyWithNewOpacity((Layer == 0 ? 0.62f : 0.38f) * Strength), BLEND_Translucent, 1.f, false,
+                FMath::Sin(Phase * 0.6f) * 2.5f, FVector2D(0.5f, 0.5f));
+        }
+    }
+    DrawRect(FLinearColor(0.35f, 0.75f, 0.12f, 0.07f * Strength), 0, 0, W, H);
+
+    const FString Callout = TEXT("EWW! STINK CLOUD!");
+    const float CalloutScale = (1.55f + 0.12f * FMath::Clamp(1.f - Elapsed / 0.25f, 0.f, 1.f)) * Scale;
+    float CalloutW = 0.f, CalloutH = 0.f;
+    GetTextSize(Callout, CalloutW, CalloutH, GEngine->GetMediumFont(), CalloutScale);
+    const float Bob = FMath::Sin(Now * 16.f) * 4.f * Scale;
+    const float Sway = FMath::Sin(Now * 7.f) * 6.f * Scale;
+    const float TextY = H * 0.5f - 96.f * Scale + Bob;
+    Text(Callout, (W - CalloutW) * 0.5f + Sway + 2.f * Scale, TextY + 2.f * Scale, CalloutScale / Scale,
+        FLinearColor(0.02f, 0.06f, 0.f, 0.8f * Strength));
+    Text(Callout, (W - CalloutW) * 0.5f + Sway, TextY, CalloutScale / Scale, FLinearColor(0.66f, 1.f, 0.26f, Strength));
+    if (Seeker.IsStinkFumbling(ServerNow))
+    {
+        const FString Fumble = TEXT("SLIPPER FUMBLED!");
+        float FumbleW = 0.f, FumbleH = 0.f;
+        GetTextSize(Fumble, FumbleW, FumbleH, GEngine->GetMediumFont(), 0.95f * Scale);
+        Text(Fumble, (W - FumbleW) * 0.5f, TextY + CalloutH + 6.f * Scale, 0.95f, FLinearColor(1.f, 0.86f, 0.42f, Strength));
+    }
+}
+

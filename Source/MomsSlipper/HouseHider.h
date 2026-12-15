@@ -225,12 +225,6 @@ public:
     TObjectPtr<USoundBase> RollLandSound;
 
     UPROPERTY(EditDefaultsOnly, Category = "Audio")
-    TObjectPtr<USoundBase> FootstepHardSound;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Audio")
-    TObjectPtr<USoundBase> FootstepSoftSound;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Audio")
     TObjectPtr<USoundBase> MantleSound;
 
     /** Randomized crying cue that loops while Mom carries this baby. */
@@ -273,6 +267,10 @@ public:
     bool CanMantleNow() const;
     bool CanFartNow() const;
     float GetFartCooldownRemaining() const;
+    /** A carried kid can cry on demand (LMB) to draw everyone's attention; nobody else can. */
+    bool CanCryNow() const;
+    float GetCryCooldownRemaining() const;
+    /** True while a cry burst is playing on this machine (sound and tears). */
     bool IsCrying() const { return bCryActive; }
     void PlayLockPress();
     void ClearDust();
@@ -290,6 +288,14 @@ public:
     /** Server time when the next fart is allowed. Sent to the owner for the HUD cooldown. */
     UPROPERTY(Replicated)
     double FartReadyAt = 0.0;
+
+    /** Bumped by the server for each cry burst; every client plays the burst when it changes. */
+    UPROPERTY(ReplicatedUsing = OnRep_CryBurst)
+    uint8 CryBurstSequence = 0;
+
+    /** Server time of the latest cry burst: drives the cooldown and keeps late joiners from replaying it. */
+    UPROPERTY(Replicated)
+    double CryBurstStartedAt = -100.0;
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
@@ -334,6 +340,7 @@ private:
     void SubmitGamepadRescue(uint8 Note);
     void DodgeRoll();
     void Fart();
+    void Cry();
     void RefreshCarryCollision();
     void UpdateCrying(float DeltaSeconds);
     void UpdateFartVisuals(float DeltaSeconds);
@@ -344,8 +351,7 @@ private:
     void StopCrouch();
     void UpdateCrouchAnimation();
     void UpdateLocomotionPlayRate(float DeltaSeconds);
-    void UpdateFootsteps(float DeltaSeconds);
-    void PlaySurfaceStepAudio(const FHitResult& SurfaceHit, float Volume, float Pitch) const;
+    virtual bool GetStepProfile(float Speed2D, FHouseStepProfile& OutProfile) const override;
     bool CanCoyoteJump() const;
     bool CanCancelDodgeRoll() const;
     FVector ResolveDodgeRollDirection(const FVector* OverrideDirection = nullptr) const;
@@ -416,10 +422,18 @@ private:
     UFUNCTION(Server, Reliable)
     void ServerTriggerFart();
 
+    UFUNCTION(Server, Reliable)
+    void ServerCry();
+
+    UFUNCTION()
+    void OnRep_CryBurst();
+
     UFUNCTION()
     void OnRep_FartEvent();
 
     void TriggerFartAuthority();
+    /** Server: starts a cry burst if the kid is carried and off cooldown. Returns whether it started. */
+    bool TriggerCryAuthority();
 
     UFUNCTION(Server, Reliable)
     void ServerDodgeRollDirected(FVector_NetQuantizeNormal RollDirection);
@@ -507,7 +521,9 @@ private:
     uint8 SeenFartSequence = 0;
     uint8 LastFartVariant = 255;
     double FartWiggleStartedAt = -10.0;
-    double CryRestartAllowedAt = 0.0;
+    uint8 SeenCryBurstSequence = 0;
+    /** Local time when the current cry burst's tears stop. */
+    double CryBurstUntil = 0.0;
     FVector StinkCloudOrigin = FVector::ZeroVector;
     double StinkCloudUntil = 0.0;
     bool bStinkCloudSpent = true;
@@ -589,7 +605,6 @@ private:
     bool bJumpedSinceGrounded = false;
     bool bJumpKeyHeld = false;
     bool bCrouchKeyHeld = false;
-    float FootstepStrideAccum = 0.f;
     double LocalJailbreakGraceUntil = -1.0;
     double LocalDodgeRollUntil = -1.0;
     double LocalRagdollCooldownUntil = -1.0;

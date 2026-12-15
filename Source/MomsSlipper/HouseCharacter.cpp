@@ -11,6 +11,10 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "HouseGameState.h"
+#include "HouseWorldRegistry.h"
+#include "Kismet/GameplayStatics.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
+#include "Sound/SoundAttenuation.h"
 #include "HouseLighting.h"
 #include "HouseSpringArmComponent.h"
 #include "HouseTalker.h"
@@ -172,6 +176,7 @@ void AHouseCharacter::Tick(float DeltaSeconds)
     {
         return;
     }
+    UpdateFootsteps(DeltaSeconds);
     CameraCrouchLagZ = FMath::FInterpTo(CameraCrouchLagZ, 0.f, DeltaSeconds, 14.f);
     if (Boom)
     {
@@ -387,3 +392,154 @@ void AHouseCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutL
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(AHouseCharacter, VoiceSpace);
 }
+
+void AHouseCharacter::UpdateFootsteps(float DeltaSeconds)
+{
+    const UCharacterMovementComponent* Movement = GetCharacterMovement();
+    if (!Movement || !Movement->IsMovingOnGround())
+    {
+        FootstepStrideAccum = 0.f;
+        return;
+    }
+    const float Speed2D = GetVelocity().Size2D();
+    FHouseStepProfile Profile;
+    if (Speed2D < 45.f || !GetStepProfile(Speed2D, Profile))
+    {
+        // Settle so the first step after stopping lands a little after the character sets off.
+        FootstepStrideAccum = FMath::Max(0.f, FootstepStrideAccum - DeltaSeconds * 120.f);
+        return;
+    }
+    FootstepStrideAccum += Speed2D * DeltaSeconds;
+    if (FootstepStrideAccum >= Profile.StrideDistance)
+    {
+        FootstepStrideAccum = FMath::Fmod(FootstepStrideAccum, Profile.StrideDistance);
+        PlayFootstep(Profile.Volume, Profile.Pitch);
+    }
+}
+
+namespace
+{
+    bool HasStepTag(const AActor& Actor, const TCHAR* Surface)
+    {
+        return Actor.ActorHasTag(FName(*FString::Printf(TEXT("StepSurface.%s"), Surface)));
+    }
+
+    bool NameSaysSurface(const FString& Name, std::initializer_list<const TCHAR*> Words)
+    {
+        for (const TCHAR* Word : Words)
+        {
+            if (Name.Contains(Word, ESearchCase::IgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+EHouseStepSurface AHouseCharacter::FindStepSurface(FVector& OutFoot) const
+{
+    const UWorld* World = GetWorld();
+    const float HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+    const FVector Start = GetActorLocation();
+    OutFoot = Start - FVector(0.f, 0.f, HalfHeight);
+    if (!World)
+    {
+        return EHouseStepSurface::Wood;
+    }
+    // The Pawn channel sees what feet stand on, including the invisible stair ramps.
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseFootstep), false, this);
+    Query.bReturnPhysicalMaterial = true;
+    TArray<AActor*> Attached;
+    GetAttachedActors(Attached, true, true);
+    Query.AddIgnoredActors(Attached);
+    FHitResult Hit;
+    const bool bHit = World->LineTraceSingleByChannel(Hit, Start, OutFoot - FVector(0.f, 0.f, 45.f), ECC_Pawn, Query);
+    if (bHit)
+    {
+        OutFoot = Hit.ImpactPoint;
+    }
+    if (UHouseWorldRegistry::IsOnCarpet(World, OutFoot))
+    {
+        return EHouseStepSurface::Carpet;
+    }
+    if (!bHit)
+    {
+        return EHouseStepSurface::Wood;
+    }
+    if (const AActor* Floor = Hit.GetActor())
+    {
+        if (HasStepTag(*Floor, TEXT("Stairs"))) { return EHouseStepSurface::Stairs; }
+        if (HasStepTag(*Floor, TEXT("Tile"))) { return EHouseStepSurface::Tile; }
+        if (HasStepTag(*Floor, TEXT("Carpet"))) { return EHouseStepSurface::Carpet; }
+        if (HasStepTag(*Floor, TEXT("Wood"))) { return EHouseStepSurface::Wood; }
+    }
+    // Untagged floors: the physical material, then the render material's name.
+    FString Name = Hit.PhysMaterial.IsValid() ? Hit.PhysMaterial->GetName() : FString();
+    if (const UPrimitiveComponent* Component = Hit.GetComponent())
+    {
+        if (const UMaterialInterface* Material = Component->GetMaterial(0))
+        {
+            Name += TEXT(" ") + Material->GetName();
+        }
+    }
+    if (NameSaysSurface(Name, {TEXT("Rug"), TEXT("Carpet"), TEXT("Fabric"), TEXT("Textile"), TEXT("Cloth")}))
+    {
+        return EHouseStepSurface::Carpet;
+    }
+    if (NameSaysSurface(Name, {TEXT("Tile"), TEXT("Ceramic"), TEXT("Stone"), TEXT("Marble")}))
+    {
+        return EHouseStepSurface::Tile;
+    }
+    return EHouseStepSurface::Wood;
+}
+
+USoundBase* AHouseCharacter::GetStepSound(const EHouseStepSurface Surface) const
+{
+    switch (Surface)
+    {
+    case EHouseStepSurface::Carpet: return StepCarpetSound ? StepCarpetSound.Get() : StepWoodSound.Get();
+    case EHouseStepSurface::Tile: return StepTileSound ? StepTileSound.Get() : StepWoodSound.Get();
+    case EHouseStepSurface::Stairs: return StepStairsSound ? StepStairsSound.Get() : StepWoodSound.Get();
+    default: return StepWoodSound.Get();
+    }
+}
+
+void AHouseCharacter::PlayFootstep(const float Volume, const float Pitch)
+{
+    if (GetNetMode() == NM_DedicatedServer)
+    {
+        return;
+    }
+    FVector Foot;
+    USoundBase* Sound = GetStepSound(FindStepSurface(Foot));
+    if (!Sound)
+    {
+        return;
+    }
+    if (!StepAttenuation)
+    {
+        StepAttenuation = NewObject<USoundAttenuation>(this);
+        FSoundAttenuationSettings& Settings = StepAttenuation->Attenuation;
+        Settings.bAttenuate = true;
+        Settings.bSpatialize = true;
+        Settings.AttenuationShape = EAttenuationShape::Sphere;
+        Settings.AttenuationShapeExtents = FVector(StepInnerRadius, 0.f, 0.f);
+        Settings.FalloffDistance = StepFalloff;
+        Settings.DistanceAlgorithm = EAttenuationDistanceModel::NaturalSound;
+        Settings.dBAttenuationAtMax = -50.f;
+        // Distance dulls the highs; a wall or floor in the way muffles and quietens the step.
+        Settings.bAttenuateWithLPF = true;
+        Settings.LPFRadiusMin = StepInnerRadius;
+        Settings.LPFRadiusMax = StepFalloff;
+        Settings.LPFFrequencyAtMin = 20000.f;
+        Settings.LPFFrequencyAtMax = 3500.f;
+        Settings.bEnableOcclusion = true;
+        Settings.OcclusionTraceChannel = ECC_Visibility;
+        Settings.OcclusionLowPassFilterFrequency = HouseFootstepTuning::OcclusionLowPassHz;
+        Settings.OcclusionVolumeAttenuation = HouseFootstepTuning::OcclusionVolume;
+        Settings.OcclusionInterpolationTime = 0.1f;
+    }
+    UGameplayStatics::PlaySoundAtLocation(this, Sound, Foot, Volume, Pitch, 0.f, StepAttenuation);
+}
+

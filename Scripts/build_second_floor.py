@@ -1046,6 +1046,11 @@ def main():
     instance_trim()
     tune_shared_lights()
     verify()
+    # Footstep surfaces for the rebuilt floors, rugs and stair ramps.
+    if str(Path(__file__).resolve().parent) not in sys.path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from tag_step_surfaces import tag_step_surfaces
+    tag_step_surfaces(save=False)
     ACTORS.set_selected_level_actors([])
     if not LEVELS.save_current_level():
         raise RuntimeError(f"Could not save {MAP}")

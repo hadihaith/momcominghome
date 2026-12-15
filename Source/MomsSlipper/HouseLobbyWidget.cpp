@@ -10,6 +10,7 @@
 #include "Framework/Application/SlateUser.h"
 #include "GameFramework/GameUserSettings.h"
 #include "HAL/PlatformApplicationMisc.h"
+#include "HouseAudioSettings.h"
 #include "HouseController.h"
 #include "HouseGameInstance.h"
 #include "HouseGameState.h"
@@ -49,7 +50,6 @@ namespace
     const FLinearColor LobbyMint(.48f, .77f, .66f);
     const FLinearColor LobbyInk(.017f, .022f, .026f);
     const FLinearColor LobbyLine(.48f, .38f, .24f, .52f);
-    constexpr TCHAR AudioSection[] = TEXT("/Script/MomsSlipper.AudioSettings");
     constexpr float FrameRates[] = {0.f, 30.f, 60.f, 90.f, 120.f, 144.f, 165.f, 240.f};
     constexpr float ResolutionScales[] = {50.f, 60.f, 70.f, 75.f, 80.f, 85.f, 90.f, 100.f};
     constexpr float PresetResolutionScales[] = {70.f, 80.f, 90.f, 100.f, 100.f};
@@ -936,29 +936,57 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildOptions()
 
 TSharedRef<SWidget> SHouseLobbyWidget::BuildSound()
 {
-    return SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
-        [
-            SNew(SHorizontalBox)
-            + SHorizontalBox::Slot().FillWidth(1.f)[Label(Text(TEXT("Master volume")), 18)]
-            + SHorizontalBox::Slot().AutoWidth()
-            [Label(TAttribute<FText>::CreateLambda([this] { return FText::AsPercent(MasterVolume); }), 18, LobbyGold, true)]
-        ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 18)
-        [
-            SNew(SSlider).Style(&VolumeStyle).Value_Lambda([this] { return MasterVolume; }).StepSize(.025f)
-            .OnValueChanged_Lambda([this](float Value)
+    // One row per channel: name and level, a slider that previews live, and its own mute toggle.
+    // The ini is written once a drag ends (mouse or controller capture), never on every tick.
+    auto Channel = [this](const TCHAR* Name, float FHouseVolumeSettings::*Level, bool FHouseVolumeSettings::*Muted,
+        const TCHAR* Hint)
+    {
+        const TSharedRef<SButton> MuteButton = Button(TAttribute<FText>::CreateLambda([this, Muted]
             {
-                MasterVolume = Value;
-                bAudioDirty = true;
-                PreviewAudio();
-            })
-            .OnMouseCaptureEnd(this, &SHouseLobbyWidget::SaveAudio)
-            .OnControllerCaptureEnd(this, &SHouseLobbyWidget::SaveAudio)
-        ]
-        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
-        [Button(TAttribute<FText>::CreateLambda([this] { return Text(bAudioMuted ? TEXT("Unmute") : TEXT("Mute")); }),
-            [this] { bAudioMuted = !bAudioMuted; bAudioDirty = true; PreviewAudio(); SaveAudio(); })];
+                return Text(Volumes.*Muted ? TEXT("Unmute") : TEXT("Mute"));
+            }),
+            [this, Muted] { Volumes.*Muted = !(Volumes.*Muted); bAudioDirty = true; PreviewAudio(); SaveAudio(); });
+        MuteButton->SetToolTipText(FText::FromString(FString::Printf(TEXT("Mute or unmute %s"), Name)));
+        return SNew(SVerticalBox)
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+            [
+                SNew(SHorizontalBox)
+                + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)[Label(Text(Name), 18)]
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+                [Label(TAttribute<FText>::CreateLambda([this, Level, Muted]
+                    {
+                        return Volumes.*Muted ? Text(TEXT("Muted")) : FText::AsPercent(Volumes.*Level);
+                    }), 18, LobbyGold, true)]
+            ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 2)
+            [
+                SNew(SHorizontalBox)
+                + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(0, 0, 12, 0)
+                [
+                    SNew(SSlider).Style(&VolumeStyle).StepSize(.025f)
+                    .Value_Lambda([this, Level] { return Volumes.*Level; })
+                    .OnValueChanged_Lambda([this, Level](float Value)
+                    {
+                        Volumes.*Level = Value;
+                        bAudioDirty = true;
+                        PreviewAudio();
+                    })
+                    .OnMouseCaptureEnd(this, &SHouseLobbyWidget::SaveAudio)
+                    .OnControllerCaptureEnd(this, &SHouseLobbyWidget::SaveAudio)
+                ]
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[MuteButton]
+            ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 14)[Label(Text(Hint), 13, LobbyMuted)];
+    };
+    return SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight()
+        [Channel(TEXT("Master"), &FHouseVolumeSettings::Master, &FHouseVolumeSettings::bMasterMuted, TEXT("Everything you hear."))]
+        + SVerticalBox::Slot().AutoHeight()
+        [Channel(TEXT("Music"), &FHouseVolumeSettings::Music, &FHouseVolumeSettings::bMusicMuted,
+            TEXT("Home screen theme and round-end music."))]
+        + SVerticalBox::Slot().AutoHeight()
+        [Channel(TEXT("Sound effects"), &FHouseVolumeSettings::Sfx, &FHouseVolumeSettings::bSfxMuted,
+            TEXT("Footsteps, slipper, farts, crying, doors, chimes and menu clicks."))];
 }
 
 TSharedRef<SWidget> SHouseLobbyWidget::Setting(const TCHAR* Name, TAttribute<FText> Value, TFunction<void(int32)> Change)
@@ -1070,7 +1098,8 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildControls()
         {{TEXT("Q"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("YEET a prop")},
         {{TEXT("F"), TEXT("G"), TEXT("H"), nullptr}, EHouseMouseButton::None, TEXT("Suppress a sneeze")},
         {{TEXT("X"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Fart (works while carried or hidden)")},
-        {{nullptr, nullptr, nullptr, nullptr}, EHouseMouseButton::Left, TEXT("Throw tactical slipper")},
+        {{nullptr, nullptr, nullptr, nullptr}, EHouseMouseButton::Left, TEXT("Kid: cry for help while carried")},
+        {{nullptr, nullptr, nullptr, nullptr}, EHouseMouseButton::Left, TEXT("Mom: throw tactical slipper")},
         {{nullptr, nullptr, nullptr, nullptr}, EHouseMouseButton::Right, TEXT("Hold to charge the slipper")},
         {{TEXT("V"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Proximity voice")}
     };
@@ -1478,12 +1507,7 @@ void SHouseLobbyWidget::RebuildRoster()
 
 void SHouseLobbyWidget::LoadSettings()
 {
-    if (GConfig)
-    {
-        GConfig->GetFloat(AudioSection, TEXT("MasterVolume"), MasterVolume, GGameUserSettingsIni);
-        MasterVolume = FMath::Clamp(MasterVolume, 0.f, 1.f);
-        GConfig->GetBool(AudioSection, TEXT("bAudioMuted"), bAudioMuted, GGameUserSettingsIni);
-    }
+    Volumes = FHouseVolumeSettings::Load();
     PreviewAudio();
     if (const UGameUserSettings* Settings = GEngine ? GEngine->GetGameUserSettings() : nullptr)
     {
@@ -1502,22 +1526,14 @@ void SHouseLobbyWidget::LoadSettings()
 
 void SHouseLobbyWidget::PreviewAudio()
 {
-    if (const UWorld* World = OwnerHUD.IsValid() ? OwnerHUD->GetWorld() : nullptr)
-    {
-        if (FAudioDeviceHandle Device = World->GetAudioDevice())
-        {
-            Device->SetTransientPrimaryVolume(bAudioMuted ? 0.f : MasterVolume);
-        }
-    }
+    Volumes.Apply(OwnerHUD.IsValid() ? OwnerHUD->GetWorld() : nullptr);
 }
 
 void SHouseLobbyWidget::SaveAudio()
 {
-    if (bAudioDirty && GConfig)
+    if (bAudioDirty)
     {
-        GConfig->SetFloat(AudioSection, TEXT("MasterVolume"), MasterVolume, GGameUserSettingsIni);
-        GConfig->SetBool(AudioSection, TEXT("bAudioMuted"), bAudioMuted, GGameUserSettingsIni);
-        GConfig->Flush(false, GGameUserSettingsIni);
+        Volumes.Save();
         bAudioDirty = false;
     }
 }

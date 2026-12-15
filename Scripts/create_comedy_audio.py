@@ -1,4 +1,4 @@
-"""Synthesizes and imports the baby crying, fart and Mom "ew!" cough sounds.
+"""Synthesizes and imports the baby crying, Mom "ew!" cough and footstep sounds.
 
 Every sound here is generated procedurally from first principles (oscillators, noise and resonant
 filters) by this script. No third-party recordings are used, so the output is original work owned
@@ -19,6 +19,7 @@ from pathlib import Path
 
 SAMPLE_RATE = 44100
 ROOT = "/Game/House/Audio"
+SFX_CLASS = "/Game/House/Audio/Mix/SCL_HouseSFX"
 
 
 # ---------------------------------------------------------------------------
@@ -197,102 +198,95 @@ def make_cry_hiccup(rng):
 
 
 # ---------------------------------------------------------------------------
-# Farts: lip-buzz pulse trains with jitter, flutter and noise
+# Footsteps: an impact exciting surface resonances, plus Mom's slipper slap
 # ---------------------------------------------------------------------------
 
-def buzz(rng, duration, f0_curve, amp_curve, rasp=0.3, brightness=1400, flutter_rate=0.0, flutter_depth=0.0,
-         wetness=0.0):
+def decay_noise(rng, duration, decay, cutoff_low=0.0, cutoff_high=20000.0):
+    """White noise with an exponential decay, band-limited by two one-pole filters."""
     count = int(duration * SAMPLE_RATE)
-    tone = OnePole(brightness)
-    body = Resonator(140)
-    phase = 0.0
-    flutter_phase = 0.0
-    wet_until = -1
-    wet_freq = 0.0
+    low = OnePole(cutoff_high)
+    rumble = OnePole(max(cutoff_low, 1.0))
     out = []
     for i in range(count):
-        t = i / count
-        f0 = f0_curve(t) * (1 + rng.uniform(-0.06, 0.06) * rasp)
-        phase += f0 / SAMPLE_RATE
-        if phase >= 1.0:
-            phase -= 1.0
-        # Asymmetric pulse: a short burst of air then a closed phase.
-        duty = 0.38
-        pulse = math.sin(math.pi * phase / duty) if phase < duty else -0.12
-        pulse += rng.uniform(-1, 1) * rasp * (0.5 if phase < duty else 0.15)
-        flutter = 1.0
-        if flutter_rate > 0:
-            flutter_phase += 2 * math.pi * flutter_rate / SAMPLE_RATE
-            flutter = 1 - flutter_depth * (0.5 + 0.5 * math.sin(flutter_phase))
-        sample = tone.process(pulse)
-        sample = sample * 0.75 + body.process(sample, f0 * 2.2) * 6.0
-        if wetness > 0:
-            if i > wet_until and rng.random() < wetness / SAMPLE_RATE * 40:
-                wet_until = i + int(rng.uniform(0.008, 0.02) * SAMPLE_RATE)
-                wet_freq = rng.uniform(350, 900)
-            if i <= wet_until:
-                sample += math.sin(2 * math.pi * wet_freq * i / SAMPLE_RATE) * 0.35
-        out.append(sample * amp_curve(t) * flutter)
+        x = low.process(rng.uniform(-1, 1))
+        if cutoff_low > 0:
+            x -= rumble.process(x)
+        out.append(x * math.exp(-i / (decay * SAMPLE_RATE)))
     return out
 
 
-def env(attack, release, sustain=1.0):
-    def curve(t):
-        return smoothstep(t / attack) * (1 - smoothstep((t - (1 - release)) / release)) * sustain
-    return curve
+def resonate(signal, modes):
+    """Sums band-pass resonators (frequency, bandwidth, gain) driven by the same excitation."""
+    banks = [(Resonator(bandwidth), frequency, gain) for frequency, bandwidth, gain in modes]
+    return [sum(bank.process(x, frequency) * gain for bank, frequency, gain in banks) for x in signal]
 
 
-def make_fart_squeaker(rng):
-    return buzz(rng, 0.55, lambda t: lerp(320, 480, smoothstep(t)) + 20 * math.sin(t * 40), env(0.05, 0.25),
-                rasp=0.15, brightness=2600) + silence(0.05)
+def mix(*layers):
+    length = max(len(layer) for layer, _, _ in layers)
+    out = [0.0] * length
+    for layer, gain, offset in layers:
+        start = int(offset * SAMPLE_RATE)
+        for i, value in enumerate(layer):
+            if start + i < length:
+                out[start + i] += value * gain
+            else:
+                out.append(value * gain)
+    return out
 
 
-def make_fart_classic(rng):
-    return buzz(rng, 0.95, lambda t: lerp(105, 68, t) * (1 + 0.08 * math.sin(t * 22)), env(0.03, 0.35),
-                rasp=0.55, brightness=1300) + silence(0.05)
-
-
-def make_fart_bubbly(rng):
-    parts = []
-    for index in range(6):
-        length = rng.uniform(0.07, 0.13)
-        base = rng.uniform(70, 110)
-        parts += buzz(rng, length, lambda t, b=base: b * (1 - 0.2 * t), env(0.15, 0.4), rasp=0.35,
-                      brightness=1100, wetness=1.5)
-        parts += silence(rng.uniform(0.02, 0.06) if index < 5 else 0.05)
-    return parts
-
-
-def make_fart_tuba(rng):
-    return buzz(rng, 0.75, lambda t: 118 * (1 - 0.12 * smoothstep(t)) * (1 + 0.012 * math.sin(t * 45)),
-                env(0.08, 0.3), rasp=0.06, brightness=900) + silence(0.05)
-
-
-def make_fart_flutter(rng):
-    return buzz(rng, 1.15, lambda t: lerp(130, 85, t), env(0.04, 0.3), rasp=0.4, brightness=1500,
-                flutter_rate=17, flutter_depth=0.85) + silence(0.05)
-
-
-def make_fart_sneaky(rng):
-    count = int(1.25 * SAMPLE_RATE)
-    hiss = OnePole(900)
-    hiss_body = Resonator(300)
+def creak(rng, duration, frequency):
+    """Stick-slip friction: a jittery pulse train through a narrow board resonance."""
+    count = int(duration * SAMPLE_RATE)
+    board = Resonator(60)
+    phase = 0.0
     out = []
     for i in range(count):
         t = i / count
-        noise = hiss.process(rng.uniform(-1, 1))
-        rumble = math.sin(2 * math.pi * 55 * i / SAMPLE_RATE) * 0.25
-        envelope = smoothstep(t / 0.2) * (1 - smoothstep((t - 0.75) / 0.25))
-        out.append((hiss_body.process(noise, 420) * 3.0 + noise * 0.7 + rumble * noise * 2) * envelope * 0.6)
-    squeak = buzz(rng, 0.18, lambda t: lerp(260, 380, t), env(0.1, 0.4), rasp=0.1, brightness=2400)
-    # Overlap the little squeak onto the end of the hiss for the punchline.
-    start = len(out) - int(0.12 * SAMPLE_RATE)
-    for index, value in enumerate(squeak):
-        if start + index < len(out):
-            out[start + index] += value * 0.9
-        else:
-            out.append(value * 0.9)
-    return out + silence(0.05)
+        rate = frequency * (0.8 + 0.4 * t) * (1 + rng.uniform(-0.25, 0.25))
+        phase += rate / SAMPLE_RATE
+        pulse = 1.0 if phase >= 1.0 else 0.0
+        if phase >= 1.0:
+            phase -= 1.0
+        out.append(board.process(pulse, frequency * 3.1) * math.sin(math.pi * t))
+    return out
+
+
+def slipper_slap(rng, heavy):
+    """A soft sole flapping against a heel: two bright, very short slaps."""
+    first = resonate(decay_noise(rng, 0.05, 0.007 if heavy else 0.005, 600, 7000), [(1600, 900, 1.0), (3100, 1400, 0.6)])
+    second = resonate(decay_noise(rng, 0.04, 0.005, 900, 8000), [(2100, 1200, 1.0)])
+    return mix((first, 1.0, 0.0), (second, 0.45, rng.uniform(0.045, 0.07)))
+
+
+def step(rng, surface, heavy):
+    scale = 0.82 if heavy else 1.12
+    length = 0.32 if heavy else 0.2
+    if surface == "Wood":
+        hit = decay_noise(rng, length, 0.03 if heavy else 0.018, 40, 5000)
+        body = resonate(hit, [(190 * scale, 40, 1.4), (540 * scale, 90, 0.9), (1250 * scale, 220, 0.4)])
+        layers = [(body, 1.0, 0.0), (decay_noise(rng, 0.02, 0.003, 1500, 9000), 0.35, 0.0)]
+        if heavy and rng.random() < 0.6:
+            layers.append((creak(rng, rng.uniform(0.12, 0.2), rng.uniform(95, 140)), 0.25, 0.05))
+    elif surface == "Carpet":
+        hit = decay_noise(rng, length, 0.045 if heavy else 0.03, 30, 420 if heavy else 520)
+        body = resonate(hit, [(95 * scale, 70, 1.6), (210 * scale, 120, 0.6)])
+        scuff = decay_noise(rng, 0.09, 0.03, 1200, 3800)
+        layers = [(body, 1.0, 0.0), (scuff, 0.08, 0.015)]
+    elif surface == "Tile":
+        hit = decay_noise(rng, length * 0.8, 0.012 if heavy else 0.008, 400, 12000)
+        body = resonate(hit, [(2350 * scale, 160, 0.7), (4100 * scale, 260, 0.45), (650 * scale, 120, 0.35)])
+        layers = [(body, 1.0, 0.0), (decay_noise(rng, 0.012, 0.0015, 3000, 14000), 0.5, 0.0)]
+    else:  # Stairs: a hollow box under the tread.
+        hit = decay_noise(rng, length * 1.4, 0.05 if heavy else 0.035, 30, 2600)
+        body = resonate(hit, [(118 * scale, 22, 2.2), (240 * scale, 45, 1.0), (760 * scale, 140, 0.35)])
+        layers = [(body, 1.0, 0.0), (decay_noise(rng, 0.02, 0.003, 1200, 7000), 0.3, 0.0)]
+    if heavy:
+        layers.append((slipper_slap(rng, True), 0.18 if surface == "Carpet" else 0.42, 0.0))
+    return mix(*layers) + silence(0.03)
+
+
+def step_maker(surface, heavy):
+    return lambda rng: step(rng, surface, heavy)
 
 
 # ---------------------------------------------------------------------------
@@ -352,42 +346,40 @@ def make_mom_ugh(rng):
     return parts + silence(0.05)
 
 
-SOUNDS = {
-    "Crying": [
+# Each cue: (folder, cue name, [(wave name, maker, seed)], pitch min, pitch max, volume min, volume max, falloff).
+# Footstep cues leave attenuation to the game code (falloff 0), which adds occlusion through walls and floors.
+CUES = [
+    ("Crying", "SC_BabyCry", [
         ("S_BabyCry_Wail", make_cry_wail, 11),
         ("S_BabyCry_Sob", make_cry_sob, 12),
         ("S_BabyCry_Hiccup", make_cry_hiccup, 13),
-    ],
-    "Farts": [
-        ("S_Fart_Squeaker", make_fart_squeaker, 21),
-        ("S_Fart_ClassicRip", make_fart_classic, 22),
-        ("S_Fart_Bubbly", make_fart_bubbly, 23),
-        ("S_Fart_TubaToot", make_fart_tuba, 24),
-        ("S_Fart_Flutter", make_fart_flutter, 25),
-        ("S_Fart_Sneaky", make_fart_sneaky, 26),
-    ],
-    "Mom": [
+    ], 0.92, 1.08, 0.9, 1.0, 2800.0),
+    ("Mom", "SC_MomEw", [
         ("S_MomEw_Cough", make_mom_ew, 31),
         ("S_MomEw_Ugh", make_mom_ugh, 32),
-    ],
-}
-
-# Folder -> (cue name, pitch min, pitch max, volume min, volume max, falloff distance)
-CUES = {
-    "Crying": ("SC_BabyCry", 0.92, 1.08, 0.9, 1.0, 2800.0),
-    "Farts": ("SC_Fart", 0.90, 1.12, 0.95, 1.0, 2200.0),
-    "Mom": ("SC_MomEw", 0.96, 1.04, 0.95, 1.0, 2000.0),
-}
+    ], 0.96, 1.04, 0.95, 1.0, 2000.0),
+]
+for weight, heavy, base_seed in (("Kid", False, 100), ("Mom", True, 200)):
+    for surface_index, surface in enumerate(("Wood", "Carpet", "Tile", "Stairs")):
+        seed = base_seed + surface_index * 10
+        waves = [(f"S_Step_{weight}_{surface}_{n + 1}", step_maker(surface, heavy), seed + n) for n in range(4)]
+        CUES.append(("Footsteps", f"SC_Step_{weight}_{surface}", waves, 0.94, 1.06, 0.9, 1.0, 0.0))
 
 
-def render_all(directory):
-    written = {}
-    for folder, entries in SOUNDS.items():
+def render_all(directory, only=None):
+    written = []
+    for folder, cue_name, entries, *settings in CUES:
+        if only and folder not in only:
+            continue
+        paths = []
         for name, maker, seed in entries:
             path = directory / folder / f"{name}.wav"
-            write_wav(path, finish(maker(random.Random(seed))))
-            written.setdefault(folder, []).append((name, path))
+            samples = maker(random.Random(seed))
+            # Footsteps start on a sharp transient, so keep their fade-in under a millisecond.
+            write_wav(path, finish(samples, fade_in=0.0006) if folder == "Footsteps" else finish(samples))
+            paths.append((name, path))
             print(f"Wrote {path}")
+        written.append((folder, cue_name, paths, settings))
     return written
 
 
@@ -396,7 +388,8 @@ def import_into_unreal(written):
 
     assets = ue.EditorAssetLibrary
     tools = ue.AssetToolsHelpers.get_asset_tools()
-    for folder, entries in written.items():
+    sfx_class = assets.load_asset(SFX_CLASS)
+    for folder, cue_name, entries, (pitch_min, pitch_max, vol_min, vol_max, falloff) in written:
         destination = f"{ROOT}/{folder}"
         tasks = []
         for name, path in entries:
@@ -417,7 +410,6 @@ def import_into_unreal(written):
                 raise RuntimeError(f"Could not import {destination}/{name}")
             waves.append(wave_asset)
 
-        cue_name, pitch_min, pitch_max, vol_min, vol_max, falloff = CUES[folder]
         cue_path = f"{destination}/{cue_name}"
         if assets.does_asset_exist(cue_path):
             assets.delete_asset(cue_path)
@@ -426,19 +418,23 @@ def import_into_unreal(written):
             raise RuntimeError(f"Could not create {cue_path}")
         if not ue.HouseEditorTools.build_random_sound_cue(cue, waves, pitch_min, pitch_max, vol_min, vol_max, falloff):
             raise RuntimeError(f"Could not build {cue_path}")
+        if sfx_class:
+            cue.set_editor_property("sound_class_object", sfx_class)
         assets.save_loaded_asset(cue)
-        print(f"Built {cue_path} from {len(waves)} waves")
+        ue.log_warning(f"Built {cue_path} from {len(waves)} waves")
 
 
 def main():
+    only = None
+    if "--only" in sys.argv:
+        only = set(sys.argv[sys.argv.index("--only") + 1].split(","))
     if "--wav-only" in sys.argv:
-        out = Path(sys.argv[sys.argv.index("--wav-only") + 1]) if len(sys.argv) > sys.argv.index("--wav-only") + 1 \
-            else Path("Saved/HouseGenerator/ComedyAudio")
-        render_all(out.resolve())
+        out = Path("Saved/HouseGenerator/ComedyAudio")
+        render_all(out.resolve(), only)
         return
     import unreal as ue
     scratch = Path(ue.Paths.project_saved_dir()).resolve() / "HouseGenerator" / "ComedyAudio"
-    import_into_unreal(render_all(scratch))
+    import_into_unreal(render_all(scratch, only))
 
 
 main()

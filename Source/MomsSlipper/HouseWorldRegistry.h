@@ -70,7 +70,16 @@ public:
         return Actors;
     }
 
+    /** True when a foot at this point stands on a rug, mat or runner tagged StepSurface.Carpet (they have no collision). */
+    static bool IsOnCarpet(const UWorld* World, const FVector& Foot);
+
 private:
+    static void GatherCarpetAreas(const UWorld* World, TArray<FBox>& OutAreas);
+
+    /** Rugs never move, so their areas are gathered once per world. */
+    TArray<FBox> CarpetAreas;
+    bool bCarpetAreasGathered = false;
+
     static UHouseWorldRegistry* Find(const UWorld* World) { return World ? World->GetSubsystem<UHouseWorldRegistry>() : nullptr; }
 
     template <typename T>

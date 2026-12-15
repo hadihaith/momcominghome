@@ -10,6 +10,8 @@ class UHouseTalker;
 class UInputAction;
 class UInputMappingContext;
 class UMaterialInterface;
+class USoundAttenuation;
+class USoundBase;
 class USkeletalMesh;
 class USpringArmComponent;
 class UStaticMeshComponent;
@@ -57,6 +59,32 @@ protected:
     virtual void RefreshSkin() {}
 
     void SetVoiceSpace(EHouseVoice Space);
+
+    /**
+     * Footsteps run on every client from replicated movement, so everyone hears everyone.
+     * Return false when this character should be silent (hidden, carried, passed out).
+     */
+    virtual bool GetStepProfile(float Speed2D, FHouseStepProfile& OutProfile) const { return false; }
+    /** Traces under the feet, picks the surface's cue and plays it with occlusion-aware 3D attenuation. */
+    void PlayFootstep(float Volume, float Pitch);
+    EHouseStepSurface FindStepSurface(FVector& OutFoot) const;
+    USoundBase* GetStepSound(EHouseStepSurface Surface) const;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Footsteps")
+    TObjectPtr<USoundBase> StepWoodSound;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Footsteps")
+    TObjectPtr<USoundBase> StepCarpetSound;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Footsteps")
+    TObjectPtr<USoundBase> StepTileSound;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Footsteps")
+    TObjectPtr<USoundBase> StepStairsSound;
+
+    /** Mom: large inner radius and long falloff; kids: short. Both low-pass through walls and floors. */
+    float StepInnerRadius = HouseFootstepTuning::KidInnerRadius;
+    float StepFalloff = HouseFootstepTuning::KidFalloff;
 
     UPROPERTY(EditDefaultsOnly, Category = "Skin")
     TObjectPtr<UMaterialInterface> SkinSolidMaterial;
@@ -122,6 +150,12 @@ private:
     UPROPERTY(EditDefaultsOnly, Category = "Input")
     TObjectPtr<UInputAction> JumpAction;
 
+    void UpdateFootsteps(float DeltaSeconds);
+
+    UPROPERTY(Transient)
+    TObjectPtr<USoundAttenuation> StepAttenuation;
+
+    float FootstepStrideAccum = 0.f;
     float PreviousYaw = 0.f;
     FVector PreviousVelocity = FVector::ZeroVector;
 };

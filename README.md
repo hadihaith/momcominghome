@@ -17,11 +17,17 @@ Open `MomsSlipper.uproject`. The startup map is `/Game/House/L_House`. In the Pl
 | Q | YEET one nearby prop per round as a kid during Panic Mode |
 | F, G, or H | Press the displayed key to hold in a sneeze |
 | X | Fart as a kid (9-second cooldown). Works on foot, while hidden, and while Mom carries you |
-| Left mouse button | Throw Mom's slipper during Hunt |
+| Left mouse button | As Mom, throw the slipper during Hunt. As a carried kid, cry for help (1.5-second cooldown) |
 | Hold right mouse button | Charge the slipper for a faster, flatter throw, then release with the left mouse button |
 | Hold V | Proximity panic push-to-talk |
 
-A carried baby wails and sheds cartoon tears until it is set down, dropped or freed. A kid's fart leaves a green stink cloud for 2.5 seconds; if Mom walks within about 1.5 m she coughs "ew!" and slows by 15% for 1.2 seconds. Farting while carried hits Mom in the face but never makes her drop the baby, and farting in a hiding spot rattles the door and leaks a green puff.
+A carried baby only cries when its player clicks: the HUD shows **[LMB] CRY!** while Mom holds the baby, and each click plays a cry that everyone nearby hears plus a burst of tears. The prompt disappears as soon as the baby is set down, dropped or freed.
+
+A kid's fart leaves a green stink cloud about 1.6 m across for 2.5 seconds. If Mom walks into it, or a carried kid farts in her face, she suffers a 2-second "Stink Stagger": she gags, walks 30% slower, sees a green, wavy vignette with "EWW! STINK CLOUD!", and fumbles the slipper for 0.8 seconds, which cancels any charge. She then ignores stink for 4 seconds. A fart never makes Mom drop the baby, and farting in a hiding spot rattles the door and leaks a green puff.
+
+Footsteps change with the floor: wood creaks, rugs thump softly, bathroom and kitchen tiles tap, and the stairs sound hollow. Mom's house-slipper steps are heavy and carry through walls and floors, muffled. Kids' steps are lighter and quieter, and nearly silent while crouching with Ctrl.
+
+**Options > Sound** has separate Master, Music and Sound effects sliders, each with its own mute. Music covers the home theme and round-end music. Sound effects covers everything else, including menu clicks. Settings are saved to GameUserSettings.ini when you let go of a slider.
 
 Mom gets 5 seconds to study the house before unloading groceries. The babies then get 60 seconds to hide or YEET a prop while Mom's screen is black. Mom has 3 minutes to get everyone into the living room playpen. A slipper hit knocks a baby down for 20 seconds, including by hitting the entrance of an occupied hiding spot. Mom can carry the baby with **E** and press **E** again at the lock before the recovery timer expires. Babies can walk around inside the pen. A free baby can press **E** at the lock, watch the cues (three, or four when two or more babies are inside), and replay them with **1** for Moon, **2** for Star, and **3** for Cloud.
 
@@ -73,7 +79,7 @@ UnrealEditor-Cmd.exe MomsSlipper.uproject -run=pythonscript -script=Scripts/buil
 
 The three rooms open onto the gallery and to each other through side doors, so the upstairs is a loop. Practical lights use lighting channels so they cannot leak through the floor: channel 0 is the ground floor, 1 the upstairs and 2 the stair hall. Characters, props, slippers and hiding spots receive all three (`HouseLighting::ReceiveAllFloors`).
 
-**MomsSlipper.Playpen.Authority** checks the baby visuals, knockdown and recovery, carry and deposit, the carried baby's camera and visibility collision, a steady camera boom orbiting Mom while she carries, crying and tears, the carried and on-foot fart with Mom's stink slow and the server cooldown, and correct and incorrect Lullaby Lock answers in a temporary editor test world. **MomsSlipper.ListenServer.Round** exercises a shortened round with a host and two remote PIE clients, including the 20-second recovery, detention replication, rescue, and score changes. It also walks Mom from the master suite down both flights to the playpen (under 16 seconds) and walks a kid up the stairs and around the upstairs loop. Find both in **Session Frontend > Automation**. [Epic Games automation test documentation](https://dev.epicgames.com/documentation/unreal-engine/run-automation-tests-in-unreal-engine)
+**MomsSlipper.Playpen.Authority** checks the baby visuals, knockdown and recovery, carry and deposit, the carried baby's camera and visibility collision, a steady camera boom orbiting Mom while she carries, click-to-cry bursts, tears and their cooldown, the carried and on-foot fart with Mom's stink stagger, slipper fumble, immunity and the server cooldown, and correct and incorrect Lullaby Lock answers in a temporary editor test world. **MomsSlipper.ListenServer.Round** exercises a shortened round with a host and two remote PIE clients, including the 20-second recovery, detention replication, rescue, and score changes. It also walks Mom from the master suite down both flights to the playpen (under 16 seconds) and walks a kid up the stairs and around the upstairs loop. Find both in **Session Frontend > Automation**. [Epic Games automation test documentation](https://dev.epicgames.com/documentation/unreal-engine/run-automation-tests-in-unreal-engine)
 
 ## Mom and Kid models
 
@@ -111,10 +117,18 @@ Before sending a build: launch it once and confirm the log shows `LoadMap: /Game
 
 ## Comedy audio
 
-The baby crying (`Content/House/Audio/Crying`), farts (`Content/House/Audio/Farts`) and Mom's "ew!" cough (`Content/House/Audio/Mom`) are synthesized by `Scripts/create_comedy_audio.py`. The script writes the WAVs and imports them. It then builds `SC_BabyCry`, `SC_Fart` and `SC_MomEw` as Modulator → Random (no repeat) cues with 3D attenuation. Rerun it headless to regenerate:
+Run these headless from the project root, in this order:
 
 ```
+UnrealEditor-Cmd.exe MomsSlipper.uproject -run=pythonscript -script=Scripts/setup_sound_classes.py
 UnrealEditor-Cmd.exe MomsSlipper.uproject -run=pythonscript -script=Scripts/create_comedy_audio.py
+UnrealEditor-Cmd.exe MomsSlipper.uproject -run=pythonscript -script=Scripts/import_real_farts.py
+UnrealEditor-Cmd.exe MomsSlipper.uproject -run=pythonscript -script=Scripts/tag_step_surfaces.py
 ```
 
-Licensing is recorded in `Content/House/Audio/AUDIO_LICENSES.md`.
+- `setup_sound_classes.py` creates the Music and SFX sound classes and the volume mix in `Content/House/Audio/Mix`.
+- `create_comedy_audio.py` synthesizes the baby crying, Mom's "ew!" cough and the 32 footstep sounds (Kid and Mom × Wood, Carpet, Tile, Stairs), then builds their random no-repeat cues.
+- `import_real_farts.py` cuts six real fart recordings from the CC BY 4.0 Yle Arkisto recording and rebuilds `SC_Fart`. Download the source WAV first; the script's header says where.
+- `tag_step_surfaces.py` tags floors, rugs and stair ramps in `L_House` with `StepSurface.Wood`, `.Carpet`, `.Tile` or `.Stairs`. `build_second_floor.py` runs it automatically. Footsteps trace down on the Pawn channel and read these tags. Rugs have no collision, so they count by area. Untagged floors fall back to the physical material, then the material name.
+
+**The fart recordings need a credit line in the game's credits.** Licensing and the exact line are in `Content/House/Audio/AUDIO_LICENSES.md`.

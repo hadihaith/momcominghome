@@ -83,6 +83,10 @@ public:
     /** Server only. Coughs, slows Mom briefly and returns true if the reaction started. */
     bool ReactToStink();
     bool IsStinkSlowed() const;
+    /** The first 0.8 s of a stink stagger: Mom fumbles the slipper and can neither charge nor throw. */
+    bool IsStinkFumbling(double ServerNow) const;
+    /** Stink is ignored while staggered and for a few seconds after, so kids cannot chain-stun Mom. */
+    bool IsStinkImmune(double ServerNow) const;
 
     UFUNCTION(BlueprintCallable, Category = "Slipper")
     void RequestThrow();
@@ -118,6 +122,7 @@ protected:
     virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
     virtual bool AllowsMovementInput() const override;
     virtual bool AllowsProceduralMeshPhysics() const override { return !bPassedOut; }
+    virtual bool GetStepProfile(float Speed2D, FHouseStepProfile& OutProfile) const override;
     virtual void RefreshSkin() override;
 
 private:

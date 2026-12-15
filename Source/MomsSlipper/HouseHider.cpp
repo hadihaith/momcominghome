@@ -41,7 +41,7 @@ namespace
     constexpr float InteractRange = 245.f;
     constexpr int32 TearDropCount = 4;
     constexpr int32 FartBurstPuffCount = 5;
-    constexpr int32 FartCloudPuffCount = 3;
+    constexpr int32 FartCloudPuffCount = 6;
     const FName HeadBone(TEXT("head"));
 
     double HouseServerNow(const UWorld* World)
@@ -138,16 +138,22 @@ AHouseHider::AHouseHider()
     static ConstructorHelpers::FObjectFinder<USoundBase> ExitSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Door_Close_4-1_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> RollSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Whoosh_4-1_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> RollLandAsset(TEXT("/Game/Free_Sounds_Pack/cue/Bag_Handle_1-5_Cue"));
-    static ConstructorHelpers::FObjectFinder<USoundBase> FootHardAsset(TEXT("/Game/Free_Sounds_Pack/cue/Wood_14-8_Cue"));
-    static ConstructorHelpers::FObjectFinder<USoundBase> FootSoftAsset(TEXT("/Game/Free_Sounds_Pack/cue/Bag_Handle_1-5_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> StepWoodAsset(TEXT("/Game/House/Audio/Footsteps/SC_Step_Kid_Wood"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> StepCarpetAsset(TEXT("/Game/House/Audio/Footsteps/SC_Step_Kid_Carpet"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> StepTileAsset(TEXT("/Game/House/Audio/Footsteps/SC_Step_Kid_Tile"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> StepStairsAsset(TEXT("/Game/House/Audio/Footsteps/SC_Step_Kid_Stairs"));
     static ConstructorHelpers::FObjectFinder<USoundBase> MantleSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Whoosh_1-1_Cue"));
 
     HideEnterSound = EnterSoundAsset.Object;
     HideExitSound = ExitSoundAsset.Object;
     DodgeRollSound = RollSoundAsset.Object;
     RollLandSound = RollLandAsset.Object;
-    FootstepHardSound = FootHardAsset.Object;
-    FootstepSoftSound = FootSoftAsset.Object;
+    StepWoodSound = StepWoodAsset.Object;
+    StepCarpetSound = StepCarpetAsset.Object;
+    StepTileSound = StepTileAsset.Object;
+    StepStairsSound = StepStairsAsset.Object;
+    StepInnerRadius = HouseFootstepTuning::KidInnerRadius;
+    StepFalloff = HouseFootstepTuning::KidFalloff;
     MantleSound = MantleSoundAsset.Object;
 
     static ConstructorHelpers::FObjectFinder<UStaticMesh> SparkMesh(TEXT("/Engine/BasicShapes/Sphere"));
@@ -191,16 +197,18 @@ AHouseHider::AHouseHider()
 
     static ConstructorHelpers::FObjectFinder<USoundBase> CryCueAsset(TEXT("/Game/House/Audio/Crying/SC_BabyCry"));
     static ConstructorHelpers::FObjectFinder<USoundBase> FartCueAsset(TEXT("/Game/House/Audio/Farts/SC_Fart"));
-    static ConstructorHelpers::FObjectFinder<USoundBase> FartSqueakerAsset(TEXT("/Game/House/Audio/Farts/S_Fart_Squeaker"));
-    static ConstructorHelpers::FObjectFinder<USoundBase> FartClassicAsset(TEXT("/Game/House/Audio/Farts/S_Fart_ClassicRip"));
-    static ConstructorHelpers::FObjectFinder<USoundBase> FartBubblyAsset(TEXT("/Game/House/Audio/Farts/S_Fart_Bubbly"));
-    static ConstructorHelpers::FObjectFinder<USoundBase> FartTubaAsset(TEXT("/Game/House/Audio/Farts/S_Fart_TubaToot"));
-    static ConstructorHelpers::FObjectFinder<USoundBase> FartFlutterAsset(TEXT("/Game/House/Audio/Farts/S_Fart_Flutter"));
-    static ConstructorHelpers::FObjectFinder<USoundBase> FartSneakyAsset(TEXT("/Game/House/Audio/Farts/S_Fart_Sneaky"));
+    // Real recordings (Yle Arkisto, CC BY 4.0; see Content/House/Audio/AUDIO_LICENSES.md). The server picks one,
+    // never the same twice in a row, and replicates the choice and pitch so every client hears the same fart.
+    static ConstructorHelpers::FObjectFinder<USoundBase> FartThunderAsset(TEXT("/Game/House/Audio/Farts/S_Fart_Real_Thunder"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> FartRumbleAsset(TEXT("/Game/House/Audio/Farts/S_Fart_Real_Rumble"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> FartPopAsset(TEXT("/Game/House/Audio/Farts/S_Fart_Real_Pop"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> FartTootAsset(TEXT("/Game/House/Audio/Farts/S_Fart_Real_Toot"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> FartSqueakAsset(TEXT("/Game/House/Audio/Farts/S_Fart_Real_Squeak"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> FartClassicAsset(TEXT("/Game/House/Audio/Farts/S_Fart_Real_Classic"));
     CrySound = CryCueAsset.Object;
     FartSound = FartCueAsset.Object;
-    for (USoundBase* Variant : {FartSqueakerAsset.Object, FartClassicAsset.Object, FartBubblyAsset.Object,
-        FartTubaAsset.Object, FartFlutterAsset.Object, FartSneakyAsset.Object})
+    for (USoundBase* Variant : {FartThunderAsset.Object, FartRumbleAsset.Object, FartPopAsset.Object,
+        FartTootAsset.Object, FartSqueakAsset.Object, FartClassicAsset.Object})
     {
         if (Variant)
         {
@@ -247,6 +255,8 @@ void AHouseHider::SetupPlayerInputComponent(UInputComponent* PlayerInputComponen
     PlayerInputComponent->BindKey(EKeys::Gamepad_DPad_Right, IE_Pressed, this, &ThisClass::GamepadRescueNote3);
     PlayerInputComponent->BindKey(EKeys::C, IE_Pressed, this, &ThisClass::DodgeRoll);
     PlayerInputComponent->BindKey(EKeys::X, IE_Pressed, this, &ThisClass::Fart);
+    PlayerInputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ThisClass::Cry);
+    PlayerInputComponent->BindKey(EKeys::Gamepad_RightTrigger, IE_Pressed, this, &ThisClass::Cry);
     PlayerInputComponent->BindKey(EKeys::Gamepad_LeftShoulder, IE_Pressed, this, &ThisClass::Fart);
     PlayerInputComponent->BindKey(EKeys::LeftControl, IE_Pressed, this, &ThisClass::StartCrouch);
     PlayerInputComponent->BindKey(EKeys::LeftControl, IE_Released, this, &ThisClass::StopCrouch);
@@ -1232,7 +1242,6 @@ void AHouseHider::Tick(float DeltaSeconds)
     }
     UpdateCrouchAnimation();
     UpdateLocomotionPlayRate(DeltaSeconds);
-    UpdateFootsteps(DeltaSeconds);
     if (HasAuthority() && JailbreakGraceEndsAt > 0.0 && !HasJailbreakGrace())
     {
         EndJailbreakGrace();
@@ -1516,8 +1525,7 @@ void AHouseHider::Landed(const FHitResult& Hit)
 
     if (GetNetMode() != NM_DedicatedServer && FallSpeed > 220.f)
     {
-        const float LandVol = FMath::Clamp(FallSpeed / 700.f, 0.25f, 0.72f);
-        PlaySurfaceStepAudio(Hit, LandVol, FMath::FRandRange(0.9f, 1.06f));
+        PlayFootstep(FMath::Clamp(FallSpeed / 700.f, 0.25f, 0.72f), FMath::FRandRange(0.9f, 1.0f));
     }
 }
 
@@ -2966,81 +2974,25 @@ void AHouseHider::UpdateDustPuffs(float DeltaSeconds)
     }
 }
 
-void AHouseHider::UpdateFootsteps(float DeltaSeconds)
+bool AHouseHider::GetStepProfile(const float Speed2D, FHouseStepProfile& OutProfile) const
 {
-    if (GetNetMode() == NM_DedicatedServer || !AllowsMovementInput() || !GetCharacterMovement())
+    if (!AllowsMovementInput())
     {
-        return;
+        return false;
     }
-    if (!GetCharacterMovement()->IsMovingOnGround())
+    if (bIsCrouched)
     {
-        FootstepStrideAccum = 0.f;
-        return;
+        // Ctrl-sneaking: short, near-silent steps.
+        OutProfile.StrideDistance = 78.f * BaseMeshScale;
+        OutProfile.Volume = HouseFootstepTuning::CrouchVolume;
+        OutProfile.Pitch = FMath::FRandRange(1.08f, 1.2f);
+        return true;
     }
-    const float Speed2D = GetVelocity().Size2D();
-    if (Speed2D < 45.f)
-    {
-        FootstepStrideAccum = FMath::Max(0.f, FootstepStrideAccum - DeltaSeconds * 120.f);
-        return;
-    }
-    const float StrideDistance = bIsCrouched ? 78.f * BaseMeshScale : 112.f * BaseMeshScale;
-    FootstepStrideAccum += Speed2D * DeltaSeconds;
-    if (FootstepStrideAccum >= StrideDistance)
-    {
-        FootstepStrideAccum = FMath::Fmod(FootstepStrideAccum, StrideDistance);
-        const float Vol = bIsCrouched ? 0.16f : FMath::GetMappedRangeValueClamped(FVector2D(150.f, 520.f), FVector2D(0.22f, 0.42f), Speed2D);
-        const float Pitch = bIsCrouched ? FMath::FRandRange(1.08f, 1.24f) : FMath::FRandRange(0.94f, 1.14f);
-        PlaySurfaceStepAudio(GetCharacterMovement()->CurrentFloor.HitResult, Vol, Pitch);
-    }
-}
-
-void AHouseHider::PlaySurfaceStepAudio(const FHitResult& SurfaceHit, float Volume, float Pitch) const
-{
-    if (GetNetMode() == NM_DedicatedServer)
-    {
-        return;
-    }
-    bool bSoftSurface = false;
-    auto MatchesSoft = [](const FString& Name)
-    {
-        return Name.Contains(TEXT("Rug"), ESearchCase::IgnoreCase) ||
-            Name.Contains(TEXT("Carpet"), ESearchCase::IgnoreCase) ||
-            Name.Contains(TEXT("Sofa"), ESearchCase::IgnoreCase) ||
-            Name.Contains(TEXT("Couch"), ESearchCase::IgnoreCase) ||
-            Name.Contains(TEXT("Cushion"), ESearchCase::IgnoreCase) ||
-            Name.Contains(TEXT("Bed"), ESearchCase::IgnoreCase) ||
-            Name.Contains(TEXT("Fabric"), ESearchCase::IgnoreCase) ||
-            Name.Contains(TEXT("Ottoman"), ESearchCase::IgnoreCase) ||
-            Name.Contains(TEXT("Pillow"), ESearchCase::IgnoreCase) ||
-            Name.Contains(TEXT("Cloth"), ESearchCase::IgnoreCase);
-    };
-    if (const AActor* HitActor = SurfaceHit.GetActor())
-    {
-        bSoftSurface = MatchesSoft(HitActor->GetName());
-#if WITH_EDITOR
-        if (!bSoftSurface)
-        {
-            bSoftSurface = MatchesSoft(HitActor->GetActorLabel());
-        }
-#endif
-    }
-    if (!bSoftSurface && SurfaceHit.GetComponent())
-    {
-        if (const UMaterialInterface* Mat = SurfaceHit.GetComponent()->GetMaterial(0))
-        {
-            bSoftSurface = MatchesSoft(Mat->GetName());
-        }
-    }
-    USoundBase* Cue = bSoftSurface ? FootstepSoftSound.Get() : FootstepHardSound.Get();
-    if (!Cue)
-    {
-        Cue = FootstepHardSound ? FootstepHardSound.Get() : FootstepSoftSound.Get();
-    }
-    if (Cue)
-    {
-        const FVector Pos = SurfaceHit.bBlockingHit ? FVector(SurfaceHit.ImpactPoint) : GetActorLocation();
-        UGameplayStatics::PlaySoundAtLocation(this, Cue, Pos, Volume, bSoftSurface ? Pitch * 0.92f : Pitch * 1.15f);
-    }
+    // Light, quick patter: shorter strides and much quieter than Mom.
+    OutProfile.StrideDistance = 100.f * BaseMeshScale;
+    OutProfile.Volume = FMath::GetMappedRangeValueClamped(FVector2D(150.f, 520.f), FVector2D(0.2f, 0.38f), Speed2D);
+    OutProfile.Pitch = FMath::FRandRange(1.0f, 1.14f);
+    return true;
 }
 
 void AHouseHider::PlayLockPress()
@@ -3108,6 +3060,8 @@ void AHouseHider::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
     DOREPLIFETIME(AHouseHider, HideSpot);
     DOREPLIFETIME(AHouseHider, FartEvent);
     DOREPLIFETIME_CONDITION(AHouseHider, FartReadyAt, COND_OwnerOnly);
+    DOREPLIFETIME(AHouseHider, CryBurstSequence);
+    DOREPLIFETIME(AHouseHider, CryBurstStartedAt);
     DOREPLIFETIME_CONDITION(AHouseHider, DustPercent, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(AHouseHider, SneezeKey, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(AHouseHider, SneezeDeadline, COND_OwnerOnly);
@@ -3123,6 +3077,90 @@ bool AHouseHider::CanFartNow() const
 float AHouseHider::GetFartCooldownRemaining() const
 {
     return FMath::Max(0.f, static_cast<float>(FartReadyAt - HouseServerNow(GetWorld())));
+}
+
+bool AHouseHider::CanCryNow() const
+{
+    return IsInPlay() && Detention == EHouseDetention::Carried && GetRoundPhase() == EHousePhase::Hunt &&
+        GetCryCooldownRemaining() <= 0.f;
+}
+
+float AHouseHider::GetCryCooldownRemaining() const
+{
+    return FMath::Max(0.f, static_cast<float>(CryBurstStartedAt + HouseCryTuning::BurstCooldownSeconds - HouseServerNow(GetWorld())));
+}
+
+void AHouseHider::Cry()
+{
+    if (IsLocallyControlled() && CanCryNow())
+    {
+        ServerCry();
+    }
+}
+
+void AHouseHider::ServerCry_Implementation()
+{
+    TriggerCryAuthority();
+}
+
+bool AHouseHider::TriggerCryAuthority()
+{
+    if (!HasAuthority() || !CanCryNow())
+    {
+        return false;
+    }
+    CryBurstStartedAt = HouseServerNow(GetWorld());
+    CryBurstSequence = CryBurstSequence == 255 ? 1 : CryBurstSequence + 1;
+    OnRep_CryBurst();
+    ForceNetUpdate();
+    return true;
+}
+
+void AHouseHider::OnRep_CryBurst()
+{
+    if (CryBurstSequence == 0 || CryBurstSequence == SeenCryBurstSequence)
+    {
+        return;
+    }
+    SeenCryBurstSequence = CryBurstSequence;
+    UWorld* World = GetWorld();
+    // A client that joins or regains relevancy later must not replay an old cry.
+    if (GetNetMode() == NM_DedicatedServer || !World || Detention != EHouseDetention::Carried ||
+        HouseServerNow(World) - CryBurstStartedAt > HouseCryTuning::BurstSeconds)
+    {
+        return;
+    }
+    if (CrySound && !CryAttenuation)
+    {
+        CryAttenuation = NewObject<USoundAttenuation>(this);
+        FSoundAttenuationSettings& Settings = CryAttenuation->Attenuation;
+        Settings.bSpatialize = true;
+        Settings.AttenuationShape = EAttenuationShape::Sphere;
+        Settings.AttenuationShapeExtents = FVector(380.f, 0.f, 0.f);
+        Settings.FalloffDistance = 2800.f;
+        Settings.bEnableOcclusion = true;
+        Settings.OcclusionTraceChannel = ECC_Visibility;
+        Settings.OcclusionLowPassFilterFrequency = 1400.f;
+        Settings.OcclusionVolumeAttenuation = 0.55f;
+    }
+    if (CrySound && !CryAudio)
+    {
+        // One persistent component per kid, so bursts restart it instead of stacking.
+        CryAudio = UGameplayStatics::SpawnSoundAttached(CrySound, GetMesh(), HeadBone, FVector(0.f, 0.f, 8.f),
+            EAttachLocation::KeepRelativeOffset, true, 1.f, 1.f, 0.f, CryAttenuation, nullptr, false);
+        if (CryAudio)
+        {
+            CryAudio->Stop();
+        }
+    }
+    if (CryAudio)
+    {
+        // The cue picks a new random cry each start.
+        CryAudio->Stop();
+        CryAudio->FadeIn(HouseCryTuning::FadeInSeconds, 1.f);
+    }
+    CryBurstUntil = World->GetTimeSeconds() + HouseCryTuning::BurstSeconds;
+    CryVisualTime = 0.f;
 }
 
 void AHouseHider::Fart()
@@ -3336,8 +3374,12 @@ void AHouseHider::SpawnFartPuffs(const FHouseFartEvent& Event)
         }
         else
         {
-            State.Origin = FVector(Event.Origin) + Direction * FMath::FRandRange(20.f, 45.f) +
-                Side * FMath::FRandRange(-25.f, 25.f) + FVector::UpVector * FMath::FRandRange(0.f, 20.f);
+            // Spread the lingering puffs over the stink cloud's footprint so Mom can see where not to walk.
+            const int32 CloudIndex = Index - FartBurstPuffCount;
+            const float Angle = (CloudIndex + FMath::FRandRange(-0.3f, 0.3f)) * UE_TWO_PI / FartCloudPuffCount;
+            const float Reach = (bCarried ? 25.f : HouseFartTuning::StinkCloudRadius * 0.55f) * FMath::FRandRange(0.5f, 1.f);
+            State.Origin = FVector(Event.Origin) + Direction * 20.f + (Direction * FMath::Cos(Angle) + Side * FMath::Sin(Angle)) * Reach +
+                FVector::UpVector * FMath::FRandRange(0.f, 30.f);
             State.Velocity = Direction * 14.f + FVector::UpVector * 10.f;
             State.Lifetime = bCarried ? 1.1f : HouseFartTuning::StinkCloudSeconds;
             State.PeakScale = FMath::FRandRange(0.36f, 0.5f) * SizeScale;
@@ -3389,55 +3431,29 @@ void AHouseHider::UpdateCrying(float DeltaSeconds)
     {
         return;
     }
-    const bool bShouldCry = Detention == EHouseDetention::Carried && GetRoundPhase() == EHousePhase::Hunt &&
-        !IsActorBeingDestroyed();
-    const double LocalNow = GetWorld()->GetTimeSeconds();
+    // Crying is on demand only: a burst plays after each LMB press while carried, and stops the moment the kid
+    // is deposited, dropped or freed.
+    const bool bCarried = Detention == EHouseDetention::Carried && !IsActorBeingDestroyed();
+    if (!bCarried)
+    {
+        CryBurstUntil = 0.0;
+    }
+    const bool bShouldCry = bCarried && GetWorld()->GetTimeSeconds() < CryBurstUntil;
     if (bShouldCry)
     {
-        if (CrySound)
-        {
-            if (!CryAttenuation)
-            {
-                CryAttenuation = NewObject<USoundAttenuation>(this);
-                CryAttenuation->Attenuation.bSpatialize = true;
-                CryAttenuation->Attenuation.AttenuationShape = EAttenuationShape::Sphere;
-                CryAttenuation->Attenuation.AttenuationShapeExtents = FVector(380.f, 0.f, 0.f);
-                CryAttenuation->Attenuation.FalloffDistance = 2800.f;
-            }
-            if (!CryAudio)
-            {
-                // One persistent component per kid. Replays reuse it, so it can never stack.
-                CryAudio = UGameplayStatics::SpawnSoundAttached(CrySound, GetMesh(), HeadBone, FVector(0.f, 0.f, 8.f),
-                    EAttachLocation::KeepRelativeOffset, true, 1.f, 1.f, 0.f, CryAttenuation, nullptr, false);
-                if (CryAudio)
-                {
-                    CryAudio->Stop();
-                }
-            }
-            // The cue picks a new random cry each time it starts, so restarting after a cry ends keeps it varied.
-            if (CryAudio && (!bCryActive || !CryAudio->IsPlaying()) && LocalNow >= CryRestartAllowedAt)
-            {
-                CryAudio->FadeIn(HouseCryTuning::FadeInSeconds, 1.f);
-                CryRestartAllowedAt = LocalNow + 0.4;
-            }
-        }
-        if (!bCryActive)
-        {
-            CryVisualTime = 0.f;
-        }
         bCryActive = true;
         CryVisualTime += DeltaSeconds;
     }
     else if (bCryActive)
     {
         bCryActive = false;
-        if (CryAudio && CryAudio->IsPlaying())
+        if (CryAudio && CryAudio->IsPlaying() && !bCarried)
         {
             CryAudio->FadeOut(HouseCryTuning::FadeOutSeconds, 0.f);
         }
     }
 
-    // Cartoon tears that spring sideways off the baby's face while it is carried.
+    // A burst of cartoon tears springs sideways off the baby's face with each cry.
     const bool bShowTears = bCryActive && GetMesh();
     const FVector Head = bShowTears ? GetMesh()->GetSocketLocation(HeadBone) : FVector::ZeroVector;
     const AActor* Holder = Carrier.Get() ? static_cast<const AActor*>(Carrier.Get()) : GetAttachParentActor();

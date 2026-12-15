@@ -17,6 +17,9 @@ class UAudioComponent;
 class UMaterialInterface;
 class USkeletalMesh;
 class USoundBase;
+class USoundClass;
+class USoundMix;
+class UTexture2D;
 class UStaticMesh;
 class UStaticMeshComponent;
 enum class EHouseLobbyView : uint8;
@@ -68,6 +71,9 @@ private:
     void Center(const FString& Value, float Y, float Size, const FLinearColor& Color);
     void DrawHider(AHouseHider* Hider);
     void DrawSeeker(AHouseSeeker* Seeker, double ServerNow);
+    /** Mom's "Stink Stagger": a green, watery vignette wobbling round the screen edge, and the callout. */
+    void DrawStinkStagger(const AHouseSeeker& Seeker, double ServerNow, float Now);
+    UTexture2D* GetStinkVignette();
 
     UPROPERTY()
     TObjectPtr<USoundBase> HomeThemeSound;
@@ -89,6 +95,16 @@ private:
 
     UPROPERTY()
     TObjectPtr<USoundBase> MomVictoryBellSound;
+
+    /** Hard references so the cook keeps the Options -> Sound classes and mix. */
+    UPROPERTY()
+    TObjectPtr<USoundClass> MusicSoundClass;
+
+    UPROPERTY()
+    TObjectPtr<USoundClass> SfxSoundClass;
+
+    UPROPERTY()
+    TObjectPtr<USoundMix> VolumeSoundMix;
 
     UPROPERTY()
     TObjectPtr<USoundBase> KidsVictorySound;
@@ -149,6 +165,10 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UAudioComponent> ResultsStingAudio;
+
+    /** Generated once: clear centre, soft opaque rim with a rippled inner edge. */
+    UPROPERTY(Transient)
+    TObjectPtr<UTexture2D> StinkVignette;
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<AActor>> DioramaActors;
