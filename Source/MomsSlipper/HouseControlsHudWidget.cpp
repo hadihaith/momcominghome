@@ -1,6 +1,5 @@
 #include "HouseControlsHudWidget.h"
 #include "Engine/World.h"
-#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "HouseCage.h"
 #include "HouseGameState.h"
@@ -316,11 +315,17 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildPromptZone()
 
 TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
 {
-    auto DockTile = [](const TCHAR* KeyText, EHouseMouseButton MouseBtn, TAttribute<FText> ActionText,
+    auto DockTile = [this](const TCHAR* KeyText, EHouseMouseButton MouseBtn, TAttribute<FText> ActionText,
         TAttribute<EHouseKeycapStyle> StyleAttr, TAttribute<bool> PressedAttr, TAttribute<bool> UnavailAttr,
         TAttribute<float> CdRatioAttr, TAttribute<float> CdSecAttr)
     {
+        // A carried kid can only fart, so every other kid tile folds away.
+        const bool bFartTile = FCString::Strcmp(KeyText, TEXT("X")) == 0;
         return SNew(SHorizontalBox)
+            .Visibility_Lambda([this, bFartTile]
+            {
+                return (!Snap.bMom && Snap.bCarried && !bFartTile) ? EVisibility::Collapsed : EVisibility::Visible;
+            })
             + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
             [
                 SNew(SKeycapBadge)
@@ -432,6 +437,20 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
                                 TAttribute<bool>::CreateLambda([this] { return Snap.bKeyQDown; }),
                                 TAttribute<bool>::CreateLambda([this] { return !Snap.bYeetAvailablePhase; }),
                                 ZeroFloat, ZeroFloat)
+                        ]
+                        + SHorizontalBox::Slot().AutoWidth()
+                        [
+                            DockTile(TEXT("X"), EHouseMouseButton::None,
+                                FText::FromString(TEXT("FART")),
+                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
+                                {
+                                    if (Snap.FartCooldownRemaining > 0.f) { return EHouseKeycapStyle::Muted; }
+                                    return Snap.bCarried ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Mint;
+                                }),
+                                TAttribute<bool>::CreateLambda([this] { return Snap.bKeyXDown; }),
+                                TAttribute<bool>::CreateLambda([this] { return !Snap.bCanFart; }),
+                                TAttribute<float>::CreateLambda([this] { return Snap.FartCooldownRatio; }),
+                                TAttribute<float>::CreateLambda([this] { return Snap.FartCooldownRemaining; }))
                         ]
                         + SHorizontalBox::Slot().AutoWidth()
                         [
@@ -583,6 +602,7 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
     Snap.bKeyFDown = PC->IsInputKeyDown(EKeys::F);
     Snap.bKeyGDown = PC->IsInputKeyDown(EKeys::G);
     Snap.bKeyHDown = PC->IsInputKeyDown(EKeys::H);
+    Snap.bKeyXDown = PC->IsInputKeyDown(EKeys::X);
     Snap.bMouseLeftDown = PC->IsInputKeyDown(EKeys::LeftMouseButton);
 
     const float LocalNow = World->GetTimeSeconds();
@@ -592,9 +612,14 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
     {
         Snap.bVisible = true;
         Snap.bMom = false;
+        Snap.bCarried = Hider->Detention == EHouseDetention::Carried;
+        Snap.FartCooldownRemaining = Hider->GetFartCooldownRemaining();
+        Snap.FartCooldownRatio = FMath::Clamp(Snap.FartCooldownRemaining / HouseFartTuning::CooldownSeconds, 0.f, 1.f);
+        Snap.bCanFart = Hider->CanFartNow();
         if (Hider->Detention != EHouseDetention::Free)
         {
-            Snap.bHasDock = false;
+            // Mom is carrying the kid: keep only the fart tile.
+            Snap.bHasDock = Snap.bCarried;
             Snap.Prompt = EPromptType::None;
             PromptAlpha = FMath::FInterpTo(PromptAlpha, 0.f, InDeltaTime, 14.f);
             return;

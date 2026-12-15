@@ -1,4 +1,5 @@
 #include "HouseCage.h"
+#include "HouseWorldRegistry.h"
 #include "Components/BoxComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -166,6 +167,7 @@ AHouseCage::AHouseCage()
 void AHouseCage::BeginPlay()
 {
     Super::BeginPlay();
+    UHouseWorldRegistry::Register(*this);
     if (GetNetMode() != NM_DedicatedServer)
     {
         for (UStaticMeshComponent* Button : NoteButtons)
@@ -201,6 +203,12 @@ void AHouseCage::BeginPlay()
         }
     }
     OnLockDataUpdated();
+}
+
+void AHouseCage::EndPlay(EEndPlayReason::Type Reason)
+{
+    UHouseWorldRegistry::Unregister(*this);
+    Super::EndPlay(Reason);
 }
 
 double AHouseCage::ServerNow() const
@@ -250,11 +258,11 @@ AHouseCage* AHouseCage::FindReachable(const AActor& Player)
     {
         return nullptr;
     }
-    for (TActorIterator<AHouseCage> It(Player.GetWorld()); It; ++It)
+    for (AHouseCage* Cage : UHouseWorldRegistry::Get<AHouseCage>(Player.GetWorld()))
     {
-        if (It->CanReach(Player, false))
+        if (Cage->CanReach(Player, false))
         {
-            return *It;
+            return Cage;
         }
     }
     return nullptr;
@@ -266,14 +274,14 @@ AHouseCage* AHouseCage::FindActiveFor(const AHouseHider& Kid)
     {
         return nullptr;
     }
-    for (TActorIterator<AHouseCage> It(Kid.GetWorld()); It; ++It)
+    for (AHouseCage* Cage : UHouseWorldRegistry::Get<AHouseCage>(Kid.GetWorld()))
     {
-        if (It->LockData.ActiveRescuer == &Kid &&
-            (It->LockData.State == EPlaypenLockState::ShowingCues ||
-             It->LockData.State == EPlaypenLockState::AwaitingInput ||
-             It->LockData.State == EPlaypenLockState::CooldownPenalty))
+        if (Cage->LockData.ActiveRescuer == &Kid &&
+            (Cage->LockData.State == EPlaypenLockState::ShowingCues ||
+             Cage->LockData.State == EPlaypenLockState::AwaitingInput ||
+             Cage->LockData.State == EPlaypenLockState::CooldownPenalty))
         {
-            return *It;
+            return Cage;
         }
     }
     return nullptr;
@@ -285,11 +293,8 @@ AHouseCage* AHouseCage::FindAny(const UWorld* World)
     {
         return nullptr;
     }
-    for (TActorIterator<AHouseCage> It(World); It; ++It)
-    {
-        return *It;
-    }
-    return nullptr;
+    const THouseActorList<AHouseCage> Cages = UHouseWorldRegistry::Get<AHouseCage>(World);
+    return Cages.IsEmpty() ? nullptr : Cages[0];
 }
 
 int32 AHouseCage::GetPrisonerCount() const
@@ -299,9 +304,9 @@ int32 AHouseCage::GetPrisonerCount() const
     {
         return 0;
     }
-    for (TActorIterator<AHouseHider> It(GetWorld()); It; ++It)
+    for (AHouseHider* Kid : UHouseWorldRegistry::Get<AHouseHider>(GetWorld()))
     {
-        if (It->Detention == EHouseDetention::Caged)
+        if (Kid->Detention == EHouseDetention::Caged)
         {
             ++Count;
         }
@@ -554,13 +559,13 @@ void AHouseCage::ReleasePrisoners(AHouseHider* Rescuer)
     }
 
     int32 Released = 0;
-    for (TActorIterator<AHouseHider> It(GetWorld()); It; ++It)
+    for (AHouseHider* Kid : UHouseWorldRegistry::Get<AHouseHider>(GetWorld()))
     {
-        if (It->Detention != EHouseDetention::Caged)
+        if (Kid->Detention != EHouseDetention::Caged)
         {
             continue;
         }
-        if (TryFreeKid(*It, Candidates, false) || TryFreeKid(*It, FallbackCandidates, true))
+        if (TryFreeKid(Kid, Candidates, false) || TryFreeKid(Kid, FallbackCandidates, true))
         {
             ++Released;
         }

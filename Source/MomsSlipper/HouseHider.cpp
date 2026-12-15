@@ -1,7 +1,10 @@
 #include "HouseHider.h"
+#include "HouseWorldRegistry.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
+#include "Components/AudioComponent.h"
+#include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -21,6 +24,7 @@
 #include "HouseSpot.h"
 #include "InputCoreTypes.h"
 #include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "MotionWarpingComponent.h"
 #include "Net/UnrealNetwork.h"
@@ -35,6 +39,16 @@ namespace
     constexpr double DodgeBufferSeconds = 0.15;
     constexpr double DustThreshold = 12.0;
     constexpr float InteractRange = 245.f;
+    constexpr int32 TearDropCount = 4;
+    constexpr int32 FartBurstPuffCount = 5;
+    constexpr int32 FartCloudPuffCount = 3;
+    const FName HeadBone(TEXT("head"));
+
+    double HouseServerNow(const UWorld* World)
+    {
+        const AHouseGameState* State = World ? World->GetGameState<AHouseGameState>() : nullptr;
+        return State ? State->GetServerWorldTimeSeconds() : (World ? World->GetTimeSeconds() : 0.0);
+    }
 
     template <typename T>
     T* FindReachable(const AHouseHider& Hider)
@@ -43,18 +57,18 @@ namespace
         T* Best = nullptr;
         double BestDistance = FMath::Square(InteractRange);
         FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseInteract), false, &Hider);
-        for (TActorIterator<T> It(World); It; ++It)
+        for (T* Candidate : UHouseWorldRegistry::Get<T>(World))
         {
-            const double Distance = FVector::DistSquared(Hider.GetActorLocation(), It->GetActorLocation());
+            const double Distance = FVector::DistSquared(Hider.GetActorLocation(), Candidate->GetActorLocation());
             if (Distance >= BestDistance)
             {
                 continue;
             }
             FHitResult Hit;
-            if (!World->LineTraceSingleByChannel(Hit, Hider.GetActorLocation(), It->GetActorLocation(), ECC_Visibility, Query) ||
-                Hit.GetActor() == *It)
+            if (!World->LineTraceSingleByChannel(Hit, Hider.GetActorLocation(), Candidate->GetActorLocation(), ECC_Visibility, Query) ||
+                Hit.GetActor() == Candidate)
             {
-                Best = *It;
+                Best = Candidate;
                 BestDistance = Distance;
             }
         }
@@ -151,6 +165,49 @@ AHouseHider::AHouseHider()
         BonkSparkles.Add(Spark);
     }
 
+    for (int32 Index = 0; Index < TearDropCount; ++Index)
+    {
+        UStaticMeshComponent* Tear = CreateDefaultSubobject<UStaticMeshComponent>(*FString::Printf(TEXT("TearDrop%d"), Index));
+        Tear->SetupAttachment(GetCapsuleComponent());
+        Tear->SetAbsolute(true, true, true);
+        Tear->SetStaticMesh(SparkMesh.Object);
+        Tear->SetCollisionProfileName(TEXT("NoCollision"));
+        Tear->SetCastShadow(false);
+        Tear->SetVisibility(false);
+        TearDrops.Add(Tear);
+    }
+    for (int32 Index = 0; Index < FartBurstPuffCount + FartCloudPuffCount; ++Index)
+    {
+        UStaticMeshComponent* Puff = CreateDefaultSubobject<UStaticMeshComponent>(*FString::Printf(TEXT("FartPuff%d"), Index));
+        Puff->SetupAttachment(GetCapsuleComponent());
+        Puff->SetAbsolute(true, true, true);
+        Puff->SetStaticMesh(SparkMesh.Object);
+        Puff->SetCollisionProfileName(TEXT("NoCollision"));
+        Puff->SetCastShadow(false);
+        Puff->SetVisibility(false);
+        FartPuffs.Add(Puff);
+    }
+    FartPuffStates.SetNum(FartPuffs.Num());
+
+    static ConstructorHelpers::FObjectFinder<USoundBase> CryCueAsset(TEXT("/Game/House/Audio/Crying/SC_BabyCry"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> FartCueAsset(TEXT("/Game/House/Audio/Farts/SC_Fart"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> FartSqueakerAsset(TEXT("/Game/House/Audio/Farts/S_Fart_Squeaker"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> FartClassicAsset(TEXT("/Game/House/Audio/Farts/S_Fart_ClassicRip"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> FartBubblyAsset(TEXT("/Game/House/Audio/Farts/S_Fart_Bubbly"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> FartTubaAsset(TEXT("/Game/House/Audio/Farts/S_Fart_TubaToot"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> FartFlutterAsset(TEXT("/Game/House/Audio/Farts/S_Fart_Flutter"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> FartSneakyAsset(TEXT("/Game/House/Audio/Farts/S_Fart_Sneaky"));
+    CrySound = CryCueAsset.Object;
+    FartSound = FartCueAsset.Object;
+    for (USoundBase* Variant : {FartSqueakerAsset.Object, FartClassicAsset.Object, FartBubblyAsset.Object,
+        FartTubaAsset.Object, FartFlutterAsset.Object, FartSneakyAsset.Object})
+    {
+        if (Variant)
+        {
+            FartVariants.Add(Variant);
+        }
+    }
+
     DustPuffStates.SetNum(6);
     for (int32 Index = 0; Index < DustPuffStates.Num(); ++Index)
     {
@@ -189,6 +246,8 @@ void AHouseHider::SetupPlayerInputComponent(UInputComponent* PlayerInputComponen
     PlayerInputComponent->BindKey(EKeys::Gamepad_FaceButton_Right, IE_Pressed, this, &ThisClass::GamepadRescueNote3);
     PlayerInputComponent->BindKey(EKeys::Gamepad_DPad_Right, IE_Pressed, this, &ThisClass::GamepadRescueNote3);
     PlayerInputComponent->BindKey(EKeys::C, IE_Pressed, this, &ThisClass::DodgeRoll);
+    PlayerInputComponent->BindKey(EKeys::X, IE_Pressed, this, &ThisClass::Fart);
+    PlayerInputComponent->BindKey(EKeys::Gamepad_LeftShoulder, IE_Pressed, this, &ThisClass::Fart);
     PlayerInputComponent->BindKey(EKeys::LeftControl, IE_Pressed, this, &ThisClass::StartCrouch);
     PlayerInputComponent->BindKey(EKeys::LeftControl, IE_Released, this, &ThisClass::StopCrouch);
     PlayerInputComponent->BindKey(EKeys::Gamepad_RightThumbstick, IE_Pressed, this, &ThisClass::StartCrouch);
@@ -488,7 +547,6 @@ void AHouseHider::OnRep_Detention()
     ApplyMovementSpeed();
     if (Detention != EHouseDetention::Free)
     {
-        HideAnimTimer = 0.f;
         SetBodyVisible(true);
         if (bDodgeRolling)
         {
@@ -511,6 +569,65 @@ void AHouseHider::OnRep_Detention()
     {
         Movement->SetMovementMode(MOVE_Falling);
     }
+    // While attached to Mom the attachment drives the kid. A ticking movement component would keep
+    // sending moves, receiving corrections and smoothing the mesh of simulated proxies, all of which
+    // fight the attachment and the carry animation.
+    const bool bCarried = Detention == EHouseDetention::Carried;
+    if (Movement->IsComponentTickEnabled() == bCarried)
+    {
+        Movement->SetComponentTickEnabled(!bCarried);
+    }
+    RefreshCarryCollision();
+}
+
+void AHouseHider::RefreshCarryCollision()
+{
+    if (Detention == EHouseDetention::Carried)
+    {
+        // A carried kid sits inside Mom's camera boom. The hidden animation mesh still answers camera
+        // and visibility queries, and Mom's spring arm only ignores Mom herself, so its wiggling
+        // physics bodies would flip the probe between hit and clear every few frames.
+        TArray<UPrimitiveComponent*> Components;
+        GetComponents<UPrimitiveComponent>(Components);
+        for (UPrimitiveComponent* Component : Components)
+        {
+            if (!Component)
+            {
+                continue;
+            }
+            if (!CarryCollisionBackup.Contains(Component))
+            {
+                FSavedCarryResponses Saved;
+                Saved.Camera = Component->GetCollisionResponseToChannel(ECC_Camera);
+                Saved.Visibility = Component->GetCollisionResponseToChannel(ECC_Visibility);
+                CarryCollisionBackup.Add(Component, Saved);
+            }
+            if (Component->GetCollisionResponseToChannel(ECC_Camera) != ECR_Ignore)
+            {
+                Component->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+            }
+            if (Component->GetCollisionResponseToChannel(ECC_Visibility) != ECR_Ignore)
+            {
+                Component->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+            }
+        }
+        bCarryCollisionApplied = true;
+        return;
+    }
+    if (!bCarryCollisionApplied)
+    {
+        return;
+    }
+    for (const TPair<TWeakObjectPtr<UPrimitiveComponent>, FSavedCarryResponses>& Pair : CarryCollisionBackup)
+    {
+        if (UPrimitiveComponent* Component = Pair.Key.Get())
+        {
+            Component->SetCollisionResponseToChannel(ECC_Camera, Pair.Value.Camera);
+            Component->SetCollisionResponseToChannel(ECC_Visibility, Pair.Value.Visibility);
+        }
+    }
+    CarryCollisionBackup.Reset();
+    bCarryCollisionApplied = false;
 }
 
 bool AHouseHider::FlushFromSpot(AHouseSpot& Spot, bool bFromSlipper)
@@ -969,12 +1086,59 @@ void AHouseHider::SetBodyVisible(bool bVisible)
     }
 }
 
+void AHouseHider::BeginPlay()
+{
+    Super::BeginPlay();
+    UHouseWorldRegistry::Register(*this);
+    if (GetNetMode() == NM_DedicatedServer || !SkinSolidMaterial)
+    {
+        return;
+    }
+    for (UStaticMeshComponent* Tear : TearDrops)
+    {
+        if (UMaterialInstanceDynamic* Material = Tear ? Tear->CreateDynamicMaterialInstance(0, SkinSolidMaterial) : nullptr)
+        {
+            Material->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.42f, 0.74f, 1.f));
+            Material->SetScalarParameterValue(TEXT("Roughness"), 0.12f);
+        }
+    }
+    const FLinearColor PuffColors[] = {
+        FLinearColor(0.46f, 0.86f, 0.18f), FLinearColor(0.80f, 0.90f, 0.22f), FLinearColor(0.30f, 0.70f, 0.20f)
+    };
+    for (int32 Index = 0; Index < FartPuffs.Num(); ++Index)
+    {
+        UMaterialInstanceDynamic* Material = FartPuffs[Index] ? FartPuffs[Index]->CreateDynamicMaterialInstance(0, SkinSolidMaterial) : nullptr;
+        if (Material)
+        {
+            Material->SetVectorParameterValue(TEXT("Color"), PuffColors[Index % UE_ARRAY_COUNT(PuffColors)]);
+            Material->SetScalarParameterValue(TEXT("Roughness"), 0.92f);
+        }
+        FartPuffMaterials.Add(Material);
+    }
+}
+
 void AHouseHider::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
 
     const UCharacterMovementComponent* Movement = GetCharacterMovement();
     const double WorldNow = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    const double WiggleAge = WorldNow - FartWiggleStartedAt;
+    if (WiggleAge >= 0.0 && WiggleAge < 0.55 && AllowsProceduralMeshPhysics() && GetNetMode() != NM_DedicatedServer)
+    {
+        // Comedic hip wiggle and a little forward recoil after a toot.
+        const float Damp = 1.f - static_cast<float>(WiggleAge / 0.55);
+        FRotator MeshRotation = GetMesh()->GetRelativeRotation();
+        MeshRotation.Pitch += FMath::Sin(static_cast<float>(WiggleAge) * 38.f) * 9.f * Damp;
+        MeshRotation.Roll -= 7.f * Damp * Damp;
+        GetMesh()->SetRelativeRotation(MeshRotation);
+    }
+    if (HasAuthority())
+    {
+        UpdateStinkCloud();
+    }
+    UpdateCrying(DeltaSeconds);
+    UpdateFartVisuals(DeltaSeconds);
     if (Movement->IsMovingOnGround())
     {
         LastGroundedTime = WorldNow;
@@ -1037,7 +1201,6 @@ void AHouseHider::Tick(float DeltaSeconds)
     }
     if (bRagdoll)
     {
-        HideAnimTimer = 0.f;
         UpdateRagdoll(DeltaSeconds);
     }
     if (HideMotion.Phase != EHouseHidePhase::None || HideSpot)
@@ -1084,6 +1247,18 @@ void AHouseHider::Tick(float DeltaSeconds)
 void AHouseHider::EndPlay(EEndPlayReason::Type Reason)
 {
     GetWorldTimerManager().ClearAllTimersForObject(this);
+    if (CryAudio)
+    {
+        CryAudio->Stop();
+        CryAudio = nullptr;
+    }
+    if (FartAudio)
+    {
+        // Spawned unowned at the fart's location, so it would otherwise outlive this kid.
+        FartAudio->DestroyComponent();
+        FartAudio = nullptr;
+    }
+    bCryActive = false;
     if (HasAuthority())
     {
         if (AHouseCage* ActiveCage = AHouseCage::FindActiveFor(*this))
@@ -1099,6 +1274,7 @@ void AHouseHider::EndPlay(EEndPlayReason::Type Reason)
     {
         HideSpot->ClearOccupantImmediate(this);
     }
+    UHouseWorldRegistry::Unregister(*this);
     Super::EndPlay(Reason);
 }
 
@@ -1263,6 +1439,7 @@ void AHouseHider::OnRep_Ragdoll()
             FMath::FRandRange(220.f, 360.f),
             FMath::FRandRange(-200.f, 200.f)), Pelvis, true);
         bApplyRagdoll = true;
+        RefreshCarryCollision();
         return;
     }
 
@@ -1277,8 +1454,8 @@ void AHouseHider::OnRep_Ragdoll()
         }
         BodyMesh->AttachToComponent(GetCapsuleComponent(), FAttachmentTransformRules::KeepRelativeTransform);
         BodyMesh->SetRelativeTransform(DefaultMesh->GetRelativeTransform());
-        OnRep_Detention();
         bApplyRagdoll = false;
+        OnRep_Detention();
         if (Detention != EHouseDetention::Carried && Detention != EHouseDetention::Caged && GetNetMode() != NM_DedicatedServer && GetUpAnim)
         {
             StopEmoteSlot();
@@ -1837,9 +2014,8 @@ AHouseSpot* AHouseHider::FindNearbySpot() const
     AHouseSpot* Best = nullptr;
     double BestDistance = FMath::Square(InteractRange);
     FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseInteract), false, this);
-    for (TActorIterator<AHouseSpot> It(World); It; ++It)
+    for (AHouseSpot* Spot : UHouseWorldRegistry::Get<AHouseSpot>(World))
     {
-        AHouseSpot* Spot = *It;
         if (!IsValid(Spot) || !Spot->CanEnter(*this))
         {
             continue;
@@ -1987,6 +2163,12 @@ void AHouseHider::HandleHideInteractRequest(AHouseSpot* Spot)
     if (!Spot->BeginEnter(*this))
     {
         return;
+    }
+    if (JailbreakGraceEndsAt > 0.0)
+    {
+        // Jailbreak grace protects an escape on foot. Hiding ends it so a spot can always be flushed.
+        GetWorldTimerManager().ClearTimer(JailbreakGraceTimer);
+        EndJailbreakGrace();
     }
     const FVector FromLoc = GetActorLocation();
     const float FromYaw = GetActorRotation().Yaw;
@@ -2249,8 +2431,23 @@ void AHouseHider::Sabotage()
 
 void AHouseHider::ServerSabotage_Implementation(AHouseProp* Prop)
 {
+    // The client picks the prop it sees as nearest. Positions differ slightly between machines, so
+    // the server accepts any prop within reach and in sight instead of re-picking the nearest one.
+    const auto IsReachableProp = [this](const AHouseProp* Candidate)
+    {
+        constexpr float NetSlack = 60.f;
+        if (!IsValid(Candidate) ||
+            FVector::DistSquared(GetActorLocation(), Candidate->GetActorLocation()) > FMath::Square(InteractRange + NetSlack))
+        {
+            return false;
+        }
+        FHitResult Hit;
+        const FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseSabotageReach), false, this);
+        return !GetWorld()->LineTraceSingleByChannel(Hit, GetActorLocation(), Candidate->GetActorLocation(), ECC_Visibility, Query) ||
+            Hit.GetActor() == Candidate;
+    };
     if (GetRoundPhase() == EHousePhase::Chaos && Detention == EHouseDetention::Free && AllowsMovementInput() && !bUsedSabotage &&
-        IsValid(Prop) && Prop == FindNearbyProp() &&
+        IsReachableProp(Prop) &&
         Prop->Sabotage((Prop->GetActorLocation() - GetActorLocation()).GetSafeNormal2D()))
     {
         bUsedSabotage = true;
@@ -2909,8 +3106,363 @@ void AHouseHider::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
     DOREPLIFETIME(AHouseHider, RagdollAnchor);
     DOREPLIFETIME(AHouseHider, RagdollImpulse);
     DOREPLIFETIME(AHouseHider, HideSpot);
+    DOREPLIFETIME(AHouseHider, FartEvent);
+    DOREPLIFETIME_CONDITION(AHouseHider, FartReadyAt, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(AHouseHider, DustPercent, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(AHouseHider, SneezeKey, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(AHouseHider, SneezeDeadline, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(AHouseHider, bUsedSabotage, COND_OwnerOnly);
+}
+
+bool AHouseHider::CanFartNow() const
+{
+    return IsInPlay() && (Detention == EHouseDetention::Free || Detention == EHouseDetention::Carried) &&
+        GetFartCooldownRemaining() <= 0.f;
+}
+
+float AHouseHider::GetFartCooldownRemaining() const
+{
+    return FMath::Max(0.f, static_cast<float>(FartReadyAt - HouseServerNow(GetWorld())));
+}
+
+void AHouseHider::Fart()
+{
+    if (IsLocallyControlled() && CanFartNow())
+    {
+        ServerTriggerFart();
+    }
+}
+
+void AHouseHider::ServerTriggerFart_Implementation()
+{
+    TriggerFartAuthority();
+}
+
+FVector AHouseHider::GetFartOrigin(EHouseFartContext Context, FVector& OutDirection) const
+{
+    const FVector Up = FVector::UpVector;
+    if (Context == EHouseFartContext::Carried)
+    {
+        if (const AHouseSeeker* Mom = Carrier.Get())
+        {
+            const USkeletalMeshComponent* MomBody = Mom->GetVisibleBody();
+            FVector Face = Mom->GetActorLocation() + Up * Mom->BaseEyeHeight;
+            for (const FName Socket : {FName(TEXT("head")), FName(TEXT("Head"))})
+            {
+                if (MomBody && MomBody->DoesSocketExist(Socket))
+                {
+                    Face = MomBody->GetSocketLocation(Socket);
+                    break;
+                }
+            }
+            Face += Mom->GetActorForwardVector() * 26.f;
+            OutDirection = (Face - GetMesh()->GetSocketLocation(Pelvis)).GetSafeNormal(UE_SMALL_NUMBER, -Mom->GetActorForwardVector());
+            return Face;
+        }
+    }
+    if (Context == EHouseFartContext::Hidden && HideSpot)
+    {
+        const FVector Outward = HideSpot->GetOutwardDirection();
+        const float Depth = HideSpot->HitBox ? HideSpot->HitBox->GetScaledBoxExtent().X : 22.f;
+        OutDirection = (Outward + Up * 0.15f).GetSafeNormal();
+        return HideSpot->GetActorLocation() + Outward * (Depth + 14.f) + Up * 6.f;
+    }
+    const FVector Back = -GetActorForwardVector().GetSafeNormal2D();
+    OutDirection = (Back + Up * 0.3f).GetSafeNormal();
+    return GetMesh()->GetSocketLocation(Pelvis) + Back * 20.f;
+}
+
+void AHouseHider::TriggerFartAuthority()
+{
+    if (!HasAuthority() || !CanFartNow())
+    {
+        return;
+    }
+    const double Now = HouseServerNow(GetWorld());
+    const EHouseFartContext Context = Detention == EHouseDetention::Carried ? EHouseFartContext::Carried
+        : (HideSpot ? EHouseFartContext::Hidden : EHouseFartContext::OnFoot);
+
+    FVector Direction;
+    const FVector Origin = GetFartOrigin(Context, Direction);
+
+    uint8 Variant = 0;
+    if (FartVariants.Num() > 1)
+    {
+        // Random without an immediate repeat.
+        Variant = static_cast<uint8>(FMath::RandRange(0, FartVariants.Num() - 2));
+        if (LastFartVariant != 255 && Variant >= LastFartVariant)
+        {
+            ++Variant;
+        }
+    }
+    LastFartVariant = Variant;
+
+    const float Pitch = FMath::FRandRange(HouseFartTuning::PitchMin, HouseFartTuning::PitchMax);
+    FartReadyAt = Now + HouseFartTuning::CooldownSeconds;
+    FartEvent.Sequence = FartEvent.Sequence == 255 ? 1 : FartEvent.Sequence + 1;
+    FartEvent.Context = Context;
+    FartEvent.Variant = Variant;
+    FartEvent.PitchByte = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt((Pitch - 1.f) * 200.f) + 100, 0, 255));
+    FartEvent.Origin = Origin;
+    FartEvent.Direction = Direction;
+    FartEvent.ServerTime = Now;
+    OnRep_FartEvent();
+    ForceNetUpdate();
+
+    if (Context == EHouseFartContext::Carried)
+    {
+        if (AHouseSeeker* Mom = Carrier.Get())
+        {
+            Mom->ReactToStink();
+        }
+        bStinkCloudSpent = true;
+    }
+    else
+    {
+        StinkCloudOrigin = Origin;
+        StinkCloudUntil = Now + HouseFartTuning::StinkCloudSeconds;
+        bStinkCloudSpent = false;
+        UpdateStinkCloud();
+    }
+    if (Context == EHouseFartContext::Hidden && HideSpot)
+    {
+        HideSpot->NotifyFart();
+    }
+}
+
+void AHouseHider::UpdateStinkCloud()
+{
+    if (bStinkCloudSpent || !GetWorld())
+    {
+        return;
+    }
+    if (HouseServerNow(GetWorld()) >= StinkCloudUntil)
+    {
+        bStinkCloudSpent = true;
+        return;
+    }
+    for (AHouseSeeker* Mom : UHouseWorldRegistry::Get<AHouseSeeker>(GetWorld()))
+    {
+        const FVector Delta = Mom->GetActorLocation() - StinkCloudOrigin;
+        if (Delta.SizeSquared2D() <= FMath::Square(HouseFartTuning::StinkCloudRadius) &&
+            FMath::Abs(Delta.Z) <= HouseFartTuning::StinkCloudHeight && Mom->ReactToStink())
+        {
+            bStinkCloudSpent = true;
+            return;
+        }
+    }
+}
+
+void AHouseHider::OnRep_FartEvent()
+{
+    if (FartEvent.Sequence == 0 || FartEvent.Sequence == SeenFartSequence)
+    {
+        return;
+    }
+    SeenFartSequence = FartEvent.Sequence;
+    if (GetNetMode() == NM_DedicatedServer || !GetWorld() ||
+        HouseServerNow(GetWorld()) - FartEvent.ServerTime > HouseFartTuning::ReplayWindowSeconds)
+    {
+        // Late joiners and actors becoming relevant again receive the last fart. Do not replay it.
+        return;
+    }
+
+    USoundBase* Sound = FartVariants.IsValidIndex(FartEvent.Variant) ? FartVariants[FartEvent.Variant].Get() : FartSound.Get();
+    if (Sound)
+    {
+        if (!FartAttenuation)
+        {
+            FartAttenuation = NewObject<USoundAttenuation>(this);
+            FartAttenuation->Attenuation.bSpatialize = true;
+            FartAttenuation->Attenuation.AttenuationShape = EAttenuationShape::Sphere;
+            FartAttenuation->Attenuation.AttenuationShapeExtents = FVector(320.f, 0.f, 0.f);
+            FartAttenuation->Attenuation.FalloffDistance = 2200.f;
+        }
+        const float Pitch = 1.f + (static_cast<float>(FartEvent.PitchByte) - 100.f) / 200.f;
+        const bool bHiddenFart = FartEvent.Context == EHouseFartContext::Hidden;
+        const float Volume = bHiddenFart ? 1.05f : 1.25f;
+        if (!FartAudio)
+        {
+            // One reusable emitter per kid; the cooldown is longer than any fart clip.
+            FartAudio = UGameplayStatics::SpawnSoundAtLocation(this, Sound, FartEvent.Origin, FRotator::ZeroRotator,
+                Volume, Pitch, 0.f, FartAttenuation, nullptr, false);
+        }
+        else
+        {
+            FartAudio->SetWorldLocation(FartEvent.Origin);
+            FartAudio->SetSound(Sound);
+            FartAudio->SetVolumeMultiplier(Volume);
+            FartAudio->SetPitchMultiplier(Pitch);
+            FartAudio->Play();
+        }
+        if (FartAudio)
+        {
+            FartAudio->SetLowPassFilterEnabled(bHiddenFart);
+            FartAudio->SetLowPassFilterFrequency(1500.f);
+        }
+    }
+    SpawnFartPuffs(FartEvent);
+    if (FartEvent.Context == EHouseFartContext::OnFoot)
+    {
+        FartWiggleStartedAt = GetWorld()->GetTimeSeconds();
+        SquashAlpha = FMath::Max(SquashAlpha, 0.2f);
+    }
+}
+
+void AHouseHider::SpawnFartPuffs(const FHouseFartEvent& Event)
+{
+    if (GetNetMode() == NM_DedicatedServer || FartPuffStates.Num() != FartPuffs.Num())
+    {
+        return;
+    }
+    const FVector Direction = FVector(Event.Direction).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+    const FVector Side = FVector::CrossProduct(FVector::UpVector, Direction).GetSafeNormal(UE_SMALL_NUMBER, FVector::RightVector);
+    const bool bCarried = Event.Context == EHouseFartContext::Carried;
+    const float SizeScale = bCarried ? 0.75f : 1.f;
+    for (int32 Index = 0; Index < FartPuffStates.Num(); ++Index)
+    {
+        FFartPuffState& State = FartPuffStates[Index];
+        const bool bBurst = Index < FartBurstPuffCount;
+        State.bActive = true;
+        State.Age = 0.f;
+        if (bBurst)
+        {
+            const float Spread = (Index - (FartBurstPuffCount - 1) * 0.5f) / FartBurstPuffCount;
+            State.Origin = Event.Origin;
+            State.Velocity = Direction * FMath::FRandRange(110.f, 190.f) + Side * Spread * 150.f +
+                FVector::UpVector * FMath::FRandRange(25.f, 70.f);
+            State.Lifetime = FMath::FRandRange(0.55f, 0.8f);
+            State.PeakScale = FMath::FRandRange(0.2f, 0.3f) * SizeScale;
+        }
+        else
+        {
+            State.Origin = FVector(Event.Origin) + Direction * FMath::FRandRange(20.f, 45.f) +
+                Side * FMath::FRandRange(-25.f, 25.f) + FVector::UpVector * FMath::FRandRange(0.f, 20.f);
+            State.Velocity = Direction * 14.f + FVector::UpVector * 10.f;
+            State.Lifetime = bCarried ? 1.1f : HouseFartTuning::StinkCloudSeconds;
+            State.PeakScale = FMath::FRandRange(0.36f, 0.5f) * SizeScale;
+        }
+        if (UStaticMeshComponent* Puff = FartPuffs[Index])
+        {
+            Puff->SetWorldLocation(State.Origin);
+            Puff->SetWorldScale3D(FVector(0.02f));
+            Puff->SetVisibility(true);
+        }
+    }
+}
+
+void AHouseHider::UpdateFartVisuals(float DeltaSeconds)
+{
+    if (GetNetMode() == NM_DedicatedServer)
+    {
+        return;
+    }
+    for (int32 Index = 0; Index < FartPuffStates.Num() && Index < FartPuffs.Num(); ++Index)
+    {
+        FFartPuffState& State = FartPuffStates[Index];
+        UStaticMeshComponent* Puff = FartPuffs[Index];
+        if (!State.bActive || !Puff)
+        {
+            continue;
+        }
+        State.Age += DeltaSeconds;
+        if (State.Age >= State.Lifetime)
+        {
+            State.bActive = false;
+            Puff->SetVisibility(false);
+            continue;
+        }
+        const float Alpha = State.Age / State.Lifetime;
+        // Velocity decays quickly so the puff pops out and then hangs in the air.
+        const float Travel = (1.f - FMath::Exp(-4.f * State.Age)) / 4.f;
+        const float Grow = FMath::Min(1.f, Alpha / 0.12f);
+        const float Shrink = Alpha > 0.7f ? (1.f - Alpha) / 0.3f : 1.f;
+        const float Wobble = 1.f + 0.08f * FMath::Sin(State.Age * 13.f + Index);
+        Puff->SetWorldLocation(State.Origin + State.Velocity * Travel + FVector(0.f, 0.f, 6.f * State.Age));
+        Puff->SetWorldScale3D(FVector(FMath::Max(0.01f, State.PeakScale * Grow * Shrink * Wobble)));
+    }
+}
+
+void AHouseHider::UpdateCrying(float DeltaSeconds)
+{
+    if (GetNetMode() == NM_DedicatedServer || !GetWorld())
+    {
+        return;
+    }
+    const bool bShouldCry = Detention == EHouseDetention::Carried && GetRoundPhase() == EHousePhase::Hunt &&
+        !IsActorBeingDestroyed();
+    const double LocalNow = GetWorld()->GetTimeSeconds();
+    if (bShouldCry)
+    {
+        if (CrySound)
+        {
+            if (!CryAttenuation)
+            {
+                CryAttenuation = NewObject<USoundAttenuation>(this);
+                CryAttenuation->Attenuation.bSpatialize = true;
+                CryAttenuation->Attenuation.AttenuationShape = EAttenuationShape::Sphere;
+                CryAttenuation->Attenuation.AttenuationShapeExtents = FVector(380.f, 0.f, 0.f);
+                CryAttenuation->Attenuation.FalloffDistance = 2800.f;
+            }
+            if (!CryAudio)
+            {
+                // One persistent component per kid. Replays reuse it, so it can never stack.
+                CryAudio = UGameplayStatics::SpawnSoundAttached(CrySound, GetMesh(), HeadBone, FVector(0.f, 0.f, 8.f),
+                    EAttachLocation::KeepRelativeOffset, true, 1.f, 1.f, 0.f, CryAttenuation, nullptr, false);
+                if (CryAudio)
+                {
+                    CryAudio->Stop();
+                }
+            }
+            // The cue picks a new random cry each time it starts, so restarting after a cry ends keeps it varied.
+            if (CryAudio && (!bCryActive || !CryAudio->IsPlaying()) && LocalNow >= CryRestartAllowedAt)
+            {
+                CryAudio->FadeIn(HouseCryTuning::FadeInSeconds, 1.f);
+                CryRestartAllowedAt = LocalNow + 0.4;
+            }
+        }
+        if (!bCryActive)
+        {
+            CryVisualTime = 0.f;
+        }
+        bCryActive = true;
+        CryVisualTime += DeltaSeconds;
+    }
+    else if (bCryActive)
+    {
+        bCryActive = false;
+        if (CryAudio && CryAudio->IsPlaying())
+        {
+            CryAudio->FadeOut(HouseCryTuning::FadeOutSeconds, 0.f);
+        }
+    }
+
+    // Cartoon tears that spring sideways off the baby's face while it is carried.
+    const bool bShowTears = bCryActive && GetMesh();
+    const FVector Head = bShowTears ? GetMesh()->GetSocketLocation(HeadBone) : FVector::ZeroVector;
+    const AActor* Holder = Carrier.Get() ? static_cast<const AActor*>(Carrier.Get()) : GetAttachParentActor();
+    const FVector Side = Holder ? Holder->GetActorRightVector() : GetActorRightVector();
+    const FVector Toward = Holder ? -Holder->GetActorForwardVector() : -GetActorForwardVector();
+    for (int32 Index = 0; Index < TearDrops.Num(); ++Index)
+    {
+        UStaticMeshComponent* Tear = TearDrops[Index];
+        if (!Tear)
+        {
+            continue;
+        }
+        if (Tear->IsVisible() != bShowTears)
+        {
+            Tear->SetVisibility(bShowTears);
+        }
+        if (!bShowTears)
+        {
+            continue;
+        }
+        const float Phase = FMath::Frac(CryVisualTime * 1.8f + static_cast<float>(Index) / TearDrops.Num());
+        const float Sign = Index % 2 == 0 ? 1.f : -1.f;
+        const FVector Offset = Side * Sign * (6.f + 20.f * Phase) + Toward * 5.f +
+            FVector::UpVector * (5.f + 24.f * Phase - 72.f * Phase * Phase);
+        Tear->SetWorldLocation(Head + Offset);
+        Tear->SetWorldScale3D(FVector(0.034f, 0.034f, 0.054f) * (1.f - 0.45f * Phase));
+    }
 }

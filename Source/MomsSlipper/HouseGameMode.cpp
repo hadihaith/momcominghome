@@ -179,9 +179,26 @@ void AHouseGameMode::Logout(AController* Exiting)
     if (Phase == EHousePhase::Glance || Phase == EHousePhase::Chaos || Phase == EHousePhase::Hunt)
     {
         RefreshHiderCount(Exiting);
-        if (State->Round.HidersRemaining == 0 && !GetWorldTimerManager().IsTimerActive(CageWinTimer))
+        if (State->Round.HidersRemaining > 0 || GetWorldTimerManager().IsTimerActive(CageWinTimer))
         {
-            Finish(TEXT("MOM WINS! The kids fled the country."), true);
+            return;
+        }
+        // Count every kid still connected, caught or not. A round only ends in Mom's favour when
+        // Mom has actually been hunting and some kid is still around to have lost.
+        int32 KidsConnected = 0;
+        for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+        {
+            const APlayerController* Player = It->Get();
+            const AHousePlayerState* PlayerState = Player && Player != Exiting ? Player->GetPlayerState<AHousePlayerState>() : nullptr;
+            KidsConnected += PlayerState && PlayerState->HouseRole == EHouseRole::Hider ? 1 : 0;
+        }
+        if (Phase == EHousePhase::Hunt && KidsConnected > 0)
+        {
+            Finish(TEXT("MOM WINS! Every baby is in the time-out playpen."), true);
+        }
+        else
+        {
+            ReturnToLobby(TEXT("All the kids left the house. Invite more troublemakers!"), Exiting);
         }
     }
 }

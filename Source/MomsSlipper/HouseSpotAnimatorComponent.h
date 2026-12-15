@@ -37,6 +37,7 @@ private:
     void UpdatePanelTransform(float DeltaTime);
     void UpdateNearbyProps(float DeltaTime);
     void UpdateDustBurst(float DeltaTime);
+    void SetPuffTint(const FLinearColor& Tint) const;
 
     struct FShakingProp
     {

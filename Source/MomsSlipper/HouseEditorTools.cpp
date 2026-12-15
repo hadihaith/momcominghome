@@ -26,6 +26,12 @@
 #include "Kismet2/KismetEditorUtilities.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "RootMotionModifier_SkewWarp.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundCue.h"
+#include "Sound/SoundNodeModulator.h"
+#include "Sound/SoundNodeRandom.h"
+#include "Sound/SoundNodeWavePlayer.h"
+#include "Sound/SoundWave.h"
 #include "UObject/SavePackage.h"
 #endif
 
@@ -498,4 +504,79 @@ bool UHouseEditorTools::ConfigureDodgeRoll(UAnimSequence* Sequence, UAnimBluepri
     }
 #endif
     return false;
+}
+
+bool UHouseEditorTools::BuildRandomSoundCue(USoundCue* Cue, const TArray<USoundWave*>& Waves, float PitchMin, float PitchMax,
+    float VolumeMin, float VolumeMax, float FalloffDistance)
+{
+#if WITH_EDITOR
+    TArray<USoundWave*> Valid;
+    for (USoundWave* Wave : Waves)
+    {
+        if (Wave)
+        {
+            Valid.Add(Wave);
+        }
+    }
+    if (!Cue || Valid.IsEmpty())
+    {
+        return false;
+    }
+
+    // Expects a freshly created cue: the import script deletes and recreates cues before calling this.
+    Cue->Modify();
+    Cue->FirstNode = nullptr;
+
+    USoundNodeModulator* Modulator = Cue->ConstructSoundNode<USoundNodeModulator>();
+    Modulator->PitchMin = PitchMin;
+    Modulator->PitchMax = PitchMax;
+    Modulator->VolumeMin = VolumeMin;
+    Modulator->VolumeMax = VolumeMax;
+
+    // The editor creates graph pins as nodes and child slots are added, so slots must only be grown
+    // through InsertChildNode. A new random node already has two empty slots.
+    USoundNodeRandom* Random = Cue->ConstructSoundNode<USoundNodeRandom>();
+    Random->bRandomizeWithoutReplacement = true;
+    for (int32 Index = 0; Index < Valid.Num() && Index < Random->GetMaxChildNodes(); ++Index)
+    {
+        USoundNodeWavePlayer* Player = Cue->ConstructSoundNode<USoundNodeWavePlayer>();
+        Player->SetSoundWave(Valid[Index]);
+        if (Index >= Random->ChildNodes.Num())
+        {
+            Random->InsertChildNode(Index);
+        }
+        Random->ChildNodes[Index] = Player;
+    }
+    while (Random->ChildNodes.Num() > Valid.Num())
+    {
+        Random->RemoveChildNode(Random->ChildNodes.Num() - 1);
+    }
+    if (Modulator->ChildNodes.IsEmpty())
+    {
+        Modulator->InsertChildNode(0);
+    }
+    Modulator->ChildNodes[0] = Random;
+    Cue->FirstNode = Modulator;
+
+    Cue->bOverrideAttenuation = FalloffDistance > 0.f;
+    if (Cue->bOverrideAttenuation)
+    {
+        Cue->AttenuationOverrides.bAttenuate = true;
+        Cue->AttenuationOverrides.bSpatialize = true;
+        Cue->AttenuationOverrides.AttenuationShape = EAttenuationShape::Sphere;
+        Cue->AttenuationOverrides.AttenuationShapeExtents = FVector(350.f, 0.f, 0.f);
+        Cue->AttenuationOverrides.FalloffDistance = FalloffDistance;
+    }
+
+    if (USoundCue::GetSoundCueAudioEditor().IsValid())
+    {
+        Cue->LinkGraphNodesFromSoundNodes();
+    }
+    Cue->CacheAggregateValues();
+    Cue->PostEditChange();
+    Cue->MarkPackageDirty();
+    return true;
+#else
+    return false;
+#endif
 }

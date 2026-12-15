@@ -37,7 +37,6 @@ public:
     void CancelRescue();
     void RequestHideInteract(AHouseSpot* Spot);
     void RequestMomCheckSpot(AHouseSpot* Spot);
-    bool IsPeeking() const { return bWasPeeking; }
 
 protected:
     virtual void SetupInputComponent() override;

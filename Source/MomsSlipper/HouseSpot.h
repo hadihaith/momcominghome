@@ -96,6 +96,7 @@ public:
     bool HandleSlipperImpact(const FVector& ImpactPoint);
     void NotifySneeze(bool bSuppressed);
     void NotifyRestlessTell();
+    void NotifyFart();
     void SetOccupantTalking(bool bTalking);
     void ClearOccupantImmediate(AHouseHider* Expected = nullptr);
     void ClearCheckingSeeker(AHouseSeeker* Expected = nullptr);

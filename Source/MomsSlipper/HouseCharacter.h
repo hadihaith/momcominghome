@@ -37,7 +37,6 @@ public:
     USkeletalMeshComponent* GetVisibleBody() const;
     virtual bool HasRetargetedBody() const;
     void InitializeRetargetedBody(USkeletalMeshComponent& Source, USkeletalMeshComponent& Target) const;
-    float GetBodyScale() const { return BaseMeshScale; }
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera")
     TObjectPtr<USpringArmComponent> Boom;

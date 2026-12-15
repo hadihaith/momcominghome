@@ -48,7 +48,7 @@ enum class EHidingSpotArchetype : uint8
 UENUM(BlueprintType)
 enum class EHidingSpotEvent : uint8
 {
-    None, Enter, Exit, SneezeSuppress, SneezeFail, RestlessTell, MomCheckStart, MomCheckEmpty, FlushedSlipper, FlushedManual
+    None, Enter, Exit, SneezeSuppress, SneezeFail, RestlessTell, MomCheckStart, MomCheckEmpty, FlushedSlipper, FlushedManual, Fart
 };
 
 UENUM()
@@ -91,7 +91,6 @@ namespace HouseMovementTuning
     inline constexpr float DodgeRollCooldown = 2.5f;
     inline constexpr float DodgeRollCancelFraction = 0.75f;
     inline constexpr float DodgeRollStartSpeed = 520.f;
-    inline constexpr float DodgeRollEndSpeed = 200.f;
     inline constexpr float BaseCameraFov = 90.f;
     inline constexpr float BurstCameraFovBoost = 5.f;
 }
@@ -112,6 +111,25 @@ namespace HouseHidingTiming
     inline constexpr float RestlessIntervalSeconds = 4.5f;
     inline constexpr float SneezeAlertDuration = 3.2f;
     inline constexpr float BustedBannerDuration = 1.5f;
+}
+
+namespace HouseFartTuning
+{
+    inline constexpr float CooldownSeconds = 9.0f;
+    inline constexpr float StinkCloudSeconds = 2.5f;
+    inline constexpr float StinkCloudRadius = 150.f;
+    inline constexpr float StinkCloudHeight = 220.f;
+    inline constexpr float MomSlowMultiplier = 0.85f;
+    inline constexpr float MomSlowSeconds = 1.2f;
+    inline constexpr float PitchMin = 0.90f;
+    inline constexpr float PitchMax = 1.12f;
+    inline constexpr float ReplayWindowSeconds = 1.5f;
+}
+
+namespace HouseCryTuning
+{
+    inline constexpr float FadeInSeconds = 0.12f;
+    inline constexpr float FadeOutSeconds = 0.25f;
 }
 
 namespace HousePlaypenGeometry

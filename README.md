@@ -16,20 +16,24 @@ Open `MomsSlipper.uproject`. The startup map is `/Game/House/L_House`. In the Pl
 | 1, 2, or 3 | Enter Moon, Star, or Cloud while playing Lullaby Lock |
 | Q | YEET one nearby prop per round as a kid during Panic Mode |
 | F, G, or H | Press the displayed key to hold in a sneeze |
-| Left mouse button | Launch Mom's heat-seeking slipper during Hunt |
+| X | Fart as a kid (9-second cooldown). Works on foot, while hidden, and while Mom carries you |
+| Left mouse button | Throw Mom's slipper during Hunt |
+| Hold right mouse button | Charge the slipper for a faster, flatter throw, then release with the left mouse button |
 | Hold V | Proximity panic push-to-talk |
 
-Mom gets 5 seconds to study the house before unloading groceries. The babies then get 60 seconds to hide or YEET a prop while Mom's screen is black. Mom has 3 minutes to get everyone into the living room playpen. A slipper hit knocks a baby down for 20 seconds, including by hitting the entrance of an occupied hiding spot. Mom can carry the baby with **E** and press **E** again at the lock before the recovery timer expires. Babies can walk around inside the pen. A free baby can press **E** at the lock, watch the four cues, and replay them with **1** for Moon, **2** for Star, and **3** for Cloud.
+A carried baby wails and sheds cartoon tears until it is set down, dropped or freed. A kid's fart leaves a green stink cloud for 2.5 seconds; if Mom walks within about 1.5 m she coughs "ew!" and slows by 15% for 1.2 seconds. Farting while carried hits Mom in the face but never makes her drop the baby, and farting in a hiding spot rattles the door and leaks a green puff.
+
+Mom gets 5 seconds to study the house before unloading groceries. The babies then get 60 seconds to hide or YEET a prop while Mom's screen is black. Mom has 3 minutes to get everyone into the living room playpen. A slipper hit knocks a baby down for 20 seconds, including by hitting the entrance of an occupied hiding spot. Mom can carry the baby with **E** and press **E** again at the lock before the recovery timer expires. Babies can walk around inside the pen. A free baby can press **E** at the lock, watch the cues (three, or four when two or more babies are inside), and replay them with **1** for Moon, **2** for Star, and **3** for Cloud.
 
 The slipper spins back to Mom's hand on impact or after 5 seconds. Hitting furniture stuns Mom for 3 seconds. The house resets after the result screen.
 
 Players who join during Chaos or Hunt spawn as kids at the kid start farthest from Mom. Players who join during the Glance or Results screen wait for the next spawn. If the host leaves, connected players return to the lobby instead of hanging on a dead connection.
 
-The slipper can nudge its aim toward a visible kid within 5 degrees at release. Every throw follows a straight path after release. Play Dead replicates the ragdoll state and pelvis position, with local physics producing the limb motion. The mantle uses a prototype jump pose with a root-motion track and the `MantleLedge` Motion Warping window. [Epic Games Motion Warping documentation](https://dev.epicgames.com/documentation/en-us/unreal-engine/motion-warping-in-unreal-engine)
+The slipper can nudge its aim toward a visible kid within 3.5 degrees at release. Throws follow a gravity arc; a charged throw is faster and flatter, and the aim line previews the same path. Play Dead replicates the ragdoll state and pelvis position, with local physics producing the limb motion. The mantle uses a prototype jump pose with a root-motion track and the `MantleLedge` Motion Warping window. [Epic Games Motion Warping documentation](https://dev.epicgames.com/documentation/en-us/unreal-engine/motion-warping-in-unreal-engine)
 
 ## Play over Steam
 
-Steam displays **Spacewar** for this playtest because it uses Valve's development App ID 480. The in-game browser filters for compatible Mom's Coming Home lobbies. The Steam Sockets build uses lobby version `v6` (`MOMS_COMING_HOME`). Everyone needs this build, and the host must open a new lobby after updating. [Valve's Spacewar documentation](https://partner.steamgames.com/doc/sdk/api/example)
+Steam displays **Spacewar** for this playtest because it uses Valve's development App ID 480. The in-game browser filters for compatible Mom's Coming Home lobbies. The Steam Sockets build uses lobby version `v7` (`MOMS_COMING_HOME`). Everyone needs this build, and the host must open a new lobby after updating. [Valve's Spacewar documentation](https://partner.steamgames.com/doc/sdk/api/example)
 
 Run the same Windows playtest build on both PCs with each player signed in to Steam. Use **Host Lobby** or **F1** to create a private lobby. The host can use **Make Public** or **Make Private** without restarting the lobby. **Join Lobby** or **F2** finds public and Steam friends’ lobbies, with friends shown first. Select a result and click **Join** or press **J**.
 
@@ -51,7 +55,25 @@ The editable assets live under `Content/House`. Native gameplay lives under `Sou
 
 The standalone home screen uses `SHouseLobbyWidget` and the **Lobby Camera** in `L_House`. The same map serves the listen-server lobby and the round. Edit the camera actor to change the framing and depth of field. The **House Exposure and Contrast** volume controls scene exposure. `Scripts/refine_house_presentation.py` reapplies the lighting, surface finishes and couch collision to the furnished map.
 
-**MomsSlipper.Playpen.Authority** checks the baby visuals, knockdown and recovery, carry and deposit, and correct and incorrect Lullaby Lock answers in a temporary editor test world. **MomsSlipper.ListenServer.Round** exercises a shortened round with a host and two remote PIE clients, including the 20-second recovery, detention replication, rescue, and score changes. Find both in **Session Frontend > Automation**. [Epic Games automation test documentation](https://dev.epicgames.com/documentation/unreal-engine/run-automation-tests-in-unreal-engine)
+### Second floor
+
+`Scripts/build_second_floor.py` builds the upstairs over the north wing. It deletes and rebuilds the actors tagged `SecondFloor`. It also replaces the ground hallway's west wall with one that has a door into the stair hall. Rerun it after any of the earlier map scripts. The map scripts run in this order: `generate_house.py`, `expand_house_map.py`, `upgrade_house_furniture.py`, `house_furniture_layout.py`, `refine_house_presentation.py`, `optimize_house_performance.py`, `build_second_floor.py`. Run it headless; material compilation needs `-AllowCommandletRendering`:
+
+```
+UnrealEditor-Cmd.exe MomsSlipper.uproject -run=pythonscript -script=Scripts/build_second_floor.py -AllowCommandletRendering
+```
+
+| Area | Layout | Hiding spots | Throwables |
+| --- | --- | --- | --- |
+| Stair hall | A west annex entered from the ground hallway. Two 350 cm flights with a mid landing; invisible ramps over the steps | Cupboard under the stairs (hinged door) | — |
+| Gallery | Overlooks the living room behind a banister. A low rail section over the living room is a one-way drop | Linen closet (hinged door) | — |
+| Playroom | Twin bed, desk, bookshelf, beanbag, toy blocks, window seat | Toy chest (lift lid), playroom curtains | Plushie, toy block, soccer ball, comic book |
+| Bathroom | Tub, vanity, toilet, towel rack, hamper | Shower curtain (sliding curtain), laundry hamper (lift lid) | Rubber ducky, shampoo bottle, rolled towel |
+| Master suite | Queen bed a kid can crouch under, nightstands, dresser, accent chair, wardrobe | Under the big bed, Mom's walk-in wardrobe | Throw pillow, alarm clock, bedside novel, coffee mug |
+
+The three rooms open onto the gallery and to each other through side doors, so the upstairs is a loop. Practical lights use lighting channels so they cannot leak through the floor: channel 0 is the ground floor, 1 the upstairs and 2 the stair hall. Characters, props, slippers and hiding spots receive all three (`HouseLighting::ReceiveAllFloors`).
+
+**MomsSlipper.Playpen.Authority** checks the baby visuals, knockdown and recovery, carry and deposit, the carried baby's camera and visibility collision, a steady camera boom orbiting Mom while she carries, crying and tears, the carried and on-foot fart with Mom's stink slow and the server cooldown, and correct and incorrect Lullaby Lock answers in a temporary editor test world. **MomsSlipper.ListenServer.Round** exercises a shortened round with a host and two remote PIE clients, including the 20-second recovery, detention replication, rescue, and score changes. It also walks Mom from the master suite down both flights to the playpen (under 16 seconds) and walks a kid up the stairs and around the upstairs loop. Find both in **Session Frontend > Automation**. [Epic Games automation test documentation](https://dev.epicgames.com/documentation/unreal-engine/run-automation-tests-in-unreal-engine)
 
 ## Mom and Kid models
 
@@ -86,3 +108,13 @@ Close the editor, then run the Development `BuildCookRun` from a Command Prompt.
 The folder includes `PLAYTEST-README.txt` with controls and a test checklist. Zip the contents of the packaged `Windows` folder so `MomsSlipper.exe` sits at the ZIP root. The Windows playtest ZIP is named `MomsSlipper-Playtest-<ProjectVersion>-Win64.zip` under `Saved`.
 
 Before sending a build: launch it once and confirm the log shows `LoadMap: /Game/House/L_House` with no `Fatal error`, run the automation test above, and host/join a round. The executable is unsigned, so Windows SmartScreen may warn on the first launch.
+
+## Comedy audio
+
+The baby crying (`Content/House/Audio/Crying`), farts (`Content/House/Audio/Farts`) and Mom's "ew!" cough (`Content/House/Audio/Mom`) are synthesized by `Scripts/create_comedy_audio.py`. The script writes the WAVs and imports them. It then builds `SC_BabyCry`, `SC_Fart` and `SC_MomEw` as Modulator → Random (no repeat) cues with 3D attenuation. Rerun it headless to regenerate:
+
+```
+UnrealEditor-Cmd.exe MomsSlipper.uproject -run=pythonscript -script=Scripts/create_comedy_audio.py
+```
+
+Licensing is recorded in `Content/House/Audio/AUDIO_LICENSES.md`.

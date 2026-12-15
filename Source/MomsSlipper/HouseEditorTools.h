@@ -7,6 +7,8 @@ class UAnimBlueprint;
 class UAnimMontage;
 class UAnimSequence;
 class UBlueprint;
+class USoundCue;
+class USoundWave;
 class UStaticMesh;
 
 UCLASS()
@@ -44,4 +46,9 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "Editor|Mom's Coming Home")
     static bool ConfigureDodgeRoll(UAnimSequence* Sequence, UAnimBlueprint* Blueprint);
+
+    /** Rebuilds a cue as Modulator(pitch, volume) -> Random(no repeat) -> one wave player per wave. */
+    UFUNCTION(BlueprintCallable, Category = "Editor|Mom's Coming Home")
+    static bool BuildRandomSoundCue(USoundCue* Cue, const TArray<USoundWave*>& Waves, float PitchMin, float PitchMax,
+        float VolumeMin, float VolumeMax, float FalloffDistance);
 };

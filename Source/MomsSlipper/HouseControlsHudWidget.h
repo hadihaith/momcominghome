@@ -58,6 +58,10 @@ private:
         bool bIsCrouched = false;
         bool bIsHiding = false;
         bool bIsRagdoll = false;
+        bool bCarried = false;
+        bool bCanFart = false;
+        float FartCooldownRemaining = 0.f;
+        float FartCooldownRatio = 0.f;
         bool bHasRoll = false;
         float RollCooldownRemaining = 0.f;
         float RollCooldownRatio = 0.f;
@@ -86,6 +90,7 @@ private:
         bool bKeyFDown = false;
         bool bKeyGDown = false;
         bool bKeyHDown = false;
+        bool bKeyXDown = false;
         bool bMouseLeftDown = false;
     };
 

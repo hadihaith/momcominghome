@@ -1069,7 +1069,9 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildControls()
         {{TEXT("1"), TEXT("2"), TEXT("3"), nullptr}, EHouseMouseButton::None, TEXT("Moon / Star / Cloud")},
         {{TEXT("Q"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("YEET a prop")},
         {{TEXT("F"), TEXT("G"), TEXT("H"), nullptr}, EHouseMouseButton::None, TEXT("Suppress a sneeze")},
+        {{TEXT("X"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Fart (works while carried or hidden)")},
         {{nullptr, nullptr, nullptr, nullptr}, EHouseMouseButton::Left, TEXT("Throw tactical slipper")},
+        {{nullptr, nullptr, nullptr, nullptr}, EHouseMouseButton::Right, TEXT("Hold to charge the slipper")},
         {{TEXT("V"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Proximity voice")}
     };
     const TSharedRef<SVerticalBox> Left = SNew(SVerticalBox);
@@ -1092,7 +1094,7 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildControls()
                 [SNew(SKeycapBadge).KeyLabel(Text(KeyText)).Compact(true)];
             }
         }
-        (Index < 6 ? Left : Right)->AddSlot().AutoHeight().Padding(0, 0, 0, 9)
+        (Index < (UE_ARRAY_COUNT(Bindings) + 1) / 2 ? Left : Right)->AddSlot().AutoHeight().Padding(0, 0, 0, 9)
         [
             SNew(SVerticalBox)
             + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 2)[KeysRow]

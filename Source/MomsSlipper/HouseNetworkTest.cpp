@@ -26,6 +26,7 @@
 #include "HouseSlipper.h"
 #include "HouseSpot.h"
 #include "HouseSpotAnimatorComponent.h"
+#include "HouseSpringArmComponent.h"
 #include "InputKeyEventArgs.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/AutomationTest.h"
@@ -71,7 +72,7 @@ namespace
 
         bool Update() override
         {
-            if (FPlatformTime::Seconds() - Started > 140)
+            if (FPlatformTime::Seconds() - Started > 230)
             {
                 Test->AddError(FString::Printf(TEXT("Listen-server round timed out during %s"), *StepName()));
                 return true;
@@ -159,7 +160,7 @@ namespace
                 {
                     Mode->GlanceSeconds = 2.f;
                     Mode->ChaosSeconds = 21.f;
-                    Mode->HuntSeconds = 67.f;
+                    Mode->HuntSeconds = 140.f;
                     Host->LobbyStartRound();
                     Next(EStep::Glance);
                 }
@@ -635,7 +636,7 @@ namespace
                 }
                 break;
             case EStep::MomLivingRoomRoute:
-                if (Mom && KidPawn && ServerKid && DriveLivingRoomRoute(*Mom, *Mom))
+                if (Mom && KidPawn && ServerKid && DriveRoute(*Mom, *Mom, LivingRoomRoute))
                 {
                     Mom->GetCharacterMovement()->StopMovementImmediately();
                     Mom->SetActorLocation(FVector(900, -920, MomFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
@@ -650,13 +651,65 @@ namespace
                 }
                 break;
             case EStep::KidLivingRoomRoute:
-                if (KidPawn && ServerKid && DriveLivingRoomRoute(*KidPawn, *ServerKid))
+                if (KidPawn && ServerKid && DriveRoute(*KidPawn, *ServerKid, LivingRoomRoute))
                 {
-                    Next(EStep::Results);
+                    int32 UpstairsSpots = 0;
+                    TSet<FString> SpotNames;
+                    bool bUniqueSpotNames = true;
+                    for (TActorIterator<AHouseSpot> Spot(Server); Spot; ++Spot)
+                    {
+                        bool bAlreadyNamed = false;
+                        SpotNames.Add(Spot->SpotName, &bAlreadyNamed);
+                        bUniqueSpotNames &= !bAlreadyNamed;
+                        UpstairsSpots += Spot->GetActorLocation().Z > SecondFloorZ ? 1 : 0;
+                    }
+                    Test->TestEqual(TEXT("Second floor registers seven upstairs hiding spots"), UpstairsSpots, 7);
+                    Test->TestTrue(TEXT("Every hiding spot in L_House has a unique name"), bUniqueSpotNames);
+                    // Park the kid in the master suite, clear of Mom's carry route.
+                    PlaceKid(KidPawn, ServerKid, FVector(1760, 3250, SecondFloorZ + KidFloorZ()));
+                    Mom->GetCharacterMovement()->StopMovementImmediately();
+                    Mom->SetActorLocation(FVector(1300, 3000, SecondFloorZ + MomFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+                    RoutePoint = 0;
+                    RouteStartedAt = ServerState->GetServerWorldTimeSeconds();
+                    Next(EStep::MomUpstairsCarryRoute);
                 }
                 else if (FPlatformTime::Seconds() - StepStarted > 21.0)
                 {
                     Test->AddError(FString::Printf(TEXT("The remote kid stopped at living room route point %d"), RoutePoint));
+                    return true;
+                }
+                break;
+            case EStep::MomUpstairsCarryRoute:
+                if (Mom && KidPawn && ServerKid && DriveRoute(*Mom, *Mom, MomCarryRoute, true))
+                {
+                    const double Seconds = ServerState->GetServerWorldTimeSeconds() - RouteStartedAt;
+                    UE_LOG(LogTemp, Display, TEXT("Mom walked the master suite to the playpen in %.1f s"), Seconds);
+                    Test->TestTrue(TEXT("Mom reaches the playpen from the master suite well within the 20 s knockdown"), Seconds < 16.0);
+                    Test->TestTrue(TEXT("Mom came down the stairs to the living room floor"), Mom->GetActorLocation().Z < 300.0);
+                    Mom->GetCharacterMovement()->StopMovementImmediately();
+                    Mom->SetActorLocation(FVector(900, -920, MomFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+                    PlaceKid(KidPawn, ServerKid, FVector(-1700, 1780, KidFloorZ()));
+                    RoutePoint = 0;
+                    HighestRouteZ = 0.0;
+                    Next(EStep::KidUpstairsLoopRoute);
+                }
+                else if (FPlatformTime::Seconds() - StepStarted > 25.0)
+                {
+                    Test->AddError(FString::Printf(TEXT("Mom stopped at upstairs carry route point %d"), RoutePoint));
+                    return true;
+                }
+                break;
+            case EStep::KidUpstairsLoopRoute:
+                HighestRouteZ = ServerKid ? FMath::Max(HighestRouteZ, ServerKid->GetActorLocation().Z) : HighestRouteZ;
+                if (KidPawn && ServerKid && DriveRoute(*KidPawn, *ServerKid, KidUpstairsLoop))
+                {
+                    Test->TestTrue(TEXT("The remote kid climbed both flights onto the second floor"),
+                        HighestRouteZ > SecondFloorZ + KidFloorZ() - 10.0);
+                    Next(EStep::Results);
+                }
+                else if (FPlatformTime::Seconds() - StepStarted > 50.0)
+                {
+                    Test->AddError(FString::Printf(TEXT("The remote kid stopped at upstairs loop point %d"), RoutePoint));
                     return true;
                 }
                 break;
@@ -706,7 +759,8 @@ namespace
             Lobby, RoleHandoffToClient, RoleHandoffBackToHost, Glance, Movement, StartGroundedRoll, GroundedRoll, BufferLandingRoll, LandingRoll,
             RagdollReplication, Stand, Sabotage, StartMantle, MantleReady, Mantle, LivingRoomHiding,
             Sneeze, Hunt, Miss, Catch, Hit, ReplicatedCatch, Recover, Caged, RescueWaitCues, RescueWaitPenalty,
-            RescueWaitRetry, RescueVerify, MomLivingRoomRoute, KidLivingRoomRoute, Results, Reset
+            RescueWaitRetry, RescueVerify, MomLivingRoomRoute, KidLivingRoomRoute, MomUpstairsCarryRoute, KidUpstairsLoopRoute,
+            Results, Reset
         };
 
         FString StepName() const
@@ -716,7 +770,8 @@ namespace
                 TEXT("ragdoll replication"), TEXT("standing"), TEXT("sabotage"), TEXT("mantle approach"), TEXT("starting mantle"), TEXT("mantle"), TEXT("living room hiding"), TEXT("sneeze"),
                 TEXT("Hunt"), TEXT("projectile miss"), TEXT("wait to recover from stun"), TEXT("exit hiding/throw"),
                 TEXT("knockdown replication"), TEXT("20-second recovery"), TEXT("cage deposit"), TEXT("lullaby wait cues"), TEXT("lullaby wrong penalty"), TEXT("lullaby retry cues"), TEXT("lullaby rescue verify"),
-                TEXT("Mom living room loop and doors"), TEXT("remote kid living room loop and doors"), TEXT("Hunt timeout"), TEXT("reset") };
+                TEXT("Mom living room loop and doors"), TEXT("remote kid living room loop and doors"),
+                TEXT("Mom upstairs carry route"), TEXT("remote kid second-floor loop"), TEXT("Hunt timeout"), TEXT("reset") };
             return Names[static_cast<int32>(Step)];
         }
 
@@ -749,20 +804,39 @@ namespace
             }
         }
 
-        bool DriveLivingRoomRoute(ACharacter& Driver, const ACharacter& Authority)
+        static constexpr double SecondFloorZ = 700.0;
+        static inline const FVector LivingRoomRoute[] = {
+            {-267, -520, 0}, {-267, -170, 0}, {-1340, -170, 0}, {-1340, 865, 0},
+            {-267, 865, 0}, {-267, -170, 0}, {-267, 865, 0}, {-230, 1585, 0}
+        };
+        // Master suite -> gallery -> both flights -> ground hallway -> living room -> playpen (Scripts/build_second_floor.py).
+        static inline const FVector MomCarryRoute[] = {
+            {1300, 2250, 0}, {1300, 1700, 0}, {-1800, 1700, 0}, {-2190, 1705, 0}, {-3060, 1705, 0}, {-3060, 2175, 0},
+            {-2190, 2175, 0}, {-2190, 1790, 0}, {-1700, 1785, 0}, {-230, 1785, 0}, {-230, 1585, 0}, {-267, 865, 0},
+            {-1340, 865, 0}
+        };
+        // Ground hallway -> stairs -> gallery -> playroom -> bathroom -> master -> gallery: the upstairs chase loop.
+        static inline const FVector KidUpstairsLoop[] = {
+            {-2190, 1790, 0}, {-2190, 2175, 0}, {-2990, 2175, 0}, {-3060, 1705, 0}, {-2190, 1705, 0}, {-1800, 1705, 0},
+            {-1250, 1750, 0}, {-1250, 2250, 0}, {-1150, 3610, 0}, {-300, 3610, 0}, {900, 3610, 0}, {1300, 3000, 0},
+            {1300, 2250, 0}, {1300, 1700, 0}, {-1800, 1700, 0}
+        };
+
+        // bSteerThrough keeps momentum at each waypoint, the way a player rounds a corner, for timed routes.
+        bool DriveRoute(ACharacter& Driver, const ACharacter& Authority, const TConstArrayView<FVector> Route,
+            const bool bSteerThrough = false)
         {
-            static const FVector Route[] = {
-                {-267, -520, 0}, {-267, -170, 0}, {-1340, -170, 0}, {-1340, 865, 0},
-                {-267, 865, 0}, {-267, -170, 0}, {-267, 865, 0}, {-230, 1585, 0}
-            };
             if (FVector::DistSquared2D(Authority.GetActorLocation(), Route[RoutePoint]) < FMath::Square(42.0))
             {
                 ++RoutePoint;
-                if (RoutePoint == UE_ARRAY_COUNT(Route))
+                if (RoutePoint == Route.Num())
                 {
                     return true;
                 }
-                Driver.GetCharacterMovement()->StopMovementImmediately();
+                if (!bSteerThrough)
+                {
+                    Driver.GetCharacterMovement()->StopMovementImmediately();
+                }
             }
             Driver.AddMovementInput((Route[RoutePoint] - Driver.GetActorLocation()).GetSafeNormal2D());
             return false;
@@ -899,6 +973,8 @@ namespace
         FVector ExpectedMantleFloor = FVector::ZeroVector;
         int32 LivingRoomSpotIndex = 0;
         int32 RoutePoint = 0;
+        double RouteStartedAt = 0.0;
+        double HighestRouteZ = 0.0;
         bool bCompletedSofaMantle = false;
         bool bPressedHide = false;
         bool bPressedHideExit = false;
@@ -1048,6 +1124,30 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     {
         return false;
     }
+    auto KidBlocksCameraOrSight = [Kid]()
+    {
+        TArray<UPrimitiveComponent*> Parts;
+        Kid->GetComponents<UPrimitiveComponent>(Parts);
+        for (const UPrimitiveComponent* Part : Parts)
+        {
+            if (Part->GetCollisionResponseToChannel(ECC_Camera) != ECR_Ignore ||
+                Part->GetCollisionResponseToChannel(ECC_Visibility) != ECR_Ignore)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    TestFalse(TEXT("A carried baby ignores Mom's camera probe and visibility traces"), KidBlocksCameraOrSight());
+    TestFalse(TEXT("A carried baby's movement component stops ticking under the attachment"),
+        Kid->GetCharacterMovement()->IsComponentTickEnabled());
+    UHouseSpringArmComponent* MomBoom = Mom->FindComponentByClass<UHouseSpringArmComponent>();
+    TestNotNull(TEXT("Mom uses the house camera boom"), MomBoom);
+    float MinArmFraction = 1.f;
+    float MaxArmFraction = 0.f;
+    bool bCriedWholeCarry = true;
+    bool bTearsShown = true;
+
     USkeletalMeshComponent* MomBody = Mom->GetVisibleBody();
     TestTrue(TEXT("Carry is checked against the imported Mom hands"), Mom->HasRetargetedBody() &&
         MomBody->DoesSocketExist(TEXT("LeftHand")) && MomBody->DoesSocketExist(TEXT("RightHand")));
@@ -1087,6 +1187,24 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
             Mom->GetCharacterMovement()->StopMovementImmediately();
         }
         EvaluateCarry(Delta);
+        if (MomBoom && Frame >= 24)
+        {
+            // Orbit the camera around Mom's front, where the boom passes straight through the held baby.
+            const float Orbit = Frame * Delta;
+            MomBoom->bUsePawnControlRotation = false;
+            MomBoom->SetWorldRotation(FRotator(-12.f + 10.f * FMath::Sin(Orbit * 1.7f),
+                Mom->GetActorRotation().Yaw + 180.f + 80.f * FMath::Sin(Orbit * 0.9f), 0.f));
+            MomBoom->TickComponent(Delta, LEVELTICK_All, nullptr);
+            MinArmFraction = FMath::Min(MinArmFraction, MomBoom->GetCurrentArmFraction());
+            MaxArmFraction = FMath::Max(MaxArmFraction, MomBoom->GetCurrentArmFraction());
+        }
+        bCriedWholeCarry &= Kid->IsCrying();
+        bool bAnyTear = false;
+        for (const UStaticMeshComponent* Tear : Kid->TearDrops)
+        {
+            bAnyTear |= Tear && Tear->IsVisible();
+        }
+        bTearsShown &= bAnyTear;
         const FVector Hands = (MomBody->GetSocketLocation(TEXT("LeftHand")) + MomBody->GetSocketLocation(TEXT("RightHand"))) * .5;
         const FVector Torso = (BabyBody->GetSocketLocation(BabySpine) + BabyBody->GetSocketLocation(BabyHips)) * .5;
         const FVector Support = Hands + Mom->GetActorForwardVector() * HousePlaypenTiming::CarryForward + FVector(0, 0, HousePlaypenTiming::CarryUp);
@@ -1119,6 +1237,35 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("The torso follows the palms after pickup contact"), MaxLiftGap < 2.0);
     TestTrue(TEXT("The torso follows the palms as Mom walks and turns"), MaxCarryGap < 2.0);
     TestTrue(TEXT("Both carry poses hold continuously for eight seconds without looping"), bHoldStayedFixed);
+    AddInfo(FString::Printf(TEXT("Mom's camera arm fraction while carrying: min %.3f, max %.3f"), MinArmFraction, MaxArmFraction));
+    TestTrue(TEXT("Mom's camera arm stays fully extended in open space while carrying (no close-far pumping)"),
+        MomBoom && MinArmFraction > 0.99f);
+    if (MomBoom)
+    {
+        MomBoom->bUsePawnControlRotation = true;
+    }
+    TestTrue(TEXT("The baby cries for the whole carry"), bCriedWholeCarry);
+    TestTrue(TEXT("Tears spring from the carried baby's face"), bTearsShown);
+
+    // Fart while carried: Mom gets a face full, is briefly slowed, and keeps hold of the baby.
+    const float MomBaseSpeed = GetDefault<AHouseSeeker>(Mom->GetClass())->GetCharacterMovement()->MaxWalkSpeed;
+    const uint8 FartsBefore = Kid->FartEvent.Sequence;
+    Kid->TriggerFartAuthority();
+    TestEqual(TEXT("A carried baby can fart"), static_cast<int32>(Kid->FartEvent.Sequence), FartsBefore + 1);
+    TestTrue(TEXT("A carried fart goes off in Mom's face"), Kid->FartEvent.Context == EHouseFartContext::Carried);
+    TestTrue(TEXT("Mom is stink-slowed"), Mom->IsStinkSlowed());
+    static_cast<AActor*>(Mom)->Tick(1.f / 60.f);
+    TestTrue(TEXT("Stink slows Mom's walk by 15%"),
+        FMath::IsNearlyEqual(Mom->GetCharacterMovement()->MaxWalkSpeed, MomBaseSpeed * HouseFartTuning::MomSlowMultiplier, 0.5f));
+    TestTrue(TEXT("A fart never makes Mom drop the baby"), Mom->CarriedKid == Kid && Kid->Detention == EHouseDetention::Carried);
+    TestTrue(TEXT("Fart cooldown starts on the server"),
+        FMath::IsNearlyEqual(Kid->GetFartCooldownRemaining(), HouseFartTuning::CooldownSeconds, 0.05f));
+    Kid->TriggerFartAuthority();
+    TestEqual(TEXT("The server rejects a fart during cooldown"), static_cast<int32>(Kid->FartEvent.Sequence), FartsBefore + 1);
+    Advance(FMath::CeilToInt(HouseFartTuning::MomSlowSeconds / .1f) + 1);
+    static_cast<AActor*>(Mom)->Tick(1.f / 60.f);
+    TestTrue(TEXT("Mom's speed recovers after the stink wears off"),
+        !Mom->IsStinkSlowed() && FMath::IsNearlyEqual(Mom->GetCharacterMovement()->MaxWalkSpeed, MomBaseSpeed));
 
     Mom->GetCharacterMovement()->StopMovementImmediately();
     Mom->SetActorLocationAndRotation({235, -60, MomFloorZ()}, FRotator(0, 180, 0), false, nullptr, ETeleportType::TeleportPhysics);
@@ -1128,6 +1275,42 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
         !Mom->CarriedKid && Kid->Detention == EHouseDetention::Caged && Cage->HasPrisoner()))
     {
         return false;
+    }
+    static_cast<AActor*>(Kid)->Tick(1.f / 60.f);
+    TestFalse(TEXT("The baby stops crying once deposited"), Kid->IsCrying());
+    {
+        const AHouseHider* KidDefaults = GetDefault<AHouseHider>(Kid->GetClass());
+        TestTrue(TEXT("Deposit restores the baby's camera and visibility responses"),
+            Kid->GetMesh()->GetCollisionResponseToChannel(ECC_Camera) == KidDefaults->GetMesh()->GetCollisionResponseToChannel(ECC_Camera) &&
+            Kid->GetMesh()->GetCollisionResponseToChannel(ECC_Visibility) == KidDefaults->GetMesh()->GetCollisionResponseToChannel(ECC_Visibility) &&
+            Kid->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_Camera) == KidDefaults->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_Camera));
+        TestTrue(TEXT("Deposit re-enables the baby's movement component"), Kid->GetCharacterMovement()->IsComponentTickEnabled());
+        TestFalse(TEXT("A caged baby cannot fart"), Kid->CanFartNow());
+    }
+
+    // On-foot fart: the cloud lingers, and Mom walking into it reacts once.
+    {
+        const AHouseGameState* Clock = World->GetGameState<AHouseGameState>();
+        const FTransform HelperSpotTransform = Helper->GetActorTransform();
+        const FTransform MomTransform = Mom->GetActorTransform();
+        const FVector HelperSpot = HelperSpotTransform.GetLocation();
+        Mom->SetActorLocation(HelperSpot + FVector(-900, 0, MomFloorZ() - KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+        Helper->TriggerFartAuthority();
+        TestTrue(TEXT("A free baby farts on foot"), Helper->FartEvent.Context == EHouseFartContext::OnFoot);
+        TestFalse(TEXT("Mom far from the cloud does not react"), Mom->IsStinkSlowed());
+        Advance(10);
+        Mom->SetActorLocation(Helper->StinkCloudOrigin + FVector(-60, 0, 40), false, nullptr, ETeleportType::TeleportPhysics);
+        static_cast<AActor*>(Helper)->Tick(1.f / 60.f);
+        TestTrue(TEXT("Mom walking into the lingering cloud coughs and slows"), Mom->IsStinkSlowed());
+        TestTrue(TEXT("The cloud is spent after one reaction"), Helper->bStinkCloudSpent);
+        TestTrue(TEXT("The cloud only lasts its configured time"),
+            Helper->StinkCloudUntil - Clock->GetServerWorldTimeSeconds() < HouseFartTuning::StinkCloudSeconds);
+        Mom->StinkSlowUntil = 0.0;
+        Helper->SetActorTransform(HelperSpotTransform, false, nullptr, ETeleportType::TeleportPhysics);
+        Helper->GetCharacterMovement()->StopMovementImmediately();
+        Helper->FartReadyAt = 0.0;
+        Mom->SetActorTransform(MomTransform, false, nullptr, ETeleportType::TeleportPhysics);
+        Mom->GetCharacterMovement()->StopMovementImmediately();
     }
     TArray<UStaticMeshComponent*> Rails;
     Cage->GetComponents(Rails);

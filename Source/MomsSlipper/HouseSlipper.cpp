@@ -7,6 +7,7 @@
 #include "GameFramework/ProjectileMovementComponent.h"
 #include "HouseGameMode.h"
 #include "HouseHider.h"
+#include "HouseLighting.h"
 #include "HouseProp.h"
 #include "HouseSeeker.h"
 #include "HouseSpot.h"
@@ -154,6 +155,7 @@ AHouseSlipper::AHouseSlipper()
 void AHouseSlipper::BeginPlay()
 {
     Super::BeginPlay();
+    HouseLighting::ReceiveAllFloors(*this);
     if (GetNetMode() != NM_DedicatedServer && SparkMaterial)
     {
         for (UStaticMeshComponent* Spark : BurstSparks)
@@ -399,8 +401,8 @@ void AHouseSlipper::OnRep_InFlight()
     }
     if (FlightAudioComp)
     {
+        // Kept attached to the slipper and replayed on the next throw instead of spawning a new component.
         FlightAudioComp->Stop();
-        FlightAudioComp = nullptr;
     }
     FlightTime = 0.f;
     SpinAngle = 0.f;
@@ -498,6 +500,18 @@ void AHouseSlipper::ReturnToHand(bool bStartCooldownHide)
     Seeker->ForceNetUpdate();
 }
 
+float AHouseSlipper::GetLaunchSpeed(float ChargeAlpha) const
+{
+    constexpr float ChargedRatio = HouseSlipperTuning::ChargedThrowSpeed / HouseSlipperTuning::BaseThrowSpeed;
+    return FMath::Lerp(ThrowSpeed, ThrowSpeed * ChargedRatio, FMath::Clamp(ChargeAlpha, 0.f, 1.f));
+}
+
+float AHouseSlipper::GetLaunchGravityScale(float ChargeAlpha) const
+{
+    constexpr float ChargedRatio = HouseSlipperTuning::ChargedGravityScale / HouseSlipperTuning::BaseGravityScale;
+    return FMath::Lerp(FlightGravityScale, FlightGravityScale * ChargedRatio, FMath::Clamp(ChargeAlpha, 0.f, 1.f));
+}
+
 void AHouseSlipper::Throw(const FVector& Direction, float ChargeAlpha, const FVector* SpawnOverride)
 {
     AHouseSeeker* Seeker = Cast<AHouseSeeker>(GetOwner());
@@ -508,8 +522,8 @@ void AHouseSlipper::Throw(const FVector& Direction, float ChargeAlpha, const FVe
     }
 
     const float ClampedCharge = FMath::Clamp(ChargeAlpha, 0.f, 1.f);
-    const float EffectiveSpeed = FMath::Lerp(HouseSlipperTuning::BaseThrowSpeed, HouseSlipperTuning::ChargedThrowSpeed, ClampedCharge);
-    const float EffectiveGravity = FMath::Lerp(HouseSlipperTuning::BaseGravityScale, HouseSlipperTuning::ChargedGravityScale, ClampedCharge);
+    const float EffectiveSpeed = GetLaunchSpeed(ClampedCharge);
+    const float EffectiveGravity = GetLaunchGravityScale(ClampedCharge);
 
     FlightTime = 0.f;
     SpinAngle = 0.f;
@@ -697,11 +711,7 @@ void AHouseSlipper::MulticastSlipperEvent_Implementation(uint8 EventType, FVecto
             {
                 UGameplayStatics::PlaySound2D(this, ThrowSound, 1.4f, FMath::FRandRange(0.95f, 1.08f) * ChargePitch);
             }
-            if (FlightWhooshSound)
-            {
-                FlightAudioComp = UGameplayStatics::SpawnSoundAttached(FlightWhooshSound, Contact, NAME_None, FVector::ZeroVector,
-                    EAttachLocation::KeepRelativeOffset, true, 0.85f, ChargePitch);
-            }
+            PlayFlightWhoosh(0.85f, ChargePitch, nullptr);
         }
         else
         {
@@ -709,11 +719,7 @@ void AHouseSlipper::MulticastSlipperEvent_Implementation(uint8 EventType, FVecto
             {
                 UGameplayStatics::PlaySoundAtLocation(this, ThrowSound, Location, 1.5f, FMath::FRandRange(0.94f, 1.1f) * ChargePitch, 0.f, SlipperAttenuation);
             }
-            if (FlightWhooshSound)
-            {
-                FlightAudioComp = UGameplayStatics::SpawnSoundAttached(FlightWhooshSound, Contact, NAME_None, FVector::ZeroVector,
-                    EAttachLocation::KeepRelativeOffset, true, 1.25f, ChargePitch, 0.f, SlipperAttenuation);
-            }
+            PlayFlightWhoosh(1.25f, ChargePitch, SlipperAttenuation);
         }
         return;
     }
@@ -762,4 +768,22 @@ void AHouseSlipper::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLif
     DOREPLIFETIME(AHouseSlipper, LaunchChargeAlpha);
     DOREPLIFETIME(AHouseSlipper, BounceCount);
     DOREPLIFETIME(AHouseSlipper, bHandHidden);
+}
+
+void AHouseSlipper::PlayFlightWhoosh(const float Volume, const float Pitch, USoundAttenuation* Attenuation)
+{
+    if (!FlightWhooshSound)
+    {
+        return;
+    }
+    if (!FlightAudioComp)
+    {
+        FlightAudioComp = UGameplayStatics::SpawnSoundAttached(FlightWhooshSound, Contact, NAME_None, FVector::ZeroVector,
+            EAttachLocation::KeepRelativeOffset, true, Volume, Pitch, 0.f, Attenuation, nullptr, false);
+        return;
+    }
+    FlightAudioComp->AttenuationSettings = Attenuation;
+    FlightAudioComp->SetVolumeMultiplier(Volume);
+    FlightAudioComp->SetPitchMultiplier(Pitch);
+    FlightAudioComp->Play();
 }

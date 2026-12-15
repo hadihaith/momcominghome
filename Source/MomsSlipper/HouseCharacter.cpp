@@ -11,7 +11,8 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "HouseGameState.h"
-#include "HousePlayerState.h"
+#include "HouseLighting.h"
+#include "HouseSpringArmComponent.h"
 #include "HouseTalker.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
@@ -28,7 +29,7 @@ AHouseCharacter::AHouseCharacter()
     GetCharacterMovement()->RotationRate = FRotator(0, 650, 0);
     GetCharacterMovement()->AirControl = 0.48f;
 
-    Boom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
+    Boom = CreateDefaultSubobject<UHouseSpringArmComponent>(TEXT("CameraBoom"));
     Boom->SetupAttachment(RootComponent);
     Boom->bUsePawnControlRotation = true;
     Boom->ProbeSize = 10;
@@ -122,6 +123,7 @@ void AHouseCharacter::SetBodySize(float Size, float Speed)
 void AHouseCharacter::BeginPlay()
 {
     Super::BeginPlay();
+    HouseLighting::ReceiveAllFloors(*this);
     if (HasRetargetedBody())
     {
         InitializeRetargetedBody(*GetMesh(), *CharacterVisual);

@@ -1,4 +1,5 @@
 #include "HouseSeeker.h"
+#include "HouseWorldRegistry.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
@@ -23,6 +24,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Net/UnrealNetwork.h"
+#include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -48,24 +50,26 @@ AHouseSeeker::AHouseSeeker()
     }
 
     static ConstructorHelpers::FObjectFinder<UAnimSequence> ThrowAnimAsset(TEXT("/Game/FreeAnimationLibrary/Animations/Update_2/Grappel/AS_Grappel_Throw"));
-    static ConstructorHelpers::FObjectFinder<UAnimSequence> StunAnimAsset(TEXT("/Game/FreeAnimationLibrary/Animations/Update_2/Computer/AS_Angry_People_Computer_02"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> GetUpAnimAsset(TEXT("/Game/FreeAnimationLibrary/Animations/UnarmedProne/anim_Prone_To_Stand"));
     static ConstructorHelpers::FObjectFinder<USoundBase> PassOutSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Hit_Generic_2-1_Cue"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> LiftAsset(TEXT("/Game/FreeSampleAnimationSet/Animations/LiftSet/Mannequin/InPlace/Lightweight/02/R/A_Lift_Light_PickUp_0cm_02_R"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> CarryHoldAsset(TEXT("/Game/House/Animation/A_MomCarryUpperBody"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> SpotCheckAsset(TEXT("/Game/FreeSampleAnimationSet/Animations/StorageUnitsSet/Mannequin/LockerSingleKnob/Idle/A_LockerSingleKnob_100cm_Open_R"));
     ThrowAnim = ThrowAnimAsset.Object;
-    StunRageAnim = StunAnimAsset.Object;
     GetUpAnim = GetUpAnimAsset.Object;
     PassOutSound = PassOutSoundAsset.Object;
     LiftAnim = LiftAsset.Object;
     CarryHoldAnim = CarryHoldAsset.Object;
     SpotCheckAnim = SpotCheckAsset.Object;
+
+    static ConstructorHelpers::FObjectFinder<USoundBase> CoughAsset(TEXT("/Game/House/Audio/Mom/SC_MomEw"));
+    StinkCoughSound = CoughAsset.Object;
 }
 
 void AHouseSeeker::BeginPlay()
 {
     Super::BeginPlay();
+    UHouseWorldRegistry::Register(*this);
     if (GetNetMode() != NM_DedicatedServer)
     {
         UStaticMesh* SphereMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere"));
@@ -118,6 +122,7 @@ void AHouseSeeker::EndPlay(EEndPlayReason::Type Reason)
     {
         Slipper->Destroy();
     }
+    UHouseWorldRegistry::Unregister(*this);
     Super::EndPlay(Reason);
 }
 
@@ -145,6 +150,75 @@ void AHouseSeeker::Tick(float DeltaSeconds)
     }
     UpdateCarryAnimation();
     UpdateAimChargeState(DeltaSeconds);
+    ApplyStinkSpeed();
+}
+
+bool AHouseSeeker::IsStinkSlowed() const
+{
+    const AHouseGameState* State = GetWorld() ? GetWorld()->GetGameState<AHouseGameState>() : nullptr;
+    const double Now = State ? State->GetServerWorldTimeSeconds() : (GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+    return StinkSlowUntil > Now;
+}
+
+void AHouseSeeker::ApplyStinkSpeed()
+{
+    // Runs on the server and on Mom's own client so movement prediction agrees on the speed.
+    UCharacterMovementComponent* Movement = GetCharacterMovement();
+    if (!Movement)
+    {
+        return;
+    }
+    const float BaseSpeed = GetClass()->GetDefaultObject<AHouseSeeker>()->GetCharacterMovement()->MaxWalkSpeed;
+    const float Wanted = IsStinkSlowed() ? BaseSpeed * HouseFartTuning::MomSlowMultiplier : BaseSpeed;
+    if (!FMath::IsNearlyEqual(Movement->MaxWalkSpeed, Wanted))
+    {
+        Movement->MaxWalkSpeed = Wanted;
+    }
+}
+
+bool AHouseSeeker::ReactToStink()
+{
+    if (!HasAuthority() || bPassedOut || GetRoundPhase() != EHousePhase::Hunt)
+    {
+        return false;
+    }
+    const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
+    const double Now = State ? State->GetServerWorldTimeSeconds() : GetWorld()->GetTimeSeconds();
+    StinkSlowUntil = FMath::Max(StinkSlowUntil, Now + HouseFartTuning::MomSlowSeconds);
+    ApplyStinkSpeed();
+    MulticastStinkReaction();
+    ForceNetUpdate();
+    return true;
+}
+
+void AHouseSeeker::MulticastStinkReaction_Implementation()
+{
+    if (GetNetMode() == NM_DedicatedServer)
+    {
+        return;
+    }
+    if (StinkCoughSound)
+    {
+        if (!CoughAttenuation)
+        {
+            CoughAttenuation = NewObject<USoundAttenuation>(this);
+            CoughAttenuation->Attenuation.bSpatialize = true;
+            CoughAttenuation->Attenuation.AttenuationShape = EAttenuationShape::Sphere;
+            CoughAttenuation->Attenuation.AttenuationShapeExtents = FVector(300.f, 0.f, 0.f);
+            CoughAttenuation->Attenuation.FalloffDistance = 2000.f;
+        }
+        const FVector Mouth = GetActorLocation() + FVector(0.f, 0.f, BaseEyeHeight);
+        UGameplayStatics::PlaySoundAtLocation(this, StinkCoughSound, Mouth, 1.f, 1.f, 0.f, CoughAttenuation);
+    }
+    if (IsLocallyControlled())
+    {
+        if (APlayerController* PC = Cast<APlayerController>(GetController()))
+        {
+            // A small recoil, like turning away from the smell.
+            PC->AddPitchInput(-0.6f);
+            PC->AddYawInput(FMath::FRandRange(-0.9f, 0.9f));
+        }
+    }
 }
 
 void AHouseSeeker::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -589,9 +663,8 @@ AHouseSpot* AHouseSeeker::FindNearbySpot() const
     AHouseSpot* Best = nullptr;
     double BestDistance = FMath::Square(265.0);
     FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseMomSpotCheck), false, this);
-    for (TActorIterator<AHouseSpot> It(GetWorld()); It; ++It)
+    for (AHouseSpot* Spot : UHouseWorldRegistry::Get<AHouseSpot>(GetWorld()))
     {
-        AHouseSpot* Spot = *It;
         if (!IsValid(Spot) || !Spot->CanManualCheck(*this))
         {
             continue;
@@ -679,19 +752,19 @@ AHouseHider* AHouseSeeker::FindDownedKid() const
     const FVector Origin = GetActorLocation();
     AHouseHider* Closest = nullptr;
     double DistanceLimit = FMath::Square(180.0);
-    for (TActorIterator<AHouseHider> It(GetWorld()); It; ++It)
+    for (AHouseHider* Kid : UHouseWorldRegistry::Get<AHouseHider>(GetWorld()))
     {
-        if (It->Detention != EHouseDetention::Downed)
+        if (Kid->Detention != EHouseDetention::Downed)
         {
             continue;
         }
-        const FVector Target = It->GetActorLocation() + FVector(0, 0, 15);
+        const FVector Target = Kid->GetActorLocation() + FVector(0, 0, 15);
         const double Distance = FVector::DistSquared(Origin, Target);
         FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseCarryReach), false, this);
-        Query.AddIgnoredActor(*It);
+        Query.AddIgnoredActor(Kid);
         if (Distance < DistanceLimit && !GetWorld()->LineTraceTestByChannel(Origin, Target, ECC_Visibility, Query))
         {
-            Closest = *It;
+            Closest = Kid;
             DistanceLimit = Distance;
         }
     }
@@ -710,8 +783,10 @@ void AHouseSeeker::ClearCarriedKid(const AHouseHider& Kid)
 bool AHouseSeeker::ComputeThrowTrajectory(float ChargeAlpha, FVector& OutSpawn, FVector& OutVelocity, float& OutGravityScale) const
 {
     const float ClampedCharge = FMath::Clamp(ChargeAlpha, 0.f, 1.f);
-    const float Speed = FMath::Lerp(HouseSlipperTuning::BaseThrowSpeed, HouseSlipperTuning::ChargedThrowSpeed, ClampedCharge);
-    OutGravityScale = FMath::Lerp(HouseSlipperTuning::BaseGravityScale, HouseSlipperTuning::ChargedGravityScale, ClampedCharge);
+    const float Speed = IsValid(Slipper) ? Slipper->GetLaunchSpeed(ClampedCharge)
+        : FMath::Lerp(HouseSlipperTuning::BaseThrowSpeed, HouseSlipperTuning::ChargedThrowSpeed, ClampedCharge);
+    OutGravityScale = IsValid(Slipper) ? Slipper->GetLaunchGravityScale(ClampedCharge)
+        : FMath::Lerp(HouseSlipperTuning::BaseGravityScale, HouseSlipperTuning::ChargedGravityScale, ClampedCharge);
 
     const FVector ChestOrigin = GetActorLocation() + FVector(0.f, 0.f, 62.f) + GetActorRightVector() * 14.f;
     const FVector RawHand = IsValid(Slipper) ? Slipper->GetActorLocation() : (ChestOrigin + GetActorRightVector() * 34.f);
@@ -770,24 +845,24 @@ bool AHouseSeeker::ComputeThrowTrajectory(float ChargeAlpha, FVector& OutSpawn, 
 
         const FVector Intended = Direction;
         double BestDot = FMath::Cos(FMath::DegreesToRadians(3.5));
-        for (TActorIterator<AHouseHider> It(World); It; ++It)
+        for (AHouseHider* Kid : UHouseWorldRegistry::Get<AHouseHider>(World))
         {
-            if (It->Detention != EHouseDetention::Free || It->HideSpot || It->HasJailbreakGrace() ||
-                It->HasDodgeRollInvulnerability() || It->IsActorBeingDestroyed())
+            if (Kid->Detention != EHouseDetention::Free || Kid->HideSpot || Kid->HasJailbreakGrace() ||
+                Kid->HasDodgeRollInvulnerability() || Kid->IsActorBeingDestroyed())
             {
                 continue;
             }
-            const FVector ToHider = It->GetActorLocation() - OutSpawn;
+            const FVector ToHider = Kid->GetActorLocation() - OutSpawn;
             const double Dot = FVector::DotProduct(ToHider.GetSafeNormal(), Intended);
             if (Dot <= BestDot || ToHider.SizeSquared() > FMath::Square(1700.f))
             {
                 continue;
             }
             FHitResult Cover;
-            if (!World->LineTraceSingleByChannel(Cover, OutSpawn, It->GetActorLocation(), ECC_Visibility, Query) || Cover.GetActor() == *It)
+            if (!World->LineTraceSingleByChannel(Cover, OutSpawn, Kid->GetActorLocation(), ECC_Visibility, Query) || Cover.GetActor() == Kid)
             {
                 BestDot = Dot;
-                FVector MagAim = It->GetActorLocation();
+                FVector MagAim = Kid->GetActorLocation();
                 const double MagTime = FMath::Clamp(ToHider.Size() / Speed, 0.0, 0.55);
                 MagAim.Z += 0.5 * GravZ * OutGravityScale * MagTime * MagTime;
                 Direction = (MagAim - OutSpawn).GetSafeNormal();
@@ -933,7 +1008,6 @@ void AHouseSeeker::EndStun()
         BeginGetUpFromPassOut();
     }
     GetCharacterMovement()->SetMovementMode(MOVE_Falling);
-    MulticastEndStun();
 }
 
 void AHouseSeeker::MulticastPlayGetUpAnim_Implementation()
@@ -962,31 +1036,6 @@ void AHouseSeeker::MulticastPlayThrowAnim_Implementation(float ChargeAlpha)
     }
 }
 
-void AHouseSeeker::MulticastPlayStunAnim_Implementation()
-{
-    if (GetNetMode() == NM_DedicatedServer || !StunRageAnim)
-    {
-        return;
-    }
-    if (UAnimInstance* AnimInst = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
-    {
-        ActiveStunMontage = AnimInst->PlaySlotAnimationAsDynamicMontage(StunRageAnim, TEXT("DefaultSlot"), 0.12f, 0.22f, 1.2f, 4);
-    }
-}
-
-void AHouseSeeker::MulticastEndStun_Implementation()
-{
-    if (GetNetMode() == NM_DedicatedServer || !ActiveStunMontage)
-    {
-        return;
-    }
-    if (UAnimInstance* AnimInst = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
-    {
-        AnimInst->Montage_Stop(0.2f, ActiveStunMontage);
-    }
-    ActiveStunMontage = nullptr;
-}
-
 void AHouseSeeker::MulticastPlayCheckAnim_Implementation(float FacingYaw)
 {
     if (GetNetMode() == NM_DedicatedServer || !SpotCheckAnim)
@@ -1013,4 +1062,5 @@ void AHouseSeeker::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
     DOREPLIFETIME(AHouseSeeker, bPassedOut);
     DOREPLIFETIME(AHouseSeeker, PassOutAnchor);
     DOREPLIFETIME(AHouseSeeker, PassOutImpulse);
+    DOREPLIFETIME(AHouseSeeker, StinkSlowUntil);
 }

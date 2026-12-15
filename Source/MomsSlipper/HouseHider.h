@@ -9,6 +9,8 @@ class AHouseSpot;
 class AHouseSeeker;
 class UAnimMontage;
 class UAnimSequence;
+class UAudioComponent;
+class UMaterialInstanceDynamic;
 class UMotionWarpingComponent;
 class USoundAttenuation;
 class USoundBase;
@@ -87,6 +89,43 @@ struct FHouseRollMotion
 
     UPROPERTY()
     uint8 Sequence = 0;
+};
+
+UENUM()
+enum class EHouseFartContext : uint8
+{
+    OnFoot, Carried, Hidden
+};
+
+/** One fart, replicated to everyone by bumping Sequence. */
+USTRUCT()
+struct FHouseFartEvent
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    uint8 Sequence = 0;
+
+    UPROPERTY()
+    EHouseFartContext Context = EHouseFartContext::OnFoot;
+
+    /** Index into AHouseHider::FartVariants, picked on the server so every client hears the same toot. */
+    UPROPERTY()
+    uint8 Variant = 0;
+
+    /** Pitch multiplier quantized to 1/200 steps around 1.0. */
+    UPROPERTY()
+    uint8 PitchByte = 100;
+
+    UPROPERTY()
+    FVector_NetQuantize Origin;
+
+    /** Where the puff drifts, usually away from the kid's hips. */
+    UPROPERTY()
+    FVector_NetQuantizeNormal Direction = FVector_NetQuantizeNormal(FVector::ForwardVector);
+
+    UPROPERTY()
+    double ServerTime = 0.0;
 };
 
 struct FHouseMantlePlan
@@ -194,6 +233,18 @@ public:
     UPROPERTY(EditDefaultsOnly, Category = "Audio")
     TObjectPtr<USoundBase> MantleSound;
 
+    /** Randomized crying cue that loops while Mom carries this baby. */
+    UPROPERTY(EditDefaultsOnly, Category = "Audio")
+    TObjectPtr<USoundBase> CrySound;
+
+    /** Fart variations. The server picks one so every client hears the same sound. */
+    UPROPERTY(EditDefaultsOnly, Category = "Audio")
+    TArray<TObjectPtr<USoundBase>> FartVariants;
+
+    /** Random-no-repeat fart cue, used when FartVariants is empty. */
+    UPROPERTY(EditDefaultsOnly, Category = "Audio")
+    TObjectPtr<USoundBase> FartSound;
+
     UPROPERTY(Transient)
     TObjectPtr<USoundAttenuation> SneezeAttenuation;
 
@@ -204,7 +255,6 @@ public:
     AHouseSpot* FindNearbySpot() const;
     AHouseProp* FindNearbyProp() const;
     bool IsHiding() const { return HideSpot != nullptr && HideMotion.Phase != EHouseHidePhase::Exiting && HideMotion.Phase != EHouseHidePhase::None; }
-    bool IsTransitioningHide() const { return HideMotion.Phase == EHouseHidePhase::Entering || HideMotion.Phase == EHouseHidePhase::Exiting; }
     void HandleHideInteractRequest(AHouseSpot* Spot);
     bool FlushFromSpot(AHouseSpot& Spot, bool bFromSlipper);
     void SetVoiceTransmitting(bool bTalking);
@@ -221,6 +271,9 @@ public:
     float GetDodgeRollCooldownRemaining() const;
     float GetRagdollCooldownRemaining() const;
     bool CanMantleNow() const;
+    bool CanFartNow() const;
+    float GetFartCooldownRemaining() const;
+    bool IsCrying() const { return bCryActive; }
     void PlayLockPress();
     void ClearDust();
     virtual bool CanCrouch() const override;
@@ -234,9 +287,14 @@ public:
     UPROPERTY(ReplicatedUsing = OnRep_JailbreakGrace, BlueprintReadOnly, Category = "Playpen")
     double JailbreakGraceEndsAt = 0.0;
 
+    /** Server time when the next fart is allowed. Sent to the owner for the HUD cooldown. */
+    UPROPERTY(Replicated)
+    double FartReadyAt = 0.0;
+
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 protected:
+    virtual void BeginPlay() override;
     virtual void Tick(float DeltaSeconds) override;
     virtual void EndPlay(EEndPlayReason::Type Reason) override;
     virtual void Destroyed() override;
@@ -248,7 +306,7 @@ protected:
     virtual void Landed(const FHitResult& Hit) override;
     virtual void OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode) override;
     virtual bool AllowsMovementInput() const override;
-    virtual bool AllowsProceduralMeshPhysics() const override { return !bRagdoll && !HideSpot && HideMotion.Phase == EHouseHidePhase::None && !bMantling && !bDodgeRolling && HideAnimTimer <= 0.f && Detention != EHouseDetention::Carried; }
+    virtual bool AllowsProceduralMeshPhysics() const override { return !bRagdoll && !HideSpot && HideMotion.Phase == EHouseHidePhase::None && !bMantling && !bDodgeRolling && Detention != EHouseDetention::Carried; }
     virtual void RefreshSkin() override;
     virtual void SetBodyVisible(bool bVisible) override;
 
@@ -256,6 +314,7 @@ private:
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
     friend class FHouseSlipperTest;
     friend class FHouseMovementTest;
+    friend class FHousePlaypenTest;
 #endif
     bool IsInPlay() const;
     void Interact();
@@ -274,6 +333,13 @@ private:
     void GamepadRescueNote3();
     void SubmitGamepadRescue(uint8 Note);
     void DodgeRoll();
+    void Fart();
+    void RefreshCarryCollision();
+    void UpdateCrying(float DeltaSeconds);
+    void UpdateFartVisuals(float DeltaSeconds);
+    void UpdateStinkCloud();
+    void SpawnFartPuffs(const FHouseFartEvent& Event);
+    FVector GetFartOrigin(EHouseFartContext Context, FVector& OutDirection) const;
     void StartCrouch();
     void StopCrouch();
     void UpdateCrouchAnimation();
@@ -348,6 +414,14 @@ private:
     void ServerDodgeRoll();
 
     UFUNCTION(Server, Reliable)
+    void ServerTriggerFart();
+
+    UFUNCTION()
+    void OnRep_FartEvent();
+
+    void TriggerFartAuthority();
+
+    UFUNCTION(Server, Reliable)
     void ServerDodgeRollDirected(FVector_NetQuantizeNormal RollDirection);
 
     UFUNCTION(NetMulticast, Reliable)
@@ -385,6 +459,58 @@ private:
 
     UPROPERTY(ReplicatedUsing = OnRep_HideMotion)
     FHouseHideMotion HideMotion;
+
+    UPROPERTY(ReplicatedUsing = OnRep_FartEvent)
+    FHouseFartEvent FartEvent;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UAudioComponent> CryAudio;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UAudioComponent> FartAudio;
+
+    UPROPERTY(Transient)
+    TObjectPtr<USoundAttenuation> CryAttenuation;
+
+    UPROPERTY(Transient)
+    TObjectPtr<USoundAttenuation> FartAttenuation;
+
+    UPROPERTY()
+    TArray<TObjectPtr<UStaticMeshComponent>> TearDrops;
+
+    UPROPERTY()
+    TArray<TObjectPtr<UStaticMeshComponent>> FartPuffs;
+
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UMaterialInstanceDynamic>> FartPuffMaterials;
+
+    struct FFartPuffState
+    {
+        bool bActive = false;
+        float Age = 0.f;
+        float Lifetime = 0.f;
+        float PeakScale = 0.f;
+        FVector Origin = FVector::ZeroVector;
+        FVector Velocity = FVector::ZeroVector;
+    };
+    TArray<FFartPuffState> FartPuffStates;
+
+    struct FSavedCarryResponses
+    {
+        ECollisionResponse Camera = ECR_Block;
+        ECollisionResponse Visibility = ECR_Block;
+    };
+    TMap<TWeakObjectPtr<UPrimitiveComponent>, FSavedCarryResponses> CarryCollisionBackup;
+    bool bCarryCollisionApplied = false;
+    bool bCryActive = false;
+    float CryVisualTime = 0.f;
+    uint8 SeenFartSequence = 0;
+    uint8 LastFartVariant = 255;
+    double FartWiggleStartedAt = -10.0;
+    double CryRestartAllowedAt = 0.0;
+    FVector StinkCloudOrigin = FVector::ZeroVector;
+    double StinkCloudUntil = 0.0;
+    bool bStinkCloudSpent = true;
 
     UPROPERTY(Transient)
     TObjectPtr<UAnimMontage> HidePoseMontage;
@@ -447,7 +573,6 @@ private:
     uint16 MantleRootMotionId = 0;
     FVector LastStandingLocation = FVector::ZeroVector;
     TOptional<FVector> LastGroundedLocation;
-    FVector HideAnimStartOffset = FVector::ZeroVector;
     double RagdollUntil = 0;
     double RagdollWobbleUntil = 0;
     double DodgeRollUntil = 0;
@@ -471,9 +596,6 @@ private:
     float LocomotionRate = 1.f;
     int32 AppliedSkinIndex = INDEX_NONE;
     float DustSeconds = 0;
-    float HideAnimTimer = 0.f;
-    float HideAnimDuration = 0.26f;
-    bool bHideAnimEntering = false;
     bool bMantling = false;
     bool bApplyRagdoll = false;
     bool bHardLandingPending = false;

@@ -1,4 +1,6 @@
 #include "HouseSpot.h"
+#include "HouseWorldRegistry.h"
+#include "HouseLighting.h"
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
@@ -73,6 +75,7 @@ void AHouseSpot::OnConstruction(const FTransform& Transform)
 void AHouseSpot::BeginPlay()
 {
     Super::BeginPlay();
+    UHouseWorldRegistry::Register(*this);
     BaseLabelLocation = Label->GetRelativeLocation();
     if (GetNetMode() == NM_DedicatedServer)
     {
@@ -96,6 +99,7 @@ void AHouseSpot::BeginPlay()
     {
         SpotAnimator->InitializeVisuals(*this);
     }
+    HouseLighting::ReceiveAllFloors(*this);
 }
 
 void AHouseSpot::EndPlay(EEndPlayReason::Type Reason)
@@ -104,6 +108,7 @@ void AHouseSpot::EndPlay(EEndPlayReason::Type Reason)
     {
         GetWorldTimerManager().ClearAllTimersForObject(this);
     }
+    UHouseWorldRegistry::Unregister(*this);
     Super::EndPlay(Reason);
 }
 
@@ -372,31 +377,45 @@ void AHouseSpot::ResolveManualCheck()
 
     if (IsValid(Hider) && Hider->HideSpot == this && Hider->Detention == EHouseDetention::Free)
     {
-        GetWorldTimerManager().ClearTimer(StateTimer);
-        const double Now = ServerNow();
-        RepState.State = EHidingSpotState::FlushedOpen;
-        RepState.LastEvent = EHidingSpotEvent::FlushedManual;
+        // Detach the occupant before flushing so FlushFromSpot does not reset the spot itself.
+        // If the flush is refused (wrong phase, protected kid), restore the spot so it never
+        // reports "empty" while a kid is still inside it.
+        const FHouseSpotRepState PriorState = RepState;
         RepState.Occupant = nullptr;
-        RepState.bOccupantTalking = false;
-        RepState.StateStartedAt = Now;
-        RepState.StateEndsAt = Now + HouseHidingTiming::FlushedOpenDuration;
-        ++RepState.EventId;
-        OnRep_SpotState();
-        FlushSpotNet();
+        const bool bCaught = [&]()
+        {
+            if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
+            {
+                return Mode->CatchFromSpot(Hider, *this, false);
+            }
+            return Hider->FlushFromSpot(*this, false);
+        }();
 
-        if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
+        if (bCaught)
         {
-            Mode->CatchFromSpot(Hider, *this, false);
-        }
-        else
-        {
-            Hider->FlushFromSpot(*this, false);
-        }
-
-        if (GetWorld())
-        {
+            GetWorldTimerManager().ClearTimer(StateTimer);
+            const double Now = ServerNow();
+            RepState.State = EHidingSpotState::FlushedOpen;
+            RepState.LastEvent = EHidingSpotEvent::FlushedManual;
+            RepState.Occupant = nullptr;
+            RepState.bOccupantTalking = false;
+            RepState.StateStartedAt = Now;
+            RepState.StateEndsAt = Now + HouseHidingTiming::FlushedOpenDuration;
+            ++RepState.EventId;
+            OnRep_SpotState();
+            FlushSpotNet();
             GetWorldTimerManager().SetTimer(StateTimer, this, &ThisClass::FinishFlushedOpen,
                 HouseHidingTiming::FlushedOpenDuration, false);
+            return;
+        }
+
+        RepState = PriorState;
+        RepState.CheckingSeeker = nullptr;
+        OnRep_SpotState();
+        FlushSpotNet();
+        if (IsValid(Seeker))
+        {
+            Seeker->BeginSpotCheckRecovery(HouseHidingTiming::MomCheckEmptyRecovery);
         }
         return;
     }
@@ -542,6 +561,18 @@ void AHouseSpot::NotifyRestlessTell()
         return;
     }
     RepState.LastEvent = EHidingSpotEvent::RestlessTell;
+    ++RepState.EventId;
+    OnRep_SpotState();
+    FlushSpotNet();
+}
+
+void AHouseSpot::NotifyFart()
+{
+    if (!HasAuthority())
+    {
+        return;
+    }
+    RepState.LastEvent = EHidingSpotEvent::Fart;
     ++RepState.EventId;
     OnRep_SpotState();
     FlushSpotNet();

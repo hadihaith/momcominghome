@@ -9,6 +9,7 @@ class AHouseSpot;
 class UAnimMontage;
 class UAnimSequence;
 class UMaterialInstanceDynamic;
+class USoundAttenuation;
 class USoundBase;
 class UStaticMeshComponent;
 
@@ -63,9 +64,6 @@ public:
     TObjectPtr<UAnimSequence> ThrowAnim;
 
     UPROPERTY(EditDefaultsOnly, Category = "Animation")
-    TObjectPtr<UAnimSequence> StunRageAnim;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Animation")
     TObjectPtr<UAnimSequence> GetUpAnim;
 
     UPROPERTY(EditDefaultsOnly, Category = "Animation")
@@ -73,6 +71,18 @@ public:
 
     UPROPERTY(EditDefaultsOnly, Category = "Audio")
     TObjectPtr<USoundBase> PassOutSound;
+
+    /** "Ew!" cough when Mom walks into a fart cloud or gets tooted on while carrying. */
+    UPROPERTY(EditDefaultsOnly, Category = "Audio")
+    TObjectPtr<USoundBase> StinkCoughSound;
+
+    /** Server time until which Mom is slowed by a fart cloud. */
+    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Stink")
+    double StinkSlowUntil = 0.0;
+
+    /** Server only. Coughs, slows Mom briefly and returns true if the reaction started. */
+    bool ReactToStink();
+    bool IsStinkSlowed() const;
 
     UFUNCTION(BlueprintCallable, Category = "Slipper")
     void RequestThrow();
@@ -172,26 +182,25 @@ private:
     UFUNCTION(NetMulticast, Unreliable)
     void MulticastPlayThrowAnim(float ChargeAlpha);
 
-    UFUNCTION(NetMulticast, Unreliable)
-    void MulticastPlayStunAnim();
-
     UFUNCTION(NetMulticast, Reliable)
     void MulticastPlayGetUpAnim();
 
     UFUNCTION(NetMulticast, Unreliable)
-    void MulticastEndStun();
+    void MulticastPlayCheckAnim(float FacingYaw);
 
     UFUNCTION(NetMulticast, Unreliable)
-    void MulticastPlayCheckAnim(float FacingYaw);
+    void MulticastStinkReaction();
+
+    void ApplyStinkSpeed();
+
+    UPROPERTY(Transient)
+    TObjectPtr<USoundAttenuation> CoughAttenuation;
 
     UPROPERTY(Replicated)
     FVector_NetQuantize PassOutAnchor;
 
     UPROPERTY(Replicated)
     FVector_NetQuantize10 PassOutImpulse;
-
-    UPROPERTY(Transient)
-    TObjectPtr<UAnimMontage> ActiveStunMontage;
 
     FVector PassOutOrigin = FVector::ZeroVector;
     bool bApplyPassOut = false;

@@ -1,4 +1,6 @@
 #include "HouseProp.h"
+#include "HouseWorldRegistry.h"
+#include "HouseLighting.h"
 #include "Components/StaticMeshComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Sound/SoundBase.h"
@@ -26,11 +28,19 @@ AHouseProp::AHouseProp()
 void AHouseProp::BeginPlay()
 {
     Super::BeginPlay();
+    UHouseWorldRegistry::Register(*this);
+    HouseLighting::ReceiveAllFloors(*this);
     if (ActorHasTag(TEXT("SmallThrowable")))
     {
         Mesh->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
     }
     CleanTransform = GetActorTransform();
+}
+
+void AHouseProp::EndPlay(EEndPlayReason::Type Reason)
+{
+    UHouseWorldRegistry::Unregister(*this);
+    Super::EndPlay(Reason);
 }
 
 bool AHouseProp::Sabotage(const FVector& Direction)

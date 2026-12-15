@@ -103,6 +103,8 @@ public:
     UPROPERTY(Transient)
     TObjectPtr<UAudioComponent> FlightAudioComp;
 
+    void PlayFlightWhoosh(float Volume, float Pitch, USoundAttenuation* Attenuation);
+
     UPROPERTY(Transient)
     TArray<TObjectPtr<UMaterialInstanceDynamic>> SparkMaterials;
 
@@ -110,6 +112,12 @@ public:
     void SetHandHidden(bool bNewHidden);
     void Throw(const FVector& Direction, float ChargeAlpha = 0.f, const FVector* SpawnOverride = nullptr);
     void PlayLocalReadyFeedback();
+
+    /** Launch speed for a throw, scaled from the editable ThrowSpeed. */
+    float GetLaunchSpeed(float ChargeAlpha) const;
+
+    /** Projectile gravity for a throw, scaled from the editable FlightGravityScale. */
+    float GetLaunchGravityScale(float ChargeAlpha) const;
 
     virtual void Tick(float DeltaSeconds) override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;

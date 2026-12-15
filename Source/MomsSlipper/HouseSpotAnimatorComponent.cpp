@@ -10,6 +10,7 @@
 #include "HouseGameState.h"
 #include "HouseSpot.h"
 #include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
@@ -302,6 +303,7 @@ void UHouseSpotAnimatorComponent::HandleSpotEvent(EHidingSpotState NewState, EHi
         break;
 
     case EHidingSpotEvent::SneezeSuppress:
+        SetPuffTint(FLinearColor::Transparent);
         RattleEnergy = FMath::Max(RattleEnergy, 0.34f);
         DustDuration = 0.38f;
         DustRemaining = DustDuration;
@@ -310,11 +312,24 @@ void UHouseSpotAnimatorComponent::HandleSpotEvent(EHidingSpotState NewState, EHi
         break;
 
     case EHidingSpotEvent::SneezeFail:
+        SetPuffTint(FLinearColor::Transparent);
         RattleEnergy = 1.65f;
         DustDuration = 0.78f;
         DustRemaining = DustDuration;
         DustScale = 1.35f;
         PlaySpotAudio(SneezeSound.Get(), 1.35f, FMath::FRandRange(0.86f, 1.16f), LoudAttenuation);
+        break;
+
+    case EHidingSpotEvent::Fart:
+        // The door rattles and a green puff leaks out of the crack.
+        SetPuffTint(FLinearColor(0.46f, 0.86f, 0.18f));
+        TargetOpenAlpha = 0.16f;
+        AutoCloseDelay = 0.22f;
+        bCloseSoundPending = false;
+        RattleEnergy = FMath::Max(RattleEnergy, 1.15f);
+        DustDuration = 0.95f;
+        DustRemaining = DustDuration;
+        DustScale = 1.15f;
         break;
 
     case EHidingSpotEvent::RestlessTell:
@@ -331,6 +346,7 @@ void UHouseSpotAnimatorComponent::HandleSpotEvent(EHidingSpotState NewState, EHi
         break;
 
     case EHidingSpotEvent::MomCheckEmpty:
+        SetPuffTint(FLinearColor::Transparent);
         TargetOpenAlpha = 0.25f;
         AutoCloseDelay = 0.12f;
         bCloseSoundPending = true;
@@ -343,6 +359,7 @@ void UHouseSpotAnimatorComponent::HandleSpotEvent(EHidingSpotState NewState, EHi
 
     case EHidingSpotEvent::FlushedSlipper:
     case EHidingSpotEvent::FlushedManual:
+        SetPuffTint(FLinearColor::Transparent);
         TargetOpenAlpha = 1.24f;
         OpenVelocity += 7.2f;
         AutoCloseDelay = -1.f;
@@ -368,6 +385,25 @@ void UHouseSpotAnimatorComponent::HandleSpotEvent(EHidingSpotState NewState, EHi
             }
         }
         break;
+    }
+}
+
+void UHouseSpotAnimatorComponent::SetPuffTint(const FLinearColor& Tint) const
+{
+    const AHouseSpot* Spot = OwnerSpot.Get();
+    if (!Spot)
+    {
+        return;
+    }
+    // A transparent tint restores the spot's usual dust colour.
+    const FLinearColor Color = Tint.A > 0.f ? Tint
+        : (Spot->bDusty ? FLinearColor(0.88f, 0.84f, 0.72f) : FLinearColor(0.94f, 0.90f, 0.80f));
+    for (UStaticMeshComponent* Puff : Spot->RustlePuffs)
+    {
+        if (UMaterialInstanceDynamic* Material = Puff ? Cast<UMaterialInstanceDynamic>(Puff->GetMaterial(0)) : nullptr)
+        {
+            Material->SetVectorParameterValue(TEXT("Color"), Color);
+        }
     }
 }
 

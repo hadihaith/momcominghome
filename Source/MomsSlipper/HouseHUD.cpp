@@ -1,10 +1,11 @@
 #include "HouseHUD.h"
+#include "HouseWorldRegistry.h"
+#include "Components/TextRenderComponent.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/SkeletalMeshActor.h"
 #include "Components/AudioComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/SpotLightComponent.h"
-#include "Components/TextRenderComponent.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
@@ -17,7 +18,6 @@
 #include "Framework/Application/SlateUser.h"
 #include "HouseCage.h"
 #include "HouseController.h"
-#include "HouseGameInstance.h"
 #include "HouseGameMode.h"
 #include "HouseGameState.h"
 #include "HouseHider.h"
@@ -25,7 +25,6 @@
 #include "HouseLobbyWidget.h"
 #include "HouseLullabyLockWidget.h"
 #include "HousePlayerState.h"
-#include "HouseProp.h"
 #include "HouseRoundEndWidget.h"
 #include "HouseSeeker.h"
 #include "HouseSkins.h"
@@ -825,9 +824,9 @@ void AHouseHUD::SetLobbyVisible(bool bVisible)
         return;
     }
     bLobbyShown = bVisible;
-    for (TActorIterator<AHouseSpot> It(GetWorld()); It; ++It)
+    for (AHouseSpot* Spot : UHouseWorldRegistry::Get<AHouseSpot>(GetWorld()))
     {
-        It->Label->SetVisibility(!bVisible);
+        Spot->Label->SetVisibility(!bVisible);
     }
     for (TActorIterator<AStaticMeshActor> It(GetWorld()); It; ++It)
     {
@@ -1117,6 +1116,17 @@ void AHouseHUD::DrawSeeker(AHouseSeeker* Seeker, double ServerNow)
         Canvas->K2_DrawLine(FVector2D(MidX + Inner, MidY + Inner), FVector2D(MidX + Outer, MidY + Outer), LineWidth, HitColor);
     }
 
+    if (Seeker->IsStinkSlowed())
+    {
+        const float StinkLeft = FMath::Clamp(static_cast<float>(Seeker->StinkSlowUntil - ServerNow) / HouseFartTuning::MomSlowSeconds, 0.f, 1.f);
+        DrawRect(FLinearColor(0.35f, 0.75f, 0.12f, 0.16f * StinkLeft), 0, 0, Canvas->ClipX, Canvas->ClipY);
+        const FString StinkText = TEXT("EW! WHO DID THAT?!");
+        float StinkW = 0.f, StinkH = 0.f;
+        GetTextSize(StinkText, StinkW, StinkH, GEngine->GetMediumFont(), 1.3f * Scale);
+        const float Bob = FMath::Sin(Now * 18.f) * 3.f * Scale;
+        Text(StinkText, MidX - StinkW * 0.5f, MidY - 80.f * Scale + Bob, 1.3f, FLinearColor(0.62f, 0.95f, 0.28f));
+    }
+
     if (Seeker->StunnedUntil > ServerNow)
     {
         const FString StunText = FString::Printf(TEXT("MOM PASSED OUT! GETTING UP IN %.1fs"), Seeker->StunnedUntil - ServerNow);
@@ -1144,9 +1154,9 @@ void AHouseHUD::DrawSeeker(AHouseSeeker* Seeker, double ServerNow)
     }
 
     bool bSneezeBannerDrawn = false;
-    for (TActorIterator<AHouseSpot> It(GetWorld()); It; ++It)
+    for (AHouseSpot* Spot : UHouseWorldRegistry::Get<AHouseSpot>(GetWorld()))
     {
-        if (It->HasActiveSneezeAlert(Now))
+        if (Spot->HasActiveSneezeAlert(Now))
         {
             if (!bSneezeBannerDrawn)
             {
@@ -1159,16 +1169,16 @@ void AHouseHUD::DrawSeeker(AHouseSeeker* Seeker, double ServerNow)
                 Text(SneezeAlert, MidX - AlertW * 0.5f + ShakeX, 81.f * Scale, 1.15f, Rose);
             }
             FVector2D Point;
-            if (PlayerOwner->ProjectWorldLocationToScreen(It->GetActorLocation() + FVector(0, 0, 75), Point))
+            if (PlayerOwner->ProjectWorldLocationToScreen(Spot->GetActorLocation() + FVector(0, 0, 75), Point))
             {
                 const float BounceY = FMath::Abs(FMath::Sin(Now * 12.f)) * 8.f * Scale;
                 Text(TEXT("! ACHOO !"), Point.X - 42 * Scale, Point.Y - BounceY, 1.25f, Rose);
             }
         }
-        else if (It->HasActiveBustedBanner(Now))
+        else if (Spot->HasActiveBustedBanner(Now))
         {
             FVector2D Point;
-            if (PlayerOwner->ProjectWorldLocationToScreen(It->GetActorLocation() + FVector(0, 0, 88), Point))
+            if (PlayerOwner->ProjectWorldLocationToScreen(Spot->GetActorLocation() + FVector(0, 0, 88), Point))
             {
                 const float BounceY = FMath::Abs(FMath::Sin(Now * 14.f)) * 9.f * Scale;
                 Text(TEXT("BUSTED!"), Point.X - 38 * Scale, Point.Y - BounceY, 1.35f, Yellow);
@@ -1176,21 +1186,21 @@ void AHouseHUD::DrawSeeker(AHouseSeeker* Seeker, double ServerNow)
         }
     }
 
-    for (TActorIterator<AHouseHider> It(GetWorld()); It; ++It)
+    for (AHouseHider* Kid : UHouseWorldRegistry::Get<AHouseHider>(GetWorld()))
     {
-        if (It->Detention == EHouseDetention::Downed)
+        if (Kid->Detention == EHouseDetention::Downed)
         {
             FVector2D Point;
-            if (PlayerOwner->ProjectWorldLocationToScreen(It->GetActorLocation() + FVector(0, 0, 46), Point))
+            if (PlayerOwner->ProjectWorldLocationToScreen(Kid->GetActorLocation() + FVector(0, 0, 46), Point))
             {
-                const int32 Seconds = FMath::Max(0, FMath::CeilToInt(It->KnockdownEndsAt - ServerNow));
+                const int32 Seconds = FMath::Max(0, FMath::CeilToInt(Kid->KnockdownEndsAt - ServerNow));
                 Text(FString::Printf(TEXT("BONKED  %ds"), Seconds), Point.X - 45 * Scale, Point.Y, 1.05f, Yellow);
             }
         }
-        else if (It->SneezeVisibleUntil > Now)
+        else if (Kid->SneezeVisibleUntil > Now)
         {
             FVector2D Point;
-            if (PlayerOwner->ProjectWorldLocationToScreen(It->GetActorLocation() + FVector(0, 0, 68), Point))
+            if (PlayerOwner->ProjectWorldLocationToScreen(Kid->GetActorLocation() + FVector(0, 0, 68), Point))
             {
                 const float BounceY = FMath::Abs(FMath::Sin(Now * 12.f)) * 8.f * Scale;
                 Text(TEXT("ACHOO!! (4K CAUGHT)"), Point.X - 65 * Scale, Point.Y - BounceY, 1.3f, Rose);
