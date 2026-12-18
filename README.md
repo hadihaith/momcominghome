@@ -39,7 +39,7 @@ The slipper can nudge its aim toward a visible kid within 3.5 degrees at release
 
 ## Play over Steam
 
-Steam displays **Spacewar** for this playtest because it uses Valve's development App ID 480. The in-game browser filters for compatible Mom's Coming Home lobbies. The Steam Sockets build uses lobby version `v7` (`MOMS_COMING_HOME`). Everyone needs this build, and the host must open a new lobby after updating. [Valve's Spacewar documentation](https://partner.steamgames.com/doc/sdk/api/example)
+Steam displays **Spacewar** for this playtest because it uses Valve's development App ID 480. The in-game browser filters for compatible Mom's Coming Home lobbies. The Steam Sockets build uses lobby version `v8` (`MOMS_COMING_HOME`). Everyone needs this build, and the host must open a new lobby after updating. [Valve's Spacewar documentation](https://partner.steamgames.com/doc/sdk/api/example)
 
 Run the same Windows playtest build on both PCs with each player signed in to Steam. Use **Host Lobby** or **F1** to create a private lobby. The host can use **Make Public** or **Make Private** without restarting the lobby. **Join Lobby** or **F2** finds public and Steam friends’ lobbies, with friends shown first. Select a result and click **Join** or press **J**.
 

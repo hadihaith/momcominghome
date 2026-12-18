@@ -32,7 +32,7 @@ namespace
     constexpr int32 LocalUser = 0;
     constexpr int32 HouseCapacity = 8;
     const FName HouseVersion(TEXT("MOMS_COMING_HOME"));
-    const FString PrototypeVersion(TEXT("v7"));
+    const FString PrototypeVersion(TEXT("v8"));
     const FName HouseMap(TEXT("/Game/House/L_House"));
     const FName HouseOpenSlots(TEXT("HOUSE_OPEN"));
     constexpr TCHAR CodeOption[] = TEXT("HouseCode");
