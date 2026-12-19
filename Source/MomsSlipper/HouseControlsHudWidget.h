@@ -5,6 +5,8 @@
 #include "HouseTypes.h"
 #include "Widgets/SCompoundWidget.h"
 
+class AHouseAppliance;
+class AHouseEventPhone;
 class AHouseHUD;
 class AHouseProp;
 class AHouseSpot;
@@ -34,7 +36,12 @@ private:
         CarryBaby,
         DepositBaby,
         MoveToPlaypen,
-        CheckSpot
+        CheckSpot,
+        TakeLegos,
+        TurnOn,
+        TurnOff,
+        UsePickup,
+        AnswerPhone
     };
 
     struct FHudSnapshot
@@ -47,6 +54,9 @@ private:
         EPromptType Prompt = EPromptType::None;
         FString SpotName;
         FString PropName;
+        FString ApplianceName;
+        bool bHasLegos = false;
+        bool bCanDropLegos = false;
         bool bDustySpot = false;
         uint8 DustPercent = 0;
         uint8 SneezeKey = 0;
@@ -105,6 +115,9 @@ private:
     TWeakObjectPtr<AHouseProp> NearbyProp;
     TWeakObjectPtr<AHouseSpot> NearbySpot;
     TWeakObjectPtr<AHouseSpot> NearbyMomSpot;
+    TWeakObjectPtr<AActor> NearbyMischief;
+    TWeakObjectPtr<AHouseAppliance> NearbyNoise;
+    TWeakObjectPtr<AHouseEventPhone> NearbyPhone;
     EHousePhase NearbyActionsPhase = EHousePhase::Lobby;
     double NextNearbyActionUpdate = 0.0;
     bool bNearbyMantle = false;

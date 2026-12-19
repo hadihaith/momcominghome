@@ -4,9 +4,11 @@
 #include "Engine/NetSerialization.h"
 #include "HouseHider.generated.h"
 
+class AHouseLegoBucket;
 class AHouseProp;
 class AHouseSpot;
 class AHouseSeeker;
+class UHouseSugarFx;
 class UAnimMontage;
 class UAnimSequence;
 class UAudioComponent;
@@ -242,12 +244,51 @@ public:
     UPROPERTY(Transient)
     TObjectPtr<USoundAttenuation> SneezeAttenuation;
 
-    UPROPERTY(Transient)
-    TObjectPtr<UAnimMontage> ActiveEmoteMontage;
+    /** True while this kid carries a bucket of Lego. Set through SetHasLegos. */
+    UPROPERTY(ReplicatedUsing = OnRep_HasLegos, BlueprintReadOnly, Category = "Mischief")
+    bool bHasLegos = false;
 
     double SneezeVisibleUntil = 0;
     AHouseSpot* FindNearbySpot() const;
     AHouseProp* FindNearbyProp() const;
+    /** The Lego bucket or ready appliance E would use right now, or null when a hiding spot is closer. */
+    AActor* FindNearbyMischief() const;
+    /** Server: takes a Lego bucket or switches on an appliance. */
+    bool UseMischief(AActor* Target);
+    void SetHasLegos(bool bHas);
+
+    /** Sugar Rush or a successful phone prank. */
+    UPROPERTY(ReplicatedUsing = OnRep_SpeedBoost)
+    FHouseSpeedBoost SpeedBoost;
+
+    /** Server: starts a burst of speed, with its sound on every machine. */
+    void GiveSpeedBoost(EHouseBoost Kind);
+    float GetSpeedBoostRemaining() const;
+    bool IsSugarRushing() const { return SpeedBoost.Kind == EHouseBoost::SugarRush && GetSpeedBoostRemaining() > 0.f; }
+    /** Seconds left of the slump that follows every Sugar Rush. */
+    float GetSugarCrashRemaining() const;
+    const UHouseSugarFx* GetSugarFx() const { return SugarFx; }
+    bool IsFreeOnFoot() const { return AllowsProceduralMeshPhysics() && Detention == EHouseDetention::Free; }
+
+    /** True while this kid carries a decoy plushie. Set through SetHasDecoy. */
+    UPROPERTY(ReplicatedUsing = OnRep_HasDecoy, BlueprintReadOnly, Category = "Slapstick")
+    bool bHasDecoy = false;
+
+    void SetHasDecoy(bool bHas);
+    bool CanPlaceDecoy() const;
+    /** Server: tucks the decoy into a spot, or stands it on the floor ahead when there is none. */
+    bool PlaceDecoyAuthority(AHouseSpot* Spot);
+
+    /** Bonked and still rolling. */
+    bool IsTumbling() const { return bRagdoll && !Tumble.bSettled; }
+    /** Cosmetic, per machine: how strongly the clothes glow in the dark, 0 to 1. */
+    void SetClothGlow(float Strength);
+    /** Dyes any copy of the kid's body in a player's colour. Also used by the lobby stage and the victory screen. */
+    void DressBody(USkeletalMeshComponent& Body, int32 ColorIndex) const;
+    float GetClothGlow() const { return ClothGlow; }
+    bool CanDropLegos() const;
+    /** Server: empties the bucket at the kid's feet. */
+    bool DropLegosAuthority();
     bool IsHiding() const { return HideSpot != nullptr && HideMotion.Phase != EHouseHidePhase::Exiting && HideMotion.Phase != EHouseHidePhase::None; }
     void HandleHideInteractRequest(AHouseSpot* Spot);
     bool FlushFromSpot(AHouseSpot& Spot, bool bFromSlipper);
@@ -275,6 +316,7 @@ public:
     void PlayLockPress();
     void ClearDust();
     virtual bool CanCrouch() const override;
+    virtual bool CanEmote() const override;
 
     UPROPERTY(ReplicatedUsing = OnRep_Detention)
     EHouseDetention Detention = EHouseDetention::Free;
@@ -312,6 +354,7 @@ protected:
     virtual void Landed(const FHitResult& Hit) override;
     virtual void OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode) override;
     virtual bool AllowsMovementInput() const override;
+    virtual bool WantsBabyVoice() const override;
     virtual bool AllowsProceduralMeshPhysics() const override { return !bRagdoll && !HideSpot && HideMotion.Phase == EHouseHidePhase::None && !bMantling && !bDodgeRolling && Detention != EHouseDetention::Carried; }
     virtual void RefreshSkin() override;
     virtual void SetBodyVisible(bool bVisible) override;
@@ -325,6 +368,9 @@ private:
     bool IsInPlay() const;
     void Interact();
     void Sabotage();
+    void DropLegos();
+    bool CanUseMischief(const AActor& Target, float Slack, double& OutDistanceSq) const;
+    void UpdateLegoPack();
     void SneezeF();
     void SneezeG();
     void SneezeH();
@@ -361,7 +407,6 @@ private:
     void EndDodgeRoll(bool bCanceled);
     void SpawnDustPuff(const FVector& WorldLocation, const FVector& DriftVelocity);
     void UpdateDustPuffs(float DeltaSeconds);
-    void StopEmoteSlot();
     void SetRagdoll(bool bEnabled, const FVector* OverrideImpulse = nullptr);
     bool FindRagdollRecoveryLocation(FVector& OutLocation) const;
     void UpdateRagdoll(float DeltaSeconds);
@@ -397,6 +442,74 @@ private:
 
     UFUNCTION(Server, Reliable)
     void ServerSabotage(AHouseProp* Prop);
+
+    UFUNCTION(Server, Reliable)
+    void ServerUseMischief(AActor* Target);
+
+    UFUNCTION(Server, Reliable)
+    void ServerDropLegos();
+
+    UFUNCTION()
+    void OnRep_HasLegos();
+
+    UFUNCTION()
+    void OnRep_SpeedBoost();
+
+    UFUNCTION(Server, Reliable)
+    void ServerPlaceDecoy(AHouseSpot* Spot);
+
+    UFUNCTION()
+    void OnRep_HasDecoy();
+
+    UFUNCTION()
+    void OnRep_Tumble();
+
+    void UpdateDecoyPack();
+    /** Server: sends a bonked kid rolling, down the nearest stairs if there are any. */
+    void StartTumble(const FVector& Impulse, const FVector& ClearFrom);
+    void UpdateTumble();
+    void SettleTumble();
+    /** Where a kid could not walk, a tumbling one does not go either. Ignores other characters. */
+    bool TraceAsKid(FHitResult& Hit, const FVector& From, const FVector& To) const;
+    bool FindTumbleDrop(const FVector& From, const FVector& Preferred, FVector& OutDirection) const;
+    bool FindStandingPlace(const FVector& Center, double HighestFloorZ, float Depth, FVector& OutLocation, bool bOpenAir = true, float Reach = 0.f) const;
+
+    UPROPERTY(ReplicatedUsing = OnRep_Tumble)
+    FHouseTumble Tumble;
+
+    /** Server: the last place the rolling kid had open air back to where they were hit. */
+    FVector TumbleClear = FVector::ZeroVector;
+    /** Server: towards the nearest drop, or zero on open floor. */
+    FVector TumbleWay = FVector::ZeroVector;
+    double TumbleStartZ = 0.0;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> TumbleSound;
+
+    UPROPERTY(VisibleAnywhere, Category = "Slapstick")
+    TObjectPtr<UHouseSugarFx> SugarFx;
+
+    UPROPERTY(Transient)
+    TObjectPtr<USceneComponent> DecoyPack;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> SugarRushSound;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> PhonePrankSound;
+
+    /** Overlay that lights up cloth but not skin or hair. */
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> ClothGlowMaterial;
+
+    /** Built by Scripts/create_kid_outfit.py. */
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> KidOutfitMaterial;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> ClothGlowPaint;
+
+    float ClothGlow = 0.f;
 
     UFUNCTION(Server, Reliable)
     void ServerSneezeResponse(uint8 Key);
@@ -488,6 +601,13 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<USoundAttenuation> FartAttenuation;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> LegoGrabSound;
+
+    /** The Lego tub worn on the back, built the first time this kid picks one up. */
+    UPROPERTY(Transient)
+    TObjectPtr<USceneComponent> LegoPack;
 
     UPROPERTY()
     TArray<TObjectPtr<UStaticMeshComponent>> TearDrops;

@@ -8,6 +8,8 @@
 #include "HouseGameState.h"
 #include "HouseHider.h"
 #include "HouseHUD.h"
+#include "HouseChaosEvents.h"
+#include "HouseMischief.h"
 #include "HousePlayerState.h"
 #include "HouseProp.h"
 #include "HouseSeeker.h"
@@ -102,6 +104,7 @@ void AHouseGameMode::PostLogin(APlayerController* NewPlayer)
         return;
     }
 
+    State->AssignColor();
     const EHousePhase Phase = RoundState->Round.Phase;
     if (Player->IsLocalController())
     {
@@ -296,6 +299,9 @@ void AHouseGameMode::SetPhase(EHousePhase Phase, float Seconds)
     State->Round.Phase = Phase;
     State->Round.EndsAt = Seconds > 0 ? State->GetServerWorldTimeSeconds() + Seconds : 0;
     State->ForceNetUpdate();
+    // Every way out of the Hunt comes through here, so this is the one place chaos starts and stops.
+    if (Phase == EHousePhase::Hunt) { State->GetChaos()->BeginHunt(); }
+    else { State->GetChaos()->EndHunt(); }
     if (Phase == EHousePhase::Glance || Phase == EHousePhase::Lobby)
     {
         RestoreTimeDilation();
@@ -310,6 +316,7 @@ void AHouseGameMode::SetPhase(EHousePhase Phase, float Seconds)
         {
             It->ResetForNewRound();
         }
+        HouseMischief::SpawnRound(*GetWorld());
     }
     GetWorldTimerManager().ClearTimer(PhaseTimer);
     GetWorldTimerManager().ClearTimer(CageWinTimer);
@@ -671,6 +678,7 @@ void AHouseGameMode::ResetAllPlayerRoundStats()
 
 void AHouseGameMode::CleanupGameplayActorsForRoundEnd(bool bDespawnPawns)
 {
+    HouseMischief::ClearRound(*GetWorld());
     for (TActorIterator<AHouseCage> It(GetWorld()); It; ++It)
     {
         It->ResetForNewRound();
@@ -684,6 +692,7 @@ void AHouseGameMode::CleanupGameplayActorsForRoundEnd(bool bDespawnPawns)
         It->CarriedKid = nullptr;
         It->StunnedUntil = 0.0;
         It->CheckBusyUntil = 0.0;
+        It->LegoHopUntil = 0.0;
         GetWorldTimerManager().ClearAllTimersForObject(*It);
         if (It->GetCharacterMovement())
         {
@@ -774,6 +783,7 @@ void AHouseGameMode::BuildRoundEndSummary(FHouseRound& OutRound, bool bMomWon) c
         FHousePlayerSummary Entry;
         Entry.PlayerId = PS->GetPlayerId();
         Entry.PlayerName = SafeName(PS);
+        Entry.ColorIndex = PS->ColorIndex;
         Entry.Role = PS->HouseRole;
         Entry.bDetained = PS->bCaught;
         Entry.SlipperBonks = PS->SlipperBonks;
@@ -1145,6 +1155,7 @@ void AHouseGameMode::ReturnToLobby(const FString& Message, const AController* Le
     }
     ApplyLobbyRoles(Leaving);
     ResetAllPlayerRoundStats();
+    HouseMischief::ClearRound(*GetWorld());
 
     for (TActorIterator<AHouseProp> It(GetWorld()); It; ++It)
     {

@@ -5,9 +5,13 @@
 #include "HouseHUD.generated.h"
 
 class AHouseCage;
+class AHouseCharacter;
 class AHouseHider;
+class AHouseLobbyStage;
 class AHouseSeeker;
 class IOnlineExternalUI;
+class AHouseGameState;
+class SHouseChaosBannerWidget;
 class SHouseControlsHudWidget;
 class SHouseLobbyWidget;
 class SHouseLullabyLockWidget;
@@ -35,6 +39,17 @@ public:
     virtual void DrawHUD() override;
     virtual void BeginPlay() override;
     virtual void Tick(float DeltaSeconds) override;
+#if WITH_DEV_AUTOMATION_TESTS
+    /** Characters acting out a player's emote, on the lobby stage or the victory screen. */
+    int32 CountEmotingPosers() const;
+    /** Which of the title's silly noises played last. */
+    int32 GetLastTitlePoke() const { return LastTitlePoke; }
+#endif
+    AHouseLobbyStage* GetLobbyStage() const { return LobbyStage; }
+    /** The home screen, before anyone hosts or joins. */
+    bool IsTitleScreen() const;
+    /** The title's easter egg: a silly noise, and the kids on stage jump out of their skins. */
+    void PokeTitle();
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
     void PlayUiClick();
@@ -65,15 +80,33 @@ private:
     void StopLobbyAudio();
     void StopResultsAudio();
     void UpdateLobbyAudio(bool bPlay, bool bImmediateStop = false);
-    void UpdateLobbyDiorama(bool bShow);
+    void OpenLobbyStage();
+    void CloseLobbyStage();
     void UpdateVictoryDiorama(bool bShow, bool bMomWon);
+    void AddEmotePoser(AActor* Actor, const AHouseCharacter* Character, UAnimSequence* BaseAnim, bool bMom);
+    /** Nobody has a pawn on the victory screen, so the posed characters act out the players' emotes. */
+    void UpdateEmotePosers();
     void Text(const FString& Value, float X, float Y, float Size, const FLinearColor& Color);
     void Center(const FString& Value, float Y, float Size, const FLinearColor& Color);
     void DrawHider(AHouseHider* Hider);
     void DrawSeeker(AHouseSeeker* Seeker, double ServerNow);
     /** Mom's "Stink Stagger": a green, watery vignette wobbling round the screen edge, and the callout. */
     void DrawStinkStagger(const AHouseSeeker& Seeker, double ServerNow, float Now);
+    /** Mom's Lego hop: a shower of bricks over the screen edges, and the callout. */
+    void DrawLegoHop(const AHouseSeeker& Seeker, double ServerNow, float Now);
+    /** The big wobbling shout both staggers share, with SLIPPER FUMBLED! under it while it applies. */
+    void DrawStaggerCallout(const FString& Callout, const FLinearColor& Color, float Elapsed, float Strength, float Now, bool bFumbling);
     UTexture2D* GetStinkVignette();
+
+    /** The running event's timer, where to find its candy or phone, Mom's sonar and a kid's speed boost. */
+    void DrawChaos(const AHouseGameState& State, float Now);
+    /** A kid's speed boost or sugar crash. */
+    void DrawBoost(const AHouseHider& Kid, float Now);
+    /** The pop-up over the pillow Mom just busted. */
+    void DrawBamboozled(const AHouseSeeker& Mom, float Now);
+    /** A pulsing marker over a place, pinned to the edge of the screen when it is out of view. */
+    void DrawWaypoint(const FVector& Place, const FString& Label, const FLinearColor& Color, float Now);
+    void DrawRing(const FVector2D& Middle, float Radius, float Thickness, const FLinearColor& Color);
 
     UPROPERTY()
     TObjectPtr<USoundBase> HomeThemeSound;
@@ -86,6 +119,13 @@ private:
 
     UPROPERTY()
     TObjectPtr<USoundBase> UiTabSound;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> UiHoverSound;
+
+    /** Squeak, slap or toot. */
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> TitlePokeSounds;
 
     UPROPERTY()
     TObjectPtr<USoundBase> ClimaxImpactSound;
@@ -120,9 +160,6 @@ private:
 
     UPROPERTY()
     TObjectPtr<UAnimSequence> DioramaMomAnim;
-
-    UPROPERTY()
-    TObjectPtr<UAnimSequence> DioramaKidDeadAnim;
 
     UPROPERTY()
     TObjectPtr<UAnimSequence> DioramaKidSnackAnim;
@@ -170,15 +207,29 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UTexture2D> StinkVignette;
 
+    /** The living room behind the menus; only open while the lobby shows. */
     UPROPERTY(Transient)
-    TArray<TObjectPtr<AActor>> DioramaActors;
+    TObjectPtr<AHouseLobbyStage> LobbyStage;
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<AActor>> VictoryDioramaActors;
 
+    struct FEmotePoser
+    {
+        TWeakObjectPtr<USkeletalMeshComponent> Mesh;
+        TWeakObjectPtr<const AHouseCharacter> Character;
+        TWeakObjectPtr<UAnimSequence> BaseAnim;
+        bool bMom = false;
+        bool bEmoting = false;
+    };
+    TArray<FEmotePoser> EmotePosers;
+    /** The last emote each player's poser acted out. */
+    TMap<TWeakObjectPtr<const APlayerState>, uint8> PosedEmotes;
+
     TSharedPtr<SHouseLobbyWidget> LobbyWidget;
     TSharedPtr<SHouseRoundEndWidget> RoundEndWidget;
     TSharedPtr<SHouseLullabyLockWidget> LockWidget;
+    TSharedPtr<SHouseChaosBannerWidget> ChaosBanner;
     TSharedPtr<SHouseControlsHudWidget> ControlsWidget;
     FDelegateHandle ActivationHandle;
     FDelegateHandle SteamOverlayHandle;
@@ -189,7 +240,8 @@ private:
     EHouseDetention PlaypenPromptDetention = EHouseDetention::Free;
     double NextPlaypenPromptUpdate = 0.0;
     bool bPlaypenPromptCanSolve = false;
-    double NextDioramaAttempt = 0.0;
+    double NextStageAttempt = 0.0;
+    int32 LastTitlePoke = INDEX_NONE;
     double NextVictoryDioramaAttempt = 0.0;
     double ResultsShownRealTime = -1.0;
     double LastUiHover = -1.0;

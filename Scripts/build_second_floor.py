@@ -674,6 +674,16 @@ def flight(label, y_range, x_foot, direction, z_foot, p):
     box(f"{label} | Walk ramp", (cx, (y0 + y1) / 2.0, cz), (length, y1 - y0, thickness), None,
         collision="ramp", hidden=True, channels=CHANNELS_ALL,
         rotation=ue.Rotator(pitch=angle, yaw=0.0 if direction > 0 else 180.0))
+    flight_top_tread(label, y_range, x_foot, direction, z_foot)
+
+
+def flight_top_tread(label, y_range, x_foot, direction, z_foot):
+    """The ramp ends one tread short of the landing. Walkers are wide enough to bridge that; a limp kid is not."""
+    run = abs(x_foot - FLIGHT_W) if direction < 0 else abs(FOYER_W - x_foot)
+    top = z_foot + MID_LANDING_Z
+    x_far = x_foot + direction * run
+    span(f"{label} | Walk ramp top", x_far, x_far - direction * (run / RISERS + 4.0), *y_range, top - 12.0, top, None,
+         collision="ramp", hidden=True, channels=CHANNELS_ALL)
 
 
 def build_stair_hall(p):

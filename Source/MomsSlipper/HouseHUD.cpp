@@ -21,11 +21,14 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Application/SlateUser.h"
 #include "HouseCage.h"
+#include "HouseChaosBannerWidget.h"
+#include "HouseChaosEvents.h"
 #include "HouseController.h"
 #include "HouseGameMode.h"
 #include "HouseGameState.h"
 #include "HouseHider.h"
 #include "HouseControlsHudWidget.h"
+#include "HouseLobbyStage.h"
 #include "HouseLobbyWidget.h"
 #include "HouseLullabyLockWidget.h"
 #include "HousePlayerState.h"
@@ -48,8 +51,12 @@ AHouseHUD::AHouseHUD()
     PrimaryActorTick.bCanEverTick = true;
     static ConstructorHelpers::FObjectFinder<USoundBase> ThemeAsset(TEXT("/Game/House/Audio/S_HomeTheme"));
     static ConstructorHelpers::FObjectFinder<USoundBase> AmbienceAsset(TEXT("/Game/Free_Sounds_Pack/cue/Ambient_Birds_Loop_04_Cue"));
-    static ConstructorHelpers::FObjectFinder<USoundBase> ClickAsset(TEXT("/Game/Free_Sounds_Pack/cue/Interface_1-1_Cue"));
-    static ConstructorHelpers::FObjectFinder<USoundBase> TabAsset(TEXT("/Game/Free_Sounds_Pack/cue/Interface_3-3_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> ClickAsset(TEXT("/Game/House/Audio/Interface/SC_UiClick"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> TabAsset(TEXT("/Game/House/Audio/Interface/SC_UiTab"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> HoverAsset(TEXT("/Game/House/Audio/Interface/SC_UiHover"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> SqueakAsset(TEXT("/Game/House/Audio/Mischief/SC_Squeak"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> SlapAsset(TEXT("/Game/Free_Sounds_Pack/cue/Punch_2-1_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> TootAsset(TEXT("/Game/House/Audio/Farts/SC_Fart"));
     static ConstructorHelpers::FObjectFinder<USoundBase> ClimaxAsset(TEXT("/Game/Free_Sounds_Pack/cue/Explosion_Medium_2-1_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> MomWinAsset(TEXT("/Game/Free_Sounds_Pack/cue/Magical_Interface_8-1_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> MomBellAsset(TEXT("/Game/Free_Sounds_Pack/cue/Cash_Register_1-2_Cue"));
@@ -59,6 +66,8 @@ AHouseHUD::AHouseHUD()
     HomeAmbienceSound = AmbienceAsset.Object;
     UiClickSound = ClickAsset.Object;
     UiTabSound = TabAsset.Object;
+    UiHoverSound = HoverAsset.Object;
+    TitlePokeSounds = {SqueakAsset.Object, SlapAsset.Object, TootAsset.Object};
     ClimaxImpactSound = ClimaxAsset.Object;
     MomVictorySound = MomWinAsset.Object;
     MomVictoryBellSound = MomBellAsset.Object;
@@ -74,7 +83,6 @@ AHouseHUD::AHouseHUD()
     static ConstructorHelpers::FObjectFinder<USkeletalMesh> MomMeshAsset(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Quinn_Simple"));
     static ConstructorHelpers::FObjectFinder<USkeletalMesh> KidMeshAsset(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> MomAnimAsset(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/MM_Idle"));
-    static ConstructorHelpers::FObjectFinder<UAnimSequence> DeadAnimAsset(TEXT("/Game/DeadBodies_Poses_nikoff/Animations/AS_DeadBody_Pose_Lie_05"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> SnackAnimAsset(TEXT("/Game/FreeAnimationsPack/Animations/AS_EatingOnParty"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> PeekAnimAsset(TEXT("/Game/FreeAnimationLibrary/Animations/Crouch/anim_Crouch_Idle"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> VicMomWinAsset(TEXT("/Game/FreeAnimationsPack/Animations/AS_AirKiss"));
@@ -88,7 +96,6 @@ AHouseHUD::AHouseHUD()
     DioramaMomMesh = MomMeshAsset.Object;
     DioramaKidMesh = KidMeshAsset.Object;
     DioramaMomAnim = MomAnimAsset.Object;
-    DioramaKidDeadAnim = DeadAnimAsset.Object;
     DioramaKidSnackAnim = SnackAnimAsset.Object;
     DioramaKidPeekAnim = PeekAnimAsset.Object;
     VictoryMomWinAnim = VicMomWinAsset.Object;
@@ -166,6 +173,14 @@ void AHouseHUD::Tick(float DeltaSeconds)
             Local->ViewportClient->AddViewportWidgetForPlayer(Local, ControlsWidget.ToSharedRef(), 4);
         }
     }
+    if (!ChaosBanner)
+    {
+        if (ULocalPlayer* Local = PlayerOwner->GetLocalPlayer(); Local && Local->ViewportClient)
+        {
+            SAssignNew(ChaosBanner, SHouseChaosBannerWidget).OwnerHUD(this);
+            Local->ViewportClient->AddViewportWidgetForPlayer(Local, ChaosBanner.ToSharedRef(), 6);
+        }
+    }
     if (!LockWidget)
     {
         if (ULocalPlayer* Local = PlayerOwner->GetLocalPlayer(); Local && Local->ViewportClient)
@@ -218,10 +233,10 @@ void AHouseHUD::Tick(float DeltaSeconds)
             }
         }
     }
-    if (bLobbyShown && DioramaActors.IsEmpty() && World->GetTimeSeconds() >= NextDioramaAttempt)
+    if (bLobbyShown && !LobbyStage && World->GetTimeSeconds() >= NextStageAttempt)
     {
-        NextDioramaAttempt = World->GetTimeSeconds() + .35;
-        UpdateLobbyDiorama(true);
+        NextStageAttempt = World->GetTimeSeconds() + .35;
+        OpenLobbyStage();
     }
     if (bResultsShown && State)
     {
@@ -257,6 +272,64 @@ void AHouseHUD::Tick(float DeltaSeconds)
         {
             NextVictoryDioramaAttempt = World->GetRealTimeSeconds() + .25;
             UpdateVictoryDiorama(true, State->Round.bMomWon);
+        }
+    }
+    UpdateEmotePosers();
+}
+
+void AHouseHUD::AddEmotePoser(AActor* Actor, const AHouseCharacter* Character, UAnimSequence* BaseAnim, const bool bMom)
+{
+    FEmotePoser& Poser = EmotePosers.AddDefaulted_GetRef();
+    Poser.Mesh = CastChecked<ASkeletalMeshActor>(Actor)->GetSkeletalMeshComponent();
+    Poser.Character = Character;
+    Poser.BaseAnim = BaseAnim;
+    Poser.bMom = bMom;
+}
+
+void AHouseHUD::UpdateEmotePosers()
+{
+    EmotePosers.RemoveAll([](const FEmotePoser& Poser) { return !Poser.Mesh.IsValid(); });
+    const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
+    if (EmotePosers.IsEmpty() || !State)
+    {
+        return;
+    }
+    TArray<FEmotePoser*> Kids;
+    FEmotePoser* Mom = nullptr;
+    for (FEmotePoser& Poser : EmotePosers)
+    {
+        if (Poser.bMom) { Mom = &Poser; }
+        else { Kids.Add(&Poser); }
+        if (Poser.bEmoting && !Poser.Mesh->IsPlaying())
+        {
+            Poser.bEmoting = false;
+            Poser.Mesh->PlayAnimation(Poser.BaseAnim.Get(), true);
+        }
+    }
+
+    // Sorted by id so every machine gives a player the same body.
+    TArray<const AHousePlayerState*> Players;
+    for (const APlayerState* Player : State->PlayerArray)
+    {
+        if (const AHousePlayerState* Member = Cast<AHousePlayerState>(Player)) { Players.Add(Member); }
+    }
+    Players.Sort([](const AHousePlayerState& A, const AHousePlayerState& B) { return A.GetPlayerId() < B.GetPlayerId(); });
+    int32 KidIndex = 0;
+    for (const AHousePlayerState* Player : Players)
+    {
+        FEmotePoser* Poser = Player->HouseRole == EHouseRole::Seeker ? Mom
+            : Kids.IsEmpty() ? nullptr : Kids[KidIndex++ % Kids.Num()];
+        const uint8* Seen = PosedEmotes.Find(Player);
+        if (!Poser || !Player->HasFreshEmote() || (Seen && *Seen == Player->EmoteEvent.Sequence))
+        {
+            continue;
+        }
+        PosedEmotes.Add(Player, Player->EmoteEvent.Sequence);
+        UAnimSequence* Anim = Poser->Character.IsValid() ? Poser->Character->GetEmoteAnim(Player->EmoteEvent.Emote) : nullptr;
+        if (Anim)
+        {
+            Poser->bEmoting = true;
+            Poser->Mesh->PlayAnimation(Anim, false);
         }
     }
 }
@@ -307,6 +380,15 @@ void AHouseHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
         }
         LockWidget.Reset();
     }
+    if (ChaosBanner.IsValid())
+    {
+        ULocalPlayer* Local = PlayerOwner ? PlayerOwner->GetLocalPlayer() : nullptr;
+        if (UGameViewportClient* Viewport = Local ? Local->ViewportClient.Get() : nullptr)
+        {
+            Viewport->RemoveViewportWidgetForPlayer(Local, ChaosBanner.ToSharedRef());
+        }
+        ChaosBanner.Reset();
+    }
     if (ControlsWidget.IsValid())
     {
         ULocalPlayer* Local = PlayerOwner ? PlayerOwner->GetLocalPlayer() : nullptr;
@@ -338,10 +420,10 @@ void AHouseHUD::PlayUiTab()
 void AHouseHUD::PlayUiHover()
 {
     const double Now = FPlatformTime::Seconds();
-    if (GetNetMode() != NM_DedicatedServer && UiTabSound && Now - LastUiHover >= .115)
+    if (GetNetMode() != NM_DedicatedServer && UiHoverSound && Now - LastUiHover >= .09)
     {
         LastUiHover = Now;
-        UGameplayStatics::PlaySound2D(this, UiTabSound, .15f, 1.12f, 0.f, nullptr, nullptr, true);
+        UGameplayStatics::PlaySound2D(this, UiHoverSound, .30f, 1.f, 0.f, nullptr, nullptr, true);
     }
 }
 
@@ -442,117 +524,53 @@ void AHouseHUD::UpdateLobbyAudio(bool bPlay, bool bImmediateStop)
     }
 }
 
-void AHouseHUD::UpdateLobbyDiorama(bool bShow)
+void AHouseHUD::OpenLobbyStage()
 {
-    if (!bShow)
-    {
-        for (AActor* Actor : DioramaActors)
-        {
-            if (IsValid(Actor))
-            {
-                Actor->Destroy();
-            }
-        }
-        DioramaActors.Empty();
-        return;
-    }
-
-    if (!DioramaActors.IsEmpty() || GetNetMode() == NM_DedicatedServer || !PlayerOwner || !PlayerOwner->IsLocalController())
-    {
-        return;
-    }
-
-    UWorld* World = GetWorld();
-    if (!World)
-    {
-        return;
-    }
-
-    const AHouseGameState* State = World->GetGameState<AHouseGameState>();
+    const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
     const AHouseGameMode* Mode = State ? State->GetDefaultGameMode<AHouseGameMode>() : nullptr;
-    if (!Mode)
+    if (!LobbyStage && Mode && GetNetMode() != NM_DedicatedServer)
     {
-        return;
+        LobbyStage = AHouseLobbyStage::Open(*GetWorld(), *this, *Mode->SeekerClass.GetDefaultObject(),
+            *Mode->HiderClass.GetDefaultObject(), !IsTitleScreen());
     }
-
-    auto SpawnPoser = [this, World, Mode](USkeletalMesh* Mesh, UAnimSequence* Anim, const FVector& Loc, float Yaw, bool bMom, int32 KidSkinIdx)
-    {
-        if (!Mesh)
-        {
-            return;
-        }
-        FActorSpawnParameters Params;
-        Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-        Params.Owner = this;
-        Params.ObjectFlags |= RF_Transient;
-        if (ASkeletalMeshActor* Actor = World->SpawnActor<ASkeletalMeshActor>(Loc, FRotator(0.f, Yaw, 0.f), Params))
-        {
-            const AHouseCharacter* Role = bMom
-                ? static_cast<AHouseCharacter*>(Mode->SeekerClass.GetDefaultObject())
-                : static_cast<AHouseCharacter*>(Mode->HiderClass.GetDefaultObject());
-            USkeletalMeshComponent* MeshComp = Actor->GetSkeletalMeshComponent();
-            MeshComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-            MeshComp->SetSkeletalMeshAsset(Mesh);
-            if (Role)
-            {
-                Actor->SetActorScale3D(Role->GetMesh()->GetRelativeScale3D());
-            }
-            if (Anim)
-            {
-                MeshComp->SetAnimationMode(EAnimationMode::AnimationSingleNode);
-                MeshComp->PlayAnimation(Anim, true);
-            }
-            if (Role && Role->HasRetargetedBody())
-            {
-                USkeletalMeshComponent* Visual = NewObject<USkeletalMeshComponent>(Actor);
-                Visual->SetupAttachment(MeshComp);
-                Visual->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-                Visual->PrimaryComponentTick.TickGroup = TG_PostPhysics;
-                Visual->RegisterComponent();
-                Role->InitializeRetargetedBody(*MeshComp, *Visual);
-            }
-            else
-            {
-                TArray<TObjectPtr<UStaticMeshComponent>> TempCosmetics;
-                if (bMom)
-                {
-                    HouseSkins::ApplyMomSkin(MeshComp, SkinSolidMaterial, TempCosmetics);
-                }
-                else
-                {
-                    HouseSkins::ApplyKidSkin(MeshComp, KidSkinIdx, SkinSolidMaterial, TempCosmetics);
-                }
-            }
-            DioramaActors.Add(Actor);
-        }
-    };
-
-    SpawnPoser(DioramaMomMesh, DioramaMomAnim, FVector(-1234, 640, 3), -46.f, true, 0);
-    SpawnPoser(DioramaKidMesh, DioramaKidDeadAnim, FVector(-755, -42, 4), -32.f, false, 0);
-    SpawnPoser(DioramaKidMesh, DioramaKidSnackAnim, FVector(-950, 189, 73), -56.f, false, 1);
-    SpawnPoser(DioramaKidMesh, DioramaKidPeekAnim, FVector(-1140, 400, 3), -77.f, false, 2);
-    auto StageLight = [this, World](const FVector& Location, const FVector& Target, FLinearColor Color, float Intensity)
-    {
-        FActorSpawnParameters Params;
-        Params.Owner = this;
-        Params.ObjectFlags |= RF_Transient;
-        if (ASpotLight* Actor = World->SpawnActor<ASpotLight>(Location, (Target - Location).Rotation(), Params))
-        {
-            USpotLightComponent* Spot = CastChecked<USpotLightComponent>(Actor->GetLightComponent());
-            Spot->SetMobility(EComponentMobility::Movable);
-            Spot->SetIntensityUnits(ELightUnits::Lumens);
-            Spot->SetIntensity(Intensity);
-            Spot->SetLightColor(Color, false);
-            Spot->SetAttenuationRadius(1200.f);
-            Spot->SetCastShadows(false);
-            Spot->SetInnerConeAngle(23.f);
-            Spot->SetOuterConeAngle(47.f);
-            DioramaActors.Add(Actor);
-        }
-    };
-    StageLight(FVector(-593, 106, 479), FVector(-1070, 567, 143), FLinearColor(1.f, .76f, .51f), 1500.f);
-    StageLight(FVector(-1525, 792, 358), FVector(-1195, 578, 151), FLinearColor(.53f, .72f, 1.f), 720.f);
 }
+
+void AHouseHUD::CloseLobbyStage()
+{
+    if (IsValid(LobbyStage))
+    {
+        LobbyStage->Destroy();
+    }
+    LobbyStage = nullptr;
+}
+
+bool AHouseHUD::IsTitleScreen() const
+{
+    const UWorld* World = GetWorld();
+    return World && World->GetNetMode() == NM_Standalone && !World->IsPlayInEditor();
+}
+
+void AHouseHUD::PokeTitle()
+{
+    if (TitlePokeSounds.Num() > 1)
+    {
+        // Never the same joke twice in a row.
+        LastTitlePoke = LastTitlePoke == INDEX_NONE ? FMath::RandHelper(TitlePokeSounds.Num())
+            : (LastTitlePoke + FMath::RandRange(1, TitlePokeSounds.Num() - 1)) % TitlePokeSounds.Num();
+        UGameplayStatics::PlaySound2D(this, TitlePokeSounds[LastTitlePoke], 0.7f, FMath::FRandRange(0.96f, 1.1f), 0.f, nullptr, nullptr, true);
+    }
+    if (LobbyStage)
+    {
+        LobbyStage->Startle();
+    }
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+int32 AHouseHUD::CountEmotingPosers() const
+{
+    return EmotePosers.FilterByPredicate([](const FEmotePoser& Poser) { return Poser.bEmoting; }).Num() + (LobbyStage ? LobbyStage->CountActing() : 0);
+}
+#endif
 
 void AHouseHUD::UpdateVictoryDiorama(bool bShow, bool bMomWon)
 {
@@ -624,6 +642,7 @@ void AHouseHUD::UpdateVictoryDiorama(bool bShow, bool bMomWon)
                 Visual->PrimaryComponentTick.TickGroup = TG_PostPhysics;
                 Visual->RegisterComponent();
                 Role->InitializeRetargetedBody(*MeshComp, *Visual);
+                if (!bMom) { Mode->HiderClass.GetDefaultObject()->DressBody(*Visual, KidSkinIdx); }
                 AttachMesh = Visual;
             }
             else
@@ -661,6 +680,7 @@ void AHouseHUD::UpdateVictoryDiorama(bool bShow, bool bMomWon)
             }
 
             VictoryDioramaActors.Add(Actor);
+            AddEmotePoser(Actor, Role, Anim, bMom);
         }
     };
 
@@ -684,15 +704,11 @@ void AHouseHUD::UpdateVictoryDiorama(bool bShow, bool bMomWon)
         }
     };
 
-    int32 KidCount = 0;
-    if (State)
-    {
-        for (const FHousePlayerSummary& Row : State->Round.RosterSummary)
-        {
-            KidCount += (Row.Role == EHouseRole::Hider) ? 1 : 0;
-        }
-    }
-    KidCount = FMath::Clamp(KidCount, 1, 3);
+    // By player id, the order UpdateEmotePosers hands out the bodies in.
+    TArray<FHousePlayerSummary> Kids = State->Round.RosterSummary.FilterByPredicate([](const FHousePlayerSummary& Row) { return Row.Role == EHouseRole::Hider; });
+    Kids.Sort([](const FHousePlayerSummary& A, const FHousePlayerSummary& B) { return A.PlayerId < B.PlayerId; });
+    const int32 KidCount = FMath::Clamp(Kids.Num(), 1, 3);
+    const auto KidColor = [&Kids](const int32 Index) -> int32 { return Kids.IsValidIndex(Index) ? Kids[Index].ColorIndex : HouseKidColors::None; };
 
     if (bMomWon)
     {
@@ -715,7 +731,7 @@ void AHouseHUD::UpdateVictoryDiorama(bool bShow, bool bMomWon)
         {
             const FVector KidLoc = Anchor.TransformPosition(CageSeats[i]);
             SpawnVictoryPoser(DioramaKidMesh, PoutAnims[i % UE_ARRAY_COUNT(PoutAnims)],
-                KidLoc, (GateHint - KidLoc).Rotation().Yaw, false, i, false);
+                KidLoc, (GateHint - KidLoc).Rotation().Yaw, false, KidColor(i), false);
         }
 
         StageVictoryLight(Anchor.TransformPosition(FVector(420.0, -140.0, 340.0)), MomLoc + FVector(0.0, 0.0, 90.0),
@@ -726,9 +742,10 @@ void AHouseHUD::UpdateVictoryDiorama(bool bShow, bool bMomWon)
     else
     {
         const FVector KidLocs[] = {
-            FVector(-1130.0, 920.0, 304.0),
-            FVector(-940.0, 40.0, 265.0),
-            FVector(-830.0, 380.0, 4.0)
+            // Two on the coffee table, one on the rug beside it.
+            FVector(-965.0, 175.0, 73.0),
+            FVector(-805.0, 195.0, 73.0),
+            FVector(-1130.0, 110.0, 4.0)
         };
         const float KidYaws[] = { -72.f, -68.f, -64.f };
         UAnimSequence* PartyAnims[] = {
@@ -739,7 +756,7 @@ void AHouseHUD::UpdateVictoryDiorama(bool bShow, bool bMomWon)
         for (int32 i = 0; i < KidCount; ++i)
         {
             SpawnVictoryPoser(DioramaKidMesh, PartyAnims[i % UE_ARRAY_COUNT(PartyAnims)],
-                KidLocs[i], KidYaws[i], false, i, false);
+                KidLocs[i], KidYaws[i], false, KidColor(i), false);
         }
         SpawnVictoryPoser(DioramaMomMesh, VictoryMomLoseAnim ? VictoryMomLoseAnim.Get() : DioramaMomAnim.Get(),
             FVector(-1285.0, 740.0, 4.0), -62.f, true, 0, false);
@@ -856,13 +873,13 @@ void AHouseHUD::SetLobbyVisible(bool bVisible)
     if (bVisible)
     {
         LobbyWidget->Show();
-        NextDioramaAttempt = 0.0;
+        NextStageAttempt = 0.0;
         ApplyLobbyInput();
     }
     else
     {
         if (LobbyWidget) { LobbyWidget->Hide(); }
-        UpdateLobbyDiorama(false);
+        CloseLobbyStage();
         if (bLobbyInputActive && PlayerOwner)
         {
             PlayerOwner->SetShowMouseCursor(false);
@@ -910,10 +927,7 @@ void AHouseHUD::ApplyLobbyInput()
 
 EHouseLobbyView AHouseHUD::GetLobbyView() const
 {
-    if (LobbyWidget) { return LobbyWidget->GetView(); }
-    const UWorld* World = GetWorld();
-    return World && World->GetNetMode() == NM_Standalone && !World->IsPlayInEditor()
-        ? EHouseLobbyView::Title : EHouseLobbyView::Connected;
+    return LobbyWidget ? LobbyWidget->GetView() : IsTitleScreen() ? EHouseLobbyView::Title : EHouseLobbyView::Connected;
 }
 
 const AHouseHUD::FPlaypenPrompt& AHouseHUD::GetPlaypenPrompt(AHouseHider& Kid)
@@ -1023,6 +1037,16 @@ void AHouseHUD::DrawHUD()
         Center(State->Round.LastEvent, Margin + 14 * Scale, 1.12f, Yellow);
     }
 
+    if (Phase == EHousePhase::Hunt)
+    {
+        DrawChaos(*State, Now);
+    }
+    if (Phase == EHousePhase::Hunt || Phase == EHousePhase::Chaos)
+    {
+        if (const AHouseHider* Kid = Cast<AHouseHider>(PlayerOwner->GetPawn())) { DrawBoost(*Kid, Now); }
+        if (const AHouseSeeker* Mother = Cast<AHouseSeeker>(PlayerOwner->GetPawn())) { DrawBamboozled(*Mother, Now); }
+    }
+
     if (Phase == EHousePhase::Glance && bMom)
     {
         Center(TEXT("Memorize the house. Someone definitely broke something."), Canvas->ClipY - 80 * Scale, 1.2f, Cream);
@@ -1040,6 +1064,152 @@ void AHouseHUD::DrawHUD()
     {
         DrawSeeker(Seeker, State->GetServerWorldTimeSeconds());
     }
+}
+
+void AHouseHUD::DrawRing(const FVector2D& Middle, const float Radius, const float Thickness, const FLinearColor& Color)
+{
+    constexpr int32 Steps = 28;
+    FVector2D Last = Middle + FVector2D(Radius, 0.f);
+    for (int32 Index = 1; Index <= Steps; ++Index)
+    {
+        const float Angle = UE_TWO_PI * Index / Steps;
+        const FVector2D Next = Middle + FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * Radius;
+        Canvas->K2_DrawLine(Last, Next, Thickness, Color);
+        Last = Next;
+    }
+}
+
+void AHouseHUD::DrawWaypoint(const FVector& Place, const FString& Label, const FLinearColor& Color, const float Now)
+{
+    FVector Eye;
+    FRotator Look;
+    PlayerOwner->GetPlayerViewPoint(Eye, Look);
+    const FVector Seen = Look.UnrotateVector(Place - Eye);
+    const FVector2D Middle(Canvas->ClipX * 0.5f, Canvas->ClipY * 0.5f);
+    const FVector2D Reach = Middle - FVector2D(120.f, 120.f) * Scale;
+    FVector2D Point = FVector2D::ZeroVector;
+    const bool bProjected = Seen.X > 0.0 && PlayerOwner->ProjectWorldLocationToScreen(Place, Point);
+    if (!bProjected || FMath::Abs(Point.X - Middle.X) > Reach.X || FMath::Abs(Point.Y - Middle.Y) > Reach.Y)
+    {
+        // Off screen: slide to the edge in the direction to turn.
+        FVector2D Way = bProjected ? Point - Middle : FVector2D(Seen.Y, -Seen.Z);
+        if (Way.IsNearlyZero()) { Way = FVector2D(0, 1); }
+        Point = Middle + Way * FMath::Min(Reach.X / FMath::Max(1.0, FMath::Abs(Way.X)), Reach.Y / FMath::Max(1.0, FMath::Abs(Way.Y)));
+    }
+    const float Beat = FMath::Frac(Now * 1.4f);
+    DrawRing(Point, (10.f + 20.f * Beat) * Scale, 2.f * Scale, Color.CopyWithNewOpacity(1.f - Beat));
+    DrawRing(Point, 9.f * Scale, 4.f * Scale, Color);
+    float LabelW = 0.f, LabelH = 0.f;
+    const FString Full = FString::Printf(TEXT("%s  %dm"), *Label, FMath::Max(1, FMath::RoundToInt32(FVector::Distance(Place, Eye) / 100.0)));
+    GetTextSize(Full, LabelW, LabelH, GEngine->GetMediumFont(), 0.95f * Scale);
+    DrawRect(Ink, Point.X - LabelW * 0.5f - 8 * Scale, Point.Y + 17 * Scale, LabelW + 16 * Scale, LabelH + 6 * Scale);
+    Text(Full, Point.X - LabelW * 0.5f, Point.Y + 20 * Scale, 0.95f, Color);
+}
+
+void AHouseHUD::DrawChaos(const AHouseGameState& State, const float Now)
+{
+    const UHouseChaosEventComponent* Chaos = State.GetChaos();
+    const EHouseChaosEvent Event = Chaos->GetActiveEvent();
+    const AHouseSeeker* Mom = Cast<AHouseSeeker>(PlayerOwner->GetPawn());
+    const float Margin = 26 * Scale;
+    const float ChipY = Margin + 96 * Scale;
+
+    // A chip under the round clock for as long as something is going on.
+    if (Event != EHouseChaosEvent::None || Chaos->IsOverdrive())
+    {
+        const bool bEvent = Event != EHouseChaosEvent::None;
+        const FLinearColor Accent = UHouseChaosEventComponent::GetAccent(Event);
+        const float Total = bEvent ? HouseChaosTuning::GetEventSeconds(Event) : HouseChaosTuning::OverdriveSeconds;
+        const float Left = bEvent ? Chaos->GetEventSecondsLeft() : static_cast<float>(State.GetSecondsLeft());
+        const float Pulse = 0.75f + 0.25f * FMath::Sin(Now * (bEvent ? 5.f : 9.f));
+        DrawRect(Ink, Margin, ChipY, 290 * Scale, 34 * Scale);
+        DrawRect(Accent.CopyWithNewOpacity(Pulse), Margin, ChipY, 4 * Scale, 34 * Scale);
+        Text(bEvent ? FString::Printf(TEXT("%s  %ds"), UHouseChaosEventComponent::GetTitle(Event), FMath::CeilToInt(Left)) : FString(TEXT("BEDTIME OVERDRIVE!")),
+            Margin + 13 * Scale, ChipY + 6 * Scale, .95f, Accent);
+        DrawRect(Accent, Margin + 4 * Scale, ChipY + 31 * Scale, 286 * Scale * FMath::Clamp(Left / Total, 0.f, 1.f), 3 * Scale);
+    }
+
+    for (const AHouseEventPickup* Pickup : UHouseWorldRegistry::Get<AHouseEventPickup>(GetWorld()))
+    {
+        if (Pickup->IsAvailable() && Pickup->ShowsWaypoint())
+        {
+            const bool bPhone = Pickup->IsA<AHouseEventPhone>();
+            DrawWaypoint(Pickup->GetInteractPoint() + FVector(0, 0, 45), bPhone ? TEXT("RING RING!") : TEXT("CANDY"),
+                UHouseChaosEventComponent::GetAccent(bPhone ? EHouseChaosEvent::PhoneCall : EHouseChaosEvent::CandyDelivery), Now);
+        }
+    }
+
+    if (Mom && Now < Mom->SonarUntil)
+    {
+        const FLinearColor Sonar(0.35f, 1.f, 0.65f);
+        const float Age = HouseChaosTuning::SonarSeconds - static_cast<float>(Mom->SonarUntil - Now);
+        const FVector2D Middle(Canvas->ClipX * 0.5f, Canvas->ClipY * 0.5f);
+        for (int32 Wave = 0; Wave < 3; ++Wave)
+        {
+            const float Alpha = FMath::Frac(Age * 0.8f + Wave / 3.f);
+            DrawRing(Middle, (40.f + 330.f * Alpha) * Scale, 2.5f * Scale, Sonar.CopyWithNewOpacity(0.45f * (1.f - Alpha)));
+        }
+        Center(TEXT("NEAREST KID IS IN THE"), Canvas->ClipY * 0.5f - 138 * Scale, 1.0f, Cream);
+        Center(Mom->SonarRoom, Canvas->ClipY * 0.5f - 112 * Scale, 1.6f, Sonar);
+        DrawWaypoint(Mom->SonarCenter, Mom->SonarRoom, Sonar, Now);
+    }
+}
+
+void AHouseHUD::DrawBoost(const AHouseHider& Kid, const float Now)
+{
+    const float Boost = Kid.GetSpeedBoostRemaining();
+    const float Crash = Kid.GetSugarCrashRemaining();
+    if (Boost <= 0.f && Crash <= 0.f)
+    {
+        return;
+    }
+    const bool bSugar = Kid.SpeedBoost.Kind == EHouseBoost::SugarRush;
+    const bool bCrash = Boost <= 0.f;
+    const FLinearColor Accent = bCrash ? FLinearColor(0.62f, 0.66f, 0.80f)
+        : UHouseChaosEventComponent::GetAccent(bSugar ? EHouseChaosEvent::CandyDelivery : EHouseChaosEvent::PhoneCall);
+    // Jittery on sugar, seasick after it.
+    const float Wobble = (bCrash ? FMath::Sin(Now * 4.f) * 3.f : FMath::Sin(Now * 18.f) * 2.f) * Scale;
+    const float Y = Canvas->ClipY * 0.5f + 92 * Scale;
+    const float Plate = 230 * Scale;
+    DrawRect(Ink, (Canvas->ClipX - Plate) * 0.5f, Y - 7 * Scale, Plate, 52 * Scale);
+    Center(bCrash ? TEXT("SUGAR CRASH...") : bSugar ? TEXT("SUGAR RUSH!") : TEXT("PRANKED! RUN!"), Y + Wobble, 1.45f, Accent);
+    const float Width = 190 * Scale;
+    const float Left = bCrash ? Crash / HouseSlapstickTuning::SugarCrashSeconds : Boost / HouseChaosTuning::GetBoostSeconds(Kid.SpeedBoost.Kind);
+    DrawRect(Ink, (Canvas->ClipX - Width) * 0.5f, Y + 34 * Scale, Width, 6 * Scale);
+    DrawRect(Accent, (Canvas->ClipX - Width) * 0.5f, Y + 34 * Scale, Width * Left, 6 * Scale);
+}
+
+void AHouseHUD::DrawBamboozled(const AHouseSeeker& Mom, const float Now)
+{
+    const float Left = static_cast<float>(Mom.BamboozledUntil - Now);
+    if (Left <= 0.f)
+    {
+        return;
+    }
+    const float Age = HouseSlapstickTuning::BamboozledSeconds - Left;
+    // Springs up out of the feathers, then floats away.
+    const float Pop = 1.f + 0.9f * FMath::Exp(-Age * 7.f) * FMath::Cos(Age * 20.f);
+    const float Alpha = FMath::Clamp(Age / 0.06f, 0.f, 1.f) * FMath::Clamp(Left / 0.6f, 0.f, 1.f);
+    const float Size = 2.5f * FMath::Max(0.1f, Pop);
+    const FString Word = TEXT("BAMBOOZLED!");
+    float W = 0.f, H = 0.f;
+    GetTextSize(Word, W, H, GEngine->GetMediumFont(), Size * Scale);
+    FVector2D Place(Canvas->ClipX * 0.5f, Canvas->ClipY * 0.36f);
+    FVector2D Seen;
+    if (PlayerOwner->ProjectWorldLocationToScreen(Mom.BamboozledAt + FVector(0, 0, 26.f * Age), Seen))
+    {
+        // Over the pillow, but always whole and clear of the round clock.
+        const float SideRoom = FMath::Min(W * 0.5f + 12 * Scale, static_cast<float>(Canvas->ClipX) * 0.5f);
+        Place.X = FMath::Clamp(Seen.X, static_cast<double>(SideRoom), Canvas->ClipX - static_cast<double>(SideRoom));
+        Place.Y = FMath::Clamp(Seen.Y, Canvas->ClipY * 0.24, Canvas->ClipY * 0.42);
+    }
+    const float X = static_cast<float>(Place.X) - W * 0.5f + FMath::Sin(Now * 13.f) * 4.f * Scale;
+    const float Y = static_cast<float>(Place.Y) - H * 0.5f;
+    for (const FVector2D& Edge : {FVector2D(-3, 0), FVector2D(3, 0), FVector2D(0, -3), FVector2D(0, 4)})
+    {
+        Text(Word, X + Edge.X * Scale, Y + Edge.Y * Scale, Size, FLinearColor(0.08f, 0.02f, 0.12f, Alpha));
+    }
+    Text(Word, X, Y, Size, FMath::Lerp(Yellow, FLinearColor(1.f, 0.35f, 0.6f), 0.5f + 0.5f * FMath::Sin(Now * 10.f)).CopyWithNewOpacity(Alpha));
 }
 
 void AHouseHUD::DrawHider(AHouseHider* Hider)
@@ -1136,6 +1306,10 @@ void AHouseHUD::DrawSeeker(AHouseSeeker* Seeker, double ServerNow)
     if (Seeker->IsStinkSlowed())
     {
         DrawStinkStagger(*Seeker, ServerNow, Now);
+    }
+    if (Seeker->IsLegoHopping(ServerNow))
+    {
+        DrawLegoHop(*Seeker, ServerNow, Now);
     }
 
     if (Seeker->StunnedUntil > ServerNow)
@@ -1287,7 +1461,53 @@ void AHouseHUD::DrawStinkStagger(const AHouseSeeker& Seeker, const double Server
     }
     DrawRect(FLinearColor(0.35f, 0.75f, 0.12f, 0.07f * Strength), 0, 0, W, H);
 
-    const FString Callout = TEXT("EWW! STINK CLOUD!");
+    // Stepping on a Lego shouts louder.
+    if (!Seeker.IsLegoHopping(ServerNow))
+    {
+        DrawStaggerCallout(TEXT("EWW! STINK CLOUD!"), FLinearColor(0.66f, 1.f, 0.26f), Elapsed, Strength, Now, Seeker.IsStinkFumbling(ServerNow));
+    }
+}
+
+void AHouseHUD::DrawLegoHop(const AHouseSeeker& Seeker, const double ServerNow, const float Now)
+{
+    const float Left = static_cast<float>(Seeker.LegoHopUntil - ServerNow);
+    const float Elapsed = HouseMischiefTuning::LegoHopSeconds - Left;
+    const float Strength = FMath::Clamp(Elapsed / 0.08f, 0.f, 1.f) * FMath::Clamp(Left / 0.35f, 0.f, 1.f);
+    if (Strength <= 0.f || !Canvas)
+    {
+        return;
+    }
+    const float W = Canvas->ClipX;
+    const float H = Canvas->ClipY;
+    DrawRect(FLinearColor(1.f, 0.12f, 0.05f, 0.34f * FMath::Clamp(1.f - Elapsed / 0.35f, 0.f, 1.f)), 0, 0, W, H);
+    static const FLinearColor Colors[] = {
+        FLinearColor(0.91f, 0.15f, 0.15f), FLinearColor(0.12f, 0.42f, 0.92f), FLinearColor(1.f, 0.80f, 0.10f), FLinearColor(0.12f, 0.68f, 0.30f)};
+    // Bricks pop up from the bottom corners and tumble back down, clear of the crosshair.
+    for (int32 Index = 0; Index < 18; ++Index)
+    {
+        const float Side = Index % 2 ? 1.f : -1.f;
+        const float Spread = FMath::Frac(Index * 0.618f);
+        const float Age = Elapsed * 1.25f - 0.03f * Index;
+        if (Age <= 0.f) { continue; }
+        const float X = W * 0.5f + Side * W * (0.46f - 0.20f * Spread * Age);
+        const float Y = H * (1.02f - (1.15f + 0.45f * Spread) * Age + 0.95f * Age * Age);
+        const float BrickW = (34.f + 16.f * Spread) * Scale;
+        const float BrickH = 19.f * Scale;
+        const FLinearColor Color = Colors[Index % UE_ARRAY_COUNT(Colors)].CopyWithNewOpacity(Strength);
+        for (int32 Stud = 0; Stud < 3; ++Stud)
+        {
+            DrawRect((Color * 1.15f).CopyWithNewOpacity(Strength), X + BrickW * (0.1f + 0.3f * Stud), Y - 5.f * Scale, BrickW * 0.2f, 6.f * Scale);
+        }
+        DrawRect(Color, X, Y, BrickW, BrickH);
+    }
+    DrawStaggerCallout(TEXT("STEPPED ON A LEGO!"), Yellow, Elapsed, Strength, Now, Seeker.IsLegoFumbling(ServerNow));
+}
+
+void AHouseHUD::DrawStaggerCallout(const FString& Callout, const FLinearColor& Color, const float Elapsed, const float Strength,
+    const float Now, const bool bFumbling)
+{
+    const float W = Canvas->ClipX;
+    const float H = Canvas->ClipY;
     const float CalloutScale = (1.55f + 0.12f * FMath::Clamp(1.f - Elapsed / 0.25f, 0.f, 1.f)) * Scale;
     float CalloutW = 0.f, CalloutH = 0.f;
     GetTextSize(Callout, CalloutW, CalloutH, GEngine->GetMediumFont(), CalloutScale);
@@ -1295,9 +1515,9 @@ void AHouseHUD::DrawStinkStagger(const AHouseSeeker& Seeker, const double Server
     const float Sway = FMath::Sin(Now * 7.f) * 6.f * Scale;
     const float TextY = H * 0.5f - 96.f * Scale + Bob;
     Text(Callout, (W - CalloutW) * 0.5f + Sway + 2.f * Scale, TextY + 2.f * Scale, CalloutScale / Scale,
-        FLinearColor(0.02f, 0.06f, 0.f, 0.8f * Strength));
-    Text(Callout, (W - CalloutW) * 0.5f + Sway, TextY, CalloutScale / Scale, FLinearColor(0.66f, 1.f, 0.26f, Strength));
-    if (Seeker.IsStinkFumbling(ServerNow))
+        FLinearColor(0.03f, 0.04f, 0.02f, 0.8f * Strength));
+    Text(Callout, (W - CalloutW) * 0.5f + Sway, TextY, CalloutScale / Scale, Color.CopyWithNewOpacity(Strength));
+    if (bFumbling)
     {
         const FString Fumble = TEXT("SLIPPER FUMBLED!");
         float FumbleW = 0.f, FumbleH = 0.f;

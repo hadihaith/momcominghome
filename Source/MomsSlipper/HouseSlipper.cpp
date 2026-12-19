@@ -1,6 +1,9 @@
 #include "HouseSlipper.h"
+#include "HouseChaosEvents.h"
+#include "HouseSlapstick.h"
 #include "Components/AudioComponent.h"
 #include "Components/SphereComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Pawn.h"
@@ -68,6 +71,8 @@ AHouseSlipper::AHouseSlipper()
 
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> TrailMatAsset(TEXT("/Game/House/Materials/M_Yellow"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> SparkMatAsset(TEXT("/Game/House/Materials/M_SkinSolid"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> FireMatAsset(TEXT("/Game/House/Materials/M_HouseGlow"));
+    FireMaterial = FireMatAsset.Object;
     TrailMaterial = TrailMatAsset.Object;
     SparkMaterial = SparkMatAsset.Object;
 
@@ -173,6 +178,48 @@ void AHouseSlipper::BeginPlay()
     else
     {
         ApplyHandVisibility();
+    }
+}
+
+void AHouseSlipper::SetFiery(const bool bFiery)
+{
+    if (GetNetMode() == NM_DedicatedServer || (!bFiery && !bIsFiery))
+    {
+        return;
+    }
+    if (bFiery && !FirePaint && FireMaterial)
+    {
+        FirePaint = UMaterialInstanceDynamic::Create(FireMaterial, this);
+        FirePaint->SetVectorParameterValue(TEXT("Color"), FLinearColor(1.f, 0.42f, 0.05f));
+        FirePaint->SetScalarParameterValue(TEXT("ClothOnly"), 0.f);
+        FireLight = NewObject<UPointLightComponent>(this, TEXT("FireLight"));
+        FireLight->SetupAttachment(Sole);
+        FireLight->SetIntensityUnits(ELightUnits::Lumens);
+        FireLight->SetLightColor(FLinearColor(1.f, 0.45f, 0.1f));
+        FireLight->SetAttenuationRadius(260.f);
+        FireLight->SetCastShadows(false);
+        FireLight->RegisterComponent();
+    }
+    if (bFiery != bIsFiery)
+    {
+        bIsFiery = bFiery;
+        for (UStaticMeshComponent* Part : {Sole.Get(), Strap.Get()})
+        {
+            Part->SetOverlayMaterial(bFiery ? FirePaint.Get() : nullptr);
+        }
+        for (UStaticMeshComponent* Bead : TrailBeads)
+        {
+            Bead->SetOverlayMaterial(bFiery ? FirePaint.Get() : nullptr);
+        }
+    }
+    if (FirePaint)
+    {
+        // Subtle in the hand, brighter in the air.
+        const float Time = GetWorld()->GetTimeSeconds();
+        const float Flame = 0.8f + 0.14f * FMath::Sin(Time * 11.f) + 0.06f * FMath::Sin(Time * 27.f);
+        FirePaint->SetScalarParameterValue(TEXT("Strength"), Flame * (bInFlight ? 1.6f : 0.8f));
+        FireLight->SetIntensity(Flame * (bInFlight ? 260.f : 70.f));
+        FireLight->SetVisibility(bIsFiery && Sole->IsVisible());
     }
 }
 
@@ -556,7 +603,10 @@ void AHouseSlipper::Throw(const FVector& Direction, float ChargeAlpha, const FVe
     MulticastSlipperEvent(0, GetActorLocation(), FVector::UpVector);
     FlushNetDormancy();
     ForceNetUpdate();
-    GetWorldTimerManager().SetTimer(ReturnTimer, this, &ThisClass::OnFlightExpired, FlightLimit);
+    // A miss costs the wait for it to come back, so Bedtime Overdrive shortens that too.
+    const UHouseChaosEventComponent* Chaos = UHouseChaosEventComponent::Get(GetWorld());
+    GetWorldTimerManager().SetTimer(ReturnTimer, this, &ThisClass::OnFlightExpired,
+        FlightLimit * (Chaos && Chaos->IsOverdrive() ? HouseChaosTuning::OverdriveSlipperCooldown : 1.f));
 }
 
 void AHouseSlipper::OnBounced(const FHitResult& ImpactResult, const FVector& ImpactVelocity)
@@ -619,7 +669,7 @@ void AHouseSlipper::HandleImpact(const FHitResult& Hit, const FVector& ImpactVel
 
     if (AHouseSpot* Spot = Cast<AHouseSpot>(Hit.GetActor()))
     {
-        if (bLethal && Spot->HandleSlipperImpact(ImpactLoc))
+        if (bLethal && Spot->HandleSlipperImpact(ImpactLoc, Seeker))
         {
             bCaughtTargetThisThrow = true;
             MulticastSlipperEvent(2, ImpactLoc, ImpactNorm);
@@ -635,6 +685,12 @@ void AHouseSlipper::HandleImpact(const FHitResult& Hit, const FVector& ImpactVel
         {
             Seeker->NotifySlipperOutcome(EHouseSlipperImpact::SpotEmpty);
         }
+    }
+    else if (AHouseDecoy* Decoy = Cast<AHouseDecoy>(Hit.GetActor()))
+    {
+        // Only a pillow, so it counts as a miss like any furniture.
+        Decoy->Pop(Seeker);
+        MulticastSlipperEvent(3, ImpactLoc, ImpactNorm);
     }
     else if (AHouseProp* Prop = Cast<AHouseProp>(Hit.GetActor()))
     {

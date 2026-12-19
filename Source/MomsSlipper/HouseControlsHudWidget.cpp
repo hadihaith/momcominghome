@@ -2,10 +2,12 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "HouseCage.h"
+#include "HouseChaosEvents.h"
 #include "HouseGameState.h"
 #include "HouseHUD.h"
 #include "HouseHider.h"
 #include "HouseKeycapWidget.h"
+#include "HouseMischief.h"
 #include "HouseProp.h"
 #include "HouseSeeker.h"
 #include "HouseSlipper.h"
@@ -136,7 +138,10 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildPromptZone()
                             {
                                 return (Snap.Prompt == EPromptType::HideSpot || Snap.Prompt == EPromptType::ExitSpot ||
                                         Snap.Prompt == EPromptType::HideOrYeet || Snap.Prompt == EPromptType::CarryBaby ||
-                                        Snap.Prompt == EPromptType::DepositBaby || Snap.Prompt == EPromptType::CheckSpot)
+                                        Snap.Prompt == EPromptType::DepositBaby || Snap.Prompt == EPromptType::CheckSpot ||
+                                        Snap.Prompt == EPromptType::TakeLegos || Snap.Prompt == EPromptType::TurnOn ||
+                                        Snap.Prompt == EPromptType::TurnOff || Snap.Prompt == EPromptType::UsePickup ||
+                                        Snap.Prompt == EPromptType::AnswerPhone)
                                     ? EVisibility::Visible : EVisibility::Collapsed;
                             })
                             + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 9, 0)
@@ -161,6 +166,16 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildPromptZone()
                                             return FText::FromString(TEXT("CARRY BABY"));
                                         case EPromptType::DepositBaby:
                                             return FText::FromString(FString::Printf(TEXT("PUT IN PLAYPEN  (%ds)"), Snap.CarrySecondsLeft));
+                                        case EPromptType::TakeLegos:
+                                            return FText::FromString(TEXT("GRAB LEGO BUCKET"));
+                                        case EPromptType::TurnOn:
+                                            return FText::FromString(FString::Printf(TEXT("TURN ON  •  %s"), *Snap.ApplianceName.ToUpper()));
+                                        case EPromptType::TurnOff:
+                                            return FText::FromString(FString::Printf(TEXT("TURN OFF  •  %s"), *Snap.ApplianceName.ToUpper()));
+                                        case EPromptType::UsePickup:
+                                            return FText::FromString(Snap.ApplianceName);
+                                        case EPromptType::AnswerPhone:
+                                            return FText::FromString(TEXT("ANSWER THE PHONE"));
                                         case EPromptType::CheckSpot:
                                             return Snap.SpotName.IsEmpty()
                                                 ? FText::FromString(TEXT("CHECK"))
@@ -323,8 +338,9 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
         // while carried and vanishes the moment the kid is deposited, dropped or freed.
         const bool bFartTile = FCString::Strcmp(KeyText, TEXT("X")) == 0;
         const bool bCryTile = MouseBtn == EHouseMouseButton::Left;
+        const bool bLegoTile = FCString::Strcmp(KeyText, TEXT("G")) == 0;
         return SNew(SHorizontalBox)
-            .Visibility_Lambda([this, bFartTile, bCryTile]
+            .Visibility_Lambda([this, bFartTile, bCryTile, bLegoTile]
             {
                 if (Snap.bMom)
                 {
@@ -333,6 +349,10 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
                 if (bCryTile)
                 {
                     return Snap.bCarried ? EVisibility::Visible : EVisibility::Collapsed;
+                }
+                if (bLegoTile && !Snap.bHasLegos)
+                {
+                    return EVisibility::Collapsed;
                 }
                 return (Snap.bCarried && !bFartTile) ? EVisibility::Collapsed : EVisibility::Visible;
             })
@@ -463,6 +483,18 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
                         ]
                         + SHorizontalBox::Slot().AutoWidth()
                         [
+                            DockTile(TEXT("G"), EHouseMouseButton::None,
+                                FText::FromString(TEXT("SPILL LEGO")),
+                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
+                                {
+                                    return Snap.bCanDropLegos ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Muted;
+                                }),
+                                TAttribute<bool>::CreateLambda([this] { return Snap.bKeyGDown; }),
+                                TAttribute<bool>::CreateLambda([this] { return !Snap.bCanDropLegos; }),
+                                ZeroFloat, ZeroFloat)
+                        ]
+                        + SHorizontalBox::Slot().AutoWidth()
+                        [
                             DockTile(TEXT("X"), EHouseMouseButton::None,
                                 FText::FromString(TEXT("FART")),
                                 TAttribute<EHouseKeycapStyle>::CreateLambda([this]
@@ -528,6 +560,14 @@ TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
                                     if (Snap.bMomCarrying)
                                     {
                                         return FText::FromString(TEXT("DEPOSIT"));
+                                    }
+                                    if (Snap.Prompt == EPromptType::TurnOff)
+                                    {
+                                        return FText::FromString(TEXT("TURN OFF"));
+                                    }
+                                    if (Snap.Prompt == EPromptType::AnswerPhone)
+                                    {
+                                        return FText::FromString(TEXT("ANSWER"));
                                     }
                                     return FText::FromString(Snap.bMomCanCheckSpot ? TEXT("CHECK") : TEXT("CARRY"));
                                 }),
@@ -609,6 +649,9 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
         NearbyProp.Reset();
         NearbySpot.Reset();
         NearbyMomSpot.Reset();
+        NearbyMischief.Reset();
+        NearbyNoise.Reset();
+        NearbyPhone.Reset();
         bNearbyMantle = false;
         bNearbyPlaypen = false;
         bNearbyDownedKid = false;
@@ -656,6 +699,8 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
         Snap.bCanJump = !Snap.bIsHiding && Hider->CanJump();
         Snap.bIsCrouched = Hider->bIsCrouched;
         Snap.bIsRagdoll = Hider->bRagdoll;
+        Snap.bHasLegos = Hider->bHasLegos;
+        Snap.bCanDropLegos = Hider->CanDropLegos();
         Snap.RollCooldownRemaining = Hider->GetDodgeRollCooldownRemaining();
         Snap.RollCooldownRatio = FMath::Clamp(Snap.RollCooldownRemaining / HouseMovementTuning::DodgeRollCooldown, 0.f, 1.f);
         Snap.RagdollCooldownRemaining = Hider->GetRagdollCooldownRemaining();
@@ -667,6 +712,7 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
         {
             bNearbyMantle = Hider->CanMantleNow();
             NearbySpot = Hider->FindNearbySpot();
+            NearbyMischief = Hider->FindNearbyMischief();
             if (Snap.bYeetAvailablePhase)
             {
                 NearbyProp = Hider->FindNearbyProp();
@@ -703,7 +749,20 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
         else
         {
             const AHouseSpot* Spot = NearbySpot.Get();
-            if (Spot && Prop)
+            if (const AActor* Mischief = NearbyMischief.Get())
+            {
+                // Already the closest thing E can reach.
+                const AHouseAppliance* Appliance = Cast<AHouseAppliance>(Mischief);
+                const AHouseEventPickup* Pickup = Cast<AHouseEventPickup>(Mischief);
+                Snap.ApplianceName = Appliance ? Appliance->ApplianceName : Pickup ? FString(Pickup->GetKidPrompt()) : FString();
+                Snap.Prompt = Appliance ? EPromptType::TurnOn : Pickup ? EPromptType::UsePickup : EPromptType::TakeLegos;
+            }
+            else if (Hider->CanPlaceDecoy())
+            {
+                Snap.ApplianceName = Spot ? TEXT("PLACE DECOY  •  ") + Spot->SpotName.ToUpper() : FString(TEXT("PLACE DECOY"));
+                Snap.Prompt = EPromptType::UsePickup;
+            }
+            else if (Spot && Prop)
             {
                 Snap.SpotName = Spot->SpotName;
                 Snap.PropName = Prop->PropName;
@@ -749,6 +808,10 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
             bNearbyDownedKid = !Snap.bMomCarrying && !Snap.bMomStunned && !Snap.bMomCheckingSpot && Seeker->FindDownedKid();
             NearbyMomSpot = (!Snap.bMomCarrying && !Snap.bMomStunned && !Snap.bMomCheckingSpot && !bNearbyDownedKid)
                 ? Seeker->FindNearbySpot() : nullptr;
+            NearbyNoise = (!Snap.bMomCarrying && !Snap.bMomStunned && !Snap.bMomCheckingSpot && !bNearbyDownedKid)
+                ? Seeker->FindNoisyAppliance() : nullptr;
+            NearbyPhone = (!Snap.bMomCarrying && !Snap.bMomStunned && !Snap.bMomCheckingSpot && !bNearbyDownedKid)
+                ? Seeker->FindRingingPhone() : nullptr;
             bWasCarrying = Snap.bMomCarrying;
         }
         if (Seeker->CarriedKid)
@@ -761,6 +824,17 @@ void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const doub
         {
             Snap.bMomCanInteract = true;
             Snap.Prompt = EPromptType::CarryBaby;
+        }
+        else if (const AHouseEventPhone* Phone = NearbyPhone.Get(); !Snap.bMomStunned && !Snap.bMomCheckingSpot && Phone && Phone->IsAvailable())
+        {
+            Snap.bMomCanInteract = true;
+            Snap.Prompt = EPromptType::AnswerPhone;
+        }
+        else if (const AHouseAppliance* Noise = NearbyNoise.Get(); !Snap.bMomStunned && !Snap.bMomCheckingSpot && Noise && Noise->IsRunning())
+        {
+            Snap.bMomCanInteract = true;
+            Snap.ApplianceName = Noise->ApplianceName;
+            Snap.Prompt = EPromptType::TurnOff;
         }
         else if (const AHouseSpot* Spot = NearbyMomSpot.Get(); !Snap.bMomStunned && !Snap.bMomCheckingSpot && Spot)
         {

@@ -133,6 +133,7 @@ namespace
 void SHouseRoundEndWidget::InitStyles()
 {
     DrawerBrush = VicBox(VicInk.CopyWithNewOpacity(.84f), VicLine, 3.f);
+    ColorDotBrush = VicBox(FLinearColor::White, FLinearColor::Transparent, 6.f);
     CardBrush = VicBox(FLinearColor(.05f, .06f, .085f, .88f), VicLine, 3.f);
     RuleBrush = FSlateColorBrush(VicLine);
 
@@ -776,8 +777,8 @@ void SHouseRoundEndWidget::RebuildRoster()
     FString Key;
     for (const FHousePlayerSummary& Row : Game->Round.RosterSummary)
     {
-        Key += FString::Printf(TEXT("|%d:%s:%d:%d:%d:%d:%d:%d:%d"),
-            Row.PlayerId, *Row.PlayerName, static_cast<int32>(Row.Role), Row.bDetained ? 1 : 0,
+        Key += FString::Printf(TEXT("|%d:%s:%d:%d:%d:%d:%d:%d:%d:%d"),
+            Row.PlayerId, *Row.PlayerName, Row.ColorIndex, static_cast<int32>(Row.Role), Row.bDetained ? 1 : 0,
             Row.SlipperBonks, Row.KidsRescued, Row.PropsYeeted, Row.SneezesSuppressed, Row.SecondsSurvived);
     }
     if (Key == CachedRosterKey)
@@ -839,6 +840,12 @@ void SHouseRoundEndWidget::RebuildRoster()
                         .Font(VicFont(12, true, false, 90))
                         .ColorAndOpacity(RoleColor)
                     ]
+                ]
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 7, 0)
+                [
+                    // The kid's outfit colour, as in the lobby roster.
+                    SNew(SBox).WidthOverride(12.f).HeightOverride(12.f).Visibility(bKid ? EVisibility::HitTestInvisible : EVisibility::Hidden)
+                    [SNew(SImage).Image(&ColorDotBrush).ColorAndOpacity(HouseKidColors::Get(Row.ColorIndex))]
                 ]
                 + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
                 [
@@ -1009,6 +1016,14 @@ FReply SHouseRoundEndWidget::OnPreviewKeyDown(const FGeometry& Geometry, const F
     }
 
     const FKey Key = Event.GetKey();
+    if (const EHouseEmote Emote = AHouseController::EmoteForKey(Key); Emote != EHouseEmote::None)
+    {
+        if (AHouseController* Player = Controller(); Player && !Event.IsRepeat())
+        {
+            Player->RequestEmote(Emote);
+        }
+        return FReply::Handled();
+    }
     if (Key == EKeys::Escape || Key == EKeys::Gamepad_FaceButton_Right)
     {
         if (AHouseController* Player = Controller())

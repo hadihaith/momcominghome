@@ -7,9 +7,10 @@ import unreal as ue
 from expand_house_map import _compute_placement_transform
 
 CAGE_LOCATION = (-1690, 740, 0)
-CAMERA_LOCATION = (-465, -1070, 249)
-CAMERA_TARGET = (-576, 750, 65)
-CAMERA_FOV = 64.0
+# Close enough to read the faces in AHouseLobbyStage, with the sofa, coffee table and playpen right of the menu.
+CAMERA_LOCATION = (-700, -620, 215)
+CAMERA_TARGET = (-825, 573, 68)
+CAMERA_FOV = 70.0
 SOFA_SPOT = (-1050, 390, 57)
 
 CUTE = "/Game/Cute_Furniture_Free/Static_Meshes"
@@ -391,7 +392,8 @@ def apply(actors, assets):
         component.set_mobility(ue.ComponentMobility.MOVABLE)
         component.set_editor_property("intensity_units", ue.LightUnits.LUMENS)
         component.set_editor_property("cast_shadows", False)
-        component.set_editor_property("light_color", ue.Color(*color))
+        # By name: ue.Color takes its positional arguments blue first.
+        component.set_editor_property("light_color", ue.Color(r=color[0], g=color[1], b=color[2], a=255))
         component.set_attenuation_radius(radius)
         component.set_intensity(intensity)
     light = relocate("Playpen warm accent", ue.SpotLight, (-1570, 640, 494))

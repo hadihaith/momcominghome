@@ -416,6 +416,15 @@ void UHouseSpotAnimatorComponent::SetVoiceActive(bool bTalking)
     }
 }
 
+void UHouseSpotAnimatorComponent::SetVoiceLevel(const float Level)
+{
+    VoiceLevel = FMath::Clamp(Level, 0.f, 1.f);
+    if (VoiceLevel > 0.02f && GetNetMode() != NM_DedicatedServer)
+    {
+        SetComponentTickEnabled(true);
+    }
+}
+
 void UHouseSpotAnimatorComponent::TriggerLegacyShake(float Intensity, float Duration)
 {
     if (GetNetMode() == NM_DedicatedServer)
@@ -440,6 +449,7 @@ void UHouseSpotAnimatorComponent::ResetVisuals()
     RattleEnergy = 0.f;
     RattleElapsed = 0.f;
     VoiceVibAlpha = 0.f;
+    VoiceLevel = 0.f;
     bVoiceTalking = false;
     DustRemaining = 0.f;
 
@@ -532,10 +542,14 @@ void UHouseSpotAnimatorComponent::UpdatePanelTransform(float DeltaTime)
     OpenAlpha = FMath::Clamp(OpenAlpha + OpenVelocity * DeltaTime, -0.15f, 1.38f);
 
     BreathPhase += DeltaTime * (CurrentState == EHidingSpotState::Occupied ? 2.4f : 1.0f);
-    VoiceVibAlpha = FMath::FInterpTo(VoiceVibAlpha, bVoiceTalking && CurrentState == EHidingSpotState::Occupied ? 1.f : 0.f, DeltaTime, 12.f);
+    // Holding V gives the door a faint tremble everyone can spot; the voice itself does the real shaking.
+    // Ask the spot itself: CurrentState only changes with events, and settling into a spot is not one.
+    const bool bOccupied = OwnerSpot.IsValid() && OwnerSpot->GetSpotState() == EHidingSpotState::Occupied;
+    const float VoiceShake = bOccupied ? FMath::Max(bVoiceTalking ? 0.18f : 0.f, VoiceLevel) : 0.f;
+    VoiceVibAlpha = FMath::FInterpTo(VoiceVibAlpha, VoiceShake, DeltaTime, 20.f);
 
     const float RattleOsc = RattleEnergy > 0.01f ? FMath::Sin(RattleElapsed * 46.f) * RattleEnergy : 0.f;
-    const float VoiceOsc = VoiceVibAlpha > 0.01f ? FMath::Sin(BreathPhase * 22.f) * VoiceVibAlpha * 1.6f : 0.f;
+    const float VoiceOsc = VoiceVibAlpha > 0.01f ? FMath::Sin(BreathPhase * 22.f) * VoiceVibAlpha * 2.2f : 0.f;
 
     const AHouseGameState* GameState = GetWorld() ? GetWorld()->GetGameState<AHouseGameState>() : nullptr;
     const bool bInLobby = !GameState || GameState->Round.Phase == EHousePhase::Lobby;

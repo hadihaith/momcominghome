@@ -4,6 +4,7 @@
 #include "HouseTypes.h"
 #include "HouseSpot.generated.h"
 
+class AHouseDecoy;
 class AHouseHider;
 class AHouseSeeker;
 class UBoxComponent;
@@ -28,6 +29,10 @@ struct FHouseSpotRepState
 
     UPROPERTY(BlueprintReadOnly)
     TObjectPtr<AHouseSeeker> CheckingSeeker;
+
+    /** A pillow tucked in where a kid would be. Only ever in an otherwise empty spot. */
+    UPROPERTY()
+    TObjectPtr<AHouseDecoy> Decoy;
 
     UPROPERTY(BlueprintReadOnly)
     int32 EventId = 0;
@@ -86,6 +91,11 @@ public:
     EHidingSpotArchetype GetResolvedArchetype() const;
 
     void SetOccupant(AHouseHider* Hider);
+    AHouseDecoy* GetDecoy() const { return RepState.Decoy.Get(); }
+    /** Server: tucks a decoy in, or takes it out with null. */
+    void SetDecoy(AHouseDecoy* Decoy);
+    /** Server: the spot shuffles as if someone were in it. */
+    void RustleDecoy();
     bool CanEnter(const AHouseHider& Hider) const;
     bool CanManualCheck(const AHouseSeeker& Seeker) const;
     bool BeginEnter(AHouseHider& Hider);
@@ -93,7 +103,7 @@ public:
     bool BeginManualCheck(AHouseSeeker& Seeker);
     void FinishEnter(AHouseHider* Expected = nullptr);
     void FinishExit(AHouseHider* Expected = nullptr);
-    bool HandleSlipperImpact(const FVector& ImpactPoint);
+    bool HandleSlipperImpact(const FVector& ImpactPoint, AHouseSeeker* Thrower = nullptr);
     void NotifySneeze(bool bSuppressed);
     void NotifyRestlessTell();
     void NotifyFart();

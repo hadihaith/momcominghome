@@ -1,4 +1,5 @@
 #include "HouseLobbyWidget.h"
+#include "HouseChaosEvents.h"
 #include "AudioDevice.h"
 #include "Brushes/SlateColorBrush.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
@@ -17,6 +18,7 @@
 #include "HouseHUD.h"
 #include "HouseKeycapWidget.h"
 #include "HousePlayerState.h"
+#include "HouseSocialSettings.h"
 #include "InputCoreTypes.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Paths.h"
@@ -44,15 +46,17 @@
 
 namespace
 {
-    const FLinearColor LobbyCream(.96f, .90f, .78f);
-    const FLinearColor LobbyGold(.91f, .61f, .28f);
-    const FLinearColor LobbyMuted(.63f, .62f, .56f);
-    const FLinearColor LobbyMint(.48f, .77f, .66f);
-    const FLinearColor LobbyInk(.017f, .022f, .026f);
-    const FLinearColor LobbyLine(.48f, .38f, .24f, .52f);
+    // Late sun indoors, a plum evening outside.
+    const FLinearColor LobbyCream(1.f, .91f, .76f);
+    const FLinearColor LobbyGold(1.f, .64f, .16f);
+    const FLinearColor LobbyCoral(1.f, .24f, .12f);
+    const FLinearColor LobbyMuted(.74f, .62f, .66f);
+    const FLinearColor LobbyMint(.42f, .84f, .62f);
+    const FLinearColor LobbyInk(.042f, .014f, .060f);
+    const FLinearColor LobbyDusk(.030f, .018f, .095f);
+    const FLinearColor LobbyLine(.85f, .42f, .25f, .42f);
     constexpr float FrameRates[] = {0.f, 30.f, 60.f, 90.f, 120.f, 144.f, 165.f, 240.f};
     constexpr float ResolutionScales[] = {50.f, 60.f, 70.f, 75.f, 80.f, 85.f, 90.f, 100.f};
-    constexpr float PresetResolutionScales[] = {70.f, 80.f, 90.f, 100.f, 100.f};
 
     FText Text(const TCHAR* Value) { return FText::FromString(Value); }
     FSlateFontInfo Font(int32 Size, bool bStrong = false, bool bDisplay = false, int32 Tracking = 0)
@@ -83,15 +87,15 @@ namespace
 
     FSlateFontInfo HeroFont()
     {
-        FSlateFontInfo Face = Font(75, true, true, 12);
-        Face.OutlineSettings.OutlineSize = 1;
-        Face.OutlineSettings.OutlineColor = LobbyGold.CopyWithNewOpacity(.48f);
+        FSlateFontInfo Face = Font(69, true, true, 12);
+        Face.OutlineSettings.OutlineSize = 2;
+        Face.OutlineSettings.OutlineColor = LobbyInk;
         return Face;
     }
 
     FSlateRoundedBoxBrush Box(FLinearColor Fill, FLinearColor Outline = FLinearColor::Transparent)
     {
-        return FSlateRoundedBoxBrush(Fill, 2.f, Outline, 1.f);
+        return FSlateRoundedBoxBrush(Fill, 7.f, Outline, 1.f);
     }
 
     int32 WrapIndex(int32 Index, int32 Delta, int32 Count)
@@ -120,18 +124,60 @@ namespace
         {
             const FVector2f Size = Geometry.GetLocalSize();
             TArray<FSlateGradientStop> Across;
-            Across.Emplace(FVector2f(0, 0), LobbyInk.CopyWithNewOpacity(.94f));
-            Across.Emplace(FVector2f(Size.X * .17f, 0), LobbyInk.CopyWithNewOpacity(.82f));
-            Across.Emplace(FVector2f(Size.X * .35f, 0), LobbyInk.CopyWithNewOpacity(.46f));
-            Across.Emplace(FVector2f(Size.X * .54f, 0), LobbyInk.CopyWithNewOpacity(0.f));
+            Across.Emplace(FVector2f(0, 0), LobbyDusk.CopyWithNewOpacity(.95f));
+            Across.Emplace(FVector2f(Size.X * .17f, 0), LobbyInk.CopyWithNewOpacity(.86f));
+            Across.Emplace(FVector2f(Size.X * .34f, 0), LobbyInk.CopyWithNewOpacity(.50f));
+            Across.Emplace(FVector2f(Size.X * .50f, 0), LobbyInk.CopyWithNewOpacity(0.f));
             Across.Emplace(FVector2f(Size.X, 0), LobbyInk.CopyWithNewOpacity(0.f));
             FSlateDrawElement::MakeGradient(Elements, Layer, Geometry.ToPaintGeometry(), MoveTemp(Across), Orient_Vertical);
             TArray<FSlateGradientStop> Edges;
-            Edges.Emplace(FVector2f(0, 0), FLinearColor(0, 0, 0, .31f));
-            Edges.Emplace(FVector2f(0, Size.Y * .1f), FLinearColor::Transparent);
-            Edges.Emplace(FVector2f(0, Size.Y * .87f), FLinearColor::Transparent);
-            Edges.Emplace(FVector2f(0, Size.Y), FLinearColor(0, 0, 0, .64f));
+            Edges.Emplace(FVector2f(0, 0), LobbyDusk.CopyWithNewOpacity(.26f));
+            Edges.Emplace(FVector2f(0, Size.Y * .1f), LobbyDusk.CopyWithNewOpacity(0.f));
+            Edges.Emplace(FVector2f(0, Size.Y * .88f), LobbyInk.CopyWithNewOpacity(0.f));
+            Edges.Emplace(FVector2f(0, Size.Y), LobbyInk.CopyWithNewOpacity(.82f));
             FSlateDrawElement::MakeGradient(Elements, Layer + 1, Geometry.ToPaintGeometry(), MoveTemp(Edges), Orient_Horizontal);
+            return Layer + 1;
+        }
+    };
+
+    /** An eye that gets a strike through it while Streamer Mode hides the code. */
+    class SStreamerEye : public SLeafWidget
+    {
+    public:
+        SLATE_BEGIN_ARGS(SStreamerEye) {} SLATE_END_ARGS()
+        void Construct(const FArguments&) {}
+        virtual FVector2D ComputeDesiredSize(float) const override { return FVector2D(24.0, 18.0); }
+        virtual int32 OnPaint(const FPaintArgs&, const FGeometry& Geometry, const FSlateRect&,
+            FSlateWindowElementList& Elements, int32 Layer, const FWidgetStyle&, bool) const override
+        {
+            const bool bHidden = FHouseSocialSettings::Get().bStreamerMode;
+            const FLinearColor Color = bHidden ? LobbyGold : LobbyCream;
+            const FVector2f Size = Geometry.GetLocalSize();
+            const FVector2f Middle = Size * .5f;
+            const FVector2f Half(11.f, 6.f);
+            constexpr int32 Segments = 14;
+            TArray<FVector2f> Lid;
+            for (int32 Index = 0; Index <= Segments * 2; ++Index)
+            {
+                const bool bLower = Index > Segments;
+                const float Across = bLower ? 2.f - static_cast<float>(Index) / Segments : static_cast<float>(Index) / Segments;
+                const float Bulge = FMath::Sin(Across * UE_PI) * (bLower ? 1.f : -1.f);
+                Lid.Emplace(Middle.X + (Across * 2.f - 1.f) * Half.X, Middle.Y + Bulge * Half.Y);
+            }
+            TArray<FVector2f> Pupil;
+            for (int32 Index = 0; Index <= Segments; ++Index)
+            {
+                const float Angle = UE_TWO_PI * Index / Segments;
+                Pupil.Emplace(Middle.X + FMath::Cos(Angle) * 2.4f, Middle.Y + FMath::Sin(Angle) * 2.4f);
+            }
+            const FPaintGeometry Paint = Geometry.ToPaintGeometry();
+            FSlateDrawElement::MakeLines(Elements, Layer, Paint, MoveTemp(Lid), ESlateDrawEffect::None, Color, true, 1.6f);
+            FSlateDrawElement::MakeLines(Elements, Layer, Paint, MoveTemp(Pupil), ESlateDrawEffect::None, Color, true, 2.4f);
+            if (bHidden)
+            {
+                TArray<FVector2f> Strike{Middle + FVector2f(-8.f, 8.f), Middle + FVector2f(8.f, -8.f)};
+                FSlateDrawElement::MakeLines(Elements, Layer + 1, Paint, MoveTemp(Strike), ESlateDrawEffect::None, Color, true, 2.f);
+            }
             return Layer + 1;
         }
     };
@@ -152,18 +198,194 @@ namespace
             }
             const FVector2f Size = Geometry.GetLocalSize();
             TArray<FSlateGradientStop> Stops;
-            Stops.Emplace(FVector2f(0, 0), LobbyGold.CopyWithNewOpacity(.26f * Amount));
-            Stops.Emplace(FVector2f(Size.X * (.34f + Amount * .32f), 0), LobbyGold.CopyWithNewOpacity(.08f * Amount));
+            const float Glow = FMath::Min(Amount, 1.f);
+            Stops.Emplace(FVector2f(0, 0), LobbyCoral.CopyWithNewOpacity(.42f * Glow));
+            Stops.Emplace(FVector2f(Size.X * (.34f + Amount * .30f), 0), LobbyGold.CopyWithNewOpacity(.12f * Glow));
             Stops.Emplace(FVector2f(Size.X, 0), LobbyGold.CopyWithNewOpacity(0.f));
-            FSlateDrawElement::MakeGradient(Elements, Layer, Geometry.ToPaintGeometry(), MoveTemp(Stops), Orient_Vertical);
-            const FSlateBrush* White = FCoreStyle::Get().GetBrush("WhiteBrush");
+            FSlateDrawElement::MakeGradient(Elements, Layer, Geometry.ToPaintGeometry(), MoveTemp(Stops), Orient_Vertical, ESlateDrawEffect::None, FVector4f(7.f, 7.f, 7.f, 7.f));
+            // The marker stretches past its full height with the spring.
+            const float Height = (Size.Y - 14.f) * FMath::Min(Amount, 1.25f);
+            static const FSlateRoundedBoxBrush Pill(FLinearColor::White, 2.5f);
             FSlateDrawElement::MakeBox(Elements, Layer + 1,
-                Geometry.ToPaintGeometry(FVector2f(2.5f, Size.Y - 12.f), FSlateLayoutTransform(FVector2f(0, 6))),
-                White, ESlateDrawEffect::None, LobbyGold.CopyWithNewOpacity(Amount));
+                Geometry.ToPaintGeometry(FVector2f(5.f, Height), FSlateLayoutTransform(FVector2f(0, (Size.Y - Height) * .5f))),
+                &Pill, ESlateDrawEffect::None, LobbyGold.CopyWithNewOpacity(Glow));
             return Layer + 1;
         }
     };
 
+    /** A rubbery spring: it overshoots its target a little, then settles. */
+    struct FToySpring
+    {
+        float Value = 0.f;
+        float Speed = 0.f;
+
+        void Update(const float Target, const float Delta)
+        {
+            constexpr float Stiffness = 520.f, Damping = 21.f;
+            float Left = FMath::Min(Delta, .1f);
+            while (Left > 0.f)
+            {
+                const float Step = FMath::Min(Left, 1.f / 120.f);
+                Speed += ((Target - Value) * Stiffness - Speed * Damping) * Step;
+                Value += Speed * Step;
+                Left -= Step;
+            }
+        }
+        /** 1 while hovered or focused, dipping under a press, 0 at rest. */
+        static float TargetFor(const SButton& Button)
+        {
+            return !Button.IsEnabled() ? 0.f : Button.IsPressed() ? -.8f : Button.IsHovered() || Button.HasAnyUserFocus().IsSet() ? 1.f : 0.f;
+        }
+    };
+
+    /** A drawer button that swells under the pointer and squashes when pressed. */
+    class SToyButton : public SButton
+    {
+    public:
+        virtual void Tick(const FGeometry& Geometry, const double Time, const float Delta) override
+        {
+            SButton::Tick(Geometry, Time, Delta);
+            Spring.Update(FToySpring::TargetFor(*this), Delta);
+            // A fixed few pixels, so wide buttons do not lurch.
+            const FVector2f Size = Geometry.GetLocalSize();
+            const float Grow = 5.f * Spring.Value;
+            SetRenderTransformPivot(FVector2D(.5, .5));
+            SetRenderTransform(FSlateRenderTransform(FScale2f(1.f + Grow / FMath::Max(60.f, Size.X), 1.f + .6f * Grow / FMath::Max(24.f, Size.Y))));
+        }
+        virtual const FSlateBrush* GetFocusBrush() const override
+        {
+            static const FSlateRoundedBoxBrush Outline(FLinearColor::Transparent, 7.f, LobbyGold, 2.f);
+            return &Outline;
+        }
+        FToySpring Spring;
+    };
+
+    /** A title entry. Its highlight already shows the keyboard focus, so it needs no outline. */
+    class SRailButton : public SButton
+    {
+    public:
+        virtual const FSlateBrush* GetFocusBrush() const override { return nullptr; }
+    };
+
+    /**
+     * The Tactical Slipper in the title: it bobs on its toe, and spins with a pop of stars when somebody clicks it.
+     * Purely decorative, so the whole title around it is the click target.
+     */
+    class STitleSlipper : public SLeafWidget
+    {
+    public:
+        SLATE_BEGIN_ARGS(STitleSlipper) {} SLATE_END_ARGS()
+        void Construct(const FArguments&) { SetCanTick(true); }
+        void Pop()
+        {
+            PopAge = 0.f;
+            ++Pops;
+        }
+        virtual FVector2D ComputeDesiredSize(float) const override { return FVector2D(96.0, 62.0); }
+        virtual void Tick(const FGeometry& Geometry, const double Time, const float Delta) override
+        {
+            SLeafWidget::Tick(Geometry, Time, Delta);
+            Clock += Delta;
+            PopAge += Delta;
+            Invalidate(EInvalidateWidgetReason::Paint);
+        }
+        virtual int32 OnPaint(const FPaintArgs&, const FGeometry& Geometry, const FSlateRect&,
+            FSlateWindowElementList& Elements, int32 Layer, const FWidgetStyle& Style, bool) const override
+        {
+            const FVector2f Middle = Geometry.GetLocalSize() * .5f;
+            const float Excited = FMath::Exp(-3.2f * PopAge);
+            // Two patient taps, then a rest.
+            const float Beat = FMath::Fmod(Clock, 2.6f);
+            const float Tap = Beat < .9f ? FMath::Abs(FMath::Sin(Beat / .9f * UE_TWO_PI)) : 0.f;
+            const float Spin = PopAge < .7f ? UE_TWO_PI * (1.f - FMath::Pow(1.f - PopAge / .7f, 3.f)) : 0.f;
+            const float Angle = FMath::DegreesToRadians(-30.f + 13.f * Tap + 4.f * FMath::Sin(Clock * 1.3f)) + Spin;
+            const FVector2f Lift(0.f, 2.5f * FMath::Sin(Clock * 1.7f) - 5.f * Tap - 26.f * Excited * FMath::Abs(FMath::Sin(PopAge * 7.f)));
+            const float Size = 1.f + .22f * Excited * FMath::Cos(PopAge * 17.f);
+            const auto Map = [&](const FVector2f& Point, const FVector2f& Offset)
+            {
+                const float C = FMath::Cos(Angle), S = FMath::Sin(Angle);
+                return Middle + Lift + Offset + FVector2f(Point.X * C - Point.Y * S, Point.X * S + Point.Y * C) * Size;
+            };
+            const float Alpha = Style.GetColorAndOpacityTint().A;
+            const auto Shape = [&](const TArray<FVector2f>& Outline, const FLinearColor& Color, const FVector2f& Offset)
+            {
+                TArray<FVector2f> Points;
+                for (const FVector2f& Point : Outline) { Points.Add(Map(Point, Offset)); }
+                Fill(Elements, Layer++, Geometry, Points, Color.CopyWithNewOpacity(Color.A * Alpha));
+            };
+            // Seen from above, toe to the right: narrow heel, pinched waist, broad toes.
+            const auto Sole = [](const float Inset)
+            {
+                TArray<FVector2f> Points;
+                for (int32 Index = 0; Index < 40; ++Index)
+                {
+                    const float Around = UE_TWO_PI * Index / 40;
+                    const float Along = FMath::Cos(Around);
+                    const float Half = (18.5f + 2.5f * Along - 3.5f * FMath::Exp(-FMath::Square((Along + .12f) / .34f))) - Inset;
+                    Points.Emplace(Along * (46.f - Inset), FMath::Sign(FMath::Sin(Around)) * FMath::Pow(FMath::Abs(FMath::Sin(Around)), .8f) * Half);
+                }
+                return Points;
+            };
+            // A fat strap across the toes, bulging past the sole on both sides.
+            TArray<FVector2f> Strap;
+            for (int32 Index = 0; Index <= 8; ++Index) { Strap.Emplace(11.f - 4.f * FMath::Sin(UE_PI * Index / 8.f), -21.f + 42.f * Index / 8.f); }
+            for (int32 Index = 8; Index >= 0; --Index) { Strap.Emplace(30.f - 3.f * FMath::Sin(UE_PI * Index / 8.f), -23.f + 46.f * Index / 8.f); }
+            Shape(Sole(-1.5f), LobbyInk.CopyWithNewOpacity(.8f), FVector2f(2, 5));
+            Shape(Sole(0.f), LobbyGold, FVector2f::ZeroVector);
+            Shape(Sole(4.5f), LobbyCream, FVector2f::ZeroVector);
+            Shape(Strap, LobbyInk.CopyWithNewOpacity(.35f), FVector2f(-2, 3));
+            Shape(Strap, LobbyCoral, FVector2f::ZeroVector);
+            if (PopAge < .8f)
+            {
+                const FLinearColor Colors[] = {LobbyGold, LobbyCoral, LobbyMint, LobbyCream};
+                const float Fly = 1.f - FMath::Pow(1.f - PopAge / .8f, 2.6f);
+                for (int32 Star = 0; Star < 12; ++Star)
+                {
+                    const float Way = UE_TWO_PI * (Star + .35f * (Pops % 3)) / 12.f;
+                    const FVector2f At = Middle + FVector2f(FMath::Cos(Way) * 92.f, FMath::Sin(Way) * 62.f) * Fly * (Star % 2 ? 1.f : .68f) + FVector2f(0, 30.f * Fly * Fly);
+                    const float Radius = (Star % 3 ? 6.f : 9.f) * (1.f - PopAge / .8f);
+                    TArray<FVector2f> Points;
+                    for (int32 Tip = 0; Tip < 10; ++Tip)
+                    {
+                        const float Around = UE_TWO_PI * Tip / 10.f + PopAge * 6.f;
+                        Points.Add(At + FVector2f(FMath::Cos(Around), FMath::Sin(Around)) * Radius * (Tip % 2 ? .45f : 1.f));
+                    }
+                    Fill(Elements, Layer, Geometry, Points, Colors[Star % UE_ARRAY_COUNT(Colors)].CopyWithNewOpacity(Alpha));
+                }
+            }
+            return Layer;
+        }
+
+    private:
+        /** A filled shape, every corner visible from its middle. The outline is drawn again on top to smooth the edge. */
+        static void Fill(FSlateWindowElementList& Elements, const int32 Layer, const FGeometry& Geometry, const TArray<FVector2f>& Points, const FLinearColor& Color)
+        {
+            const FPaintGeometry Paint = Geometry.ToPaintGeometry();
+            const FSlateRenderTransform& ToScreen = Paint.GetAccumulatedRenderTransform();
+            const FColor Tint = Color.ToFColor(true);
+            FVector2f Center = FVector2f::ZeroVector;
+            for (const FVector2f& Point : Points) { Center += Point / static_cast<float>(Points.Num()); }
+            TArray<FSlateVertex> Vertices;
+            TArray<SlateIndex> Indices;
+            Vertices.Add(FSlateVertex::Make<ESlateVertexRounding::Disabled>(ToScreen, Center, FVector2f(.5f, .5f), Tint));
+            TArray<FVector2f> Edge;
+            for (int32 Index = 0; Index < Points.Num(); ++Index)
+            {
+                Vertices.Add(FSlateVertex::Make<ESlateVertexRounding::Disabled>(ToScreen, Points[Index], FVector2f(.5f, .5f), Tint));
+                Indices.Append({SlateIndex(0), static_cast<SlateIndex>(Index + 1), static_cast<SlateIndex>((Index + 1) % Points.Num() + 1)});
+                Edge.Add(Points[Index]);
+            }
+            Edge.Add(Points[0]);
+            FSlateDrawElement::MakeCustomVerts(Elements, Layer, FCoreStyle::Get().GetBrush("WhiteBrush")->GetRenderingResource(), Vertices, Indices, nullptr, 0, 0);
+            FSlateDrawElement::MakeLines(Elements, Layer, Paint, MoveTemp(Edge), ESlateDrawEffect::None, Color, true, 1.6f);
+        }
+
+        float Clock = 0.f;
+        float PopAge = 100.f;
+        int32 Pops = 0;
+    };
+
+    /** Bounces its content in, and gives a menu entry its springy slide and swell. */
     class SMenuMotion : public SCompoundWidget
     {
     public:
@@ -181,29 +403,30 @@ namespace
             Delay = Args._Delay;
             Button = Args._Button;
             Highlight = Args._Highlight;
+            SetRenderTransformPivot(FVector2D(0.0, .5));
             ChildSlot[Args._Content.Widget];
         }
 
         virtual void Tick(const FGeometry& Geometry, double Time, float Delta) override
         {
             SCompoundWidget::Tick(Geometry, Time, Delta);
-            const float Progress = FMath::Clamp((Elapsed.Get(1.f) - Delay) / .36f, 0.f, 1.f);
-            const float Residual = FMath::Pow(1.f - Progress, 3.f);
-            const bool bEmphasis = Button && Button->IsEnabled() &&
-                (Button->IsHovered() || Button->HasAnyUserFocus().IsSet());
-            Emphasis = FMath::FInterpTo(Emphasis, bEmphasis ? 1.f : 0.f, Delta, 14.f);
+            const float Progress = FMath::Clamp((Elapsed.Get(1.f) - Delay) / .42f, 0.f, 1.f);
+            const float Left = 1.f - Progress;
+            // Slides in a little past its place, then back.
+            const float Residual = Left * Left * (2.7f * Left - 1.7f);
+            if (Button) { Spring.Update(FToySpring::TargetFor(*Button), Delta); }
             if (Highlight)
             {
-                Highlight->Amount = Emphasis;
+                Highlight->Amount = FMath::Max(0.f, Spring.Value);
                 Highlight->Invalidate(EInvalidateWidgetReason::Paint);
             }
-            SetRenderOpacity(1.f - Residual);
-            SetRenderTransform(FSlateRenderTransform(FVector2f(-16.f * Residual + 8.f * Emphasis, 9.f * Residual)));
+            SetRenderOpacity(FMath::Min(1.f, Progress * 2.2f));
+            SetRenderTransform(FSlateRenderTransform(FScale2f(1.f + .045f * Spring.Value), FVector2f(-26.f * Residual + 11.f * Spring.Value, 0.f)));
         }
     private:
         TAttribute<float> Elapsed;
         float Delay = 0.f;
-        float Emphasis = 0.f;
+        FToySpring Spring;
         TSharedPtr<SButton> Button;
         TSharedPtr<SRailHighlight> Highlight;
     };
@@ -229,9 +452,9 @@ void SHouseLobbyWidget::InitStyles()
     DrawerBrush = Box(LobbyInk.CopyWithNewOpacity(.85f), LobbyLine);
     RuleBrush = FSlateColorBrush(LobbyLine);
     ActionStyle = FButtonStyle()
-        .SetNormal(Box(FLinearColor(.08f, .09f, .10f, .74f), LobbyLine))
-        .SetHovered(Box(LobbyGold.CopyWithNewOpacity(.15f), LobbyGold))
-        .SetPressed(Box(LobbyGold.CopyWithNewOpacity(.24f), LobbyGold))
+        .SetNormal(Box(FLinearColor(.15f, .065f, .17f, .80f), LobbyLine))
+        .SetHovered(Box(LobbyCoral.CopyWithNewOpacity(.42f), LobbyGold))
+        .SetPressed(Box(LobbyGold.CopyWithNewOpacity(.50f), LobbyGold))
         .SetDisabled(Box(LobbyInk.CopyWithNewOpacity(.64f)))
         .SetNormalPadding(FMargin(13, 8)).SetPressedPadding(FMargin(13, 8));
     RailStyle = FButtonStyle()
@@ -240,10 +463,17 @@ void SHouseLobbyWidget::InitStyles()
     TabInactiveButtonStyle = RailStyle;
     TabActiveButtonStyle = RailStyle;
     TabActiveButtonStyle.SetNormal(Box(LobbyGold.CopyWithNewOpacity(.12f)));
+    // The one button everybody is waiting for.
+    StartStyle = ActionStyle;
+    StartStyle.SetNormal(Box(LobbyCoral.CopyWithNewOpacity(.80f), LobbyGold)).SetHovered(Box(FLinearColor(1.f, .36f, .10f, .95f), LobbyCream));
+    TitleStyle = RailStyle;
+    TitleStyle.SetNormalPadding(FMargin(0)).SetPressedPadding(FMargin(0));
+    TagBrush = FSlateRoundedBoxBrush(LobbyCoral, 6.f);
+    DotBrush = FSlateRoundedBoxBrush(FLinearColor::White, 7.f);
     RowSelectedStyle = ActionStyle;
     RowSelectedStyle.SetNormal(Box(LobbyGold.CopyWithNewOpacity(.14f), LobbyGold.CopyWithNewOpacity(.7f)));
     CodeStyle = FCoreStyle::Get().GetWidgetStyle<FEditableTextBoxStyle>("NormalEditableTextBox");
-    CodeStyle.SetBackgroundImageNormal(Box(FLinearColor(.012f, .017f, .022f), LobbyLine))
+    CodeStyle.SetBackgroundImageNormal(Box(FLinearColor(.020f, .009f, .030f), LobbyLine))
         .SetBackgroundImageHovered(Box(LobbyInk, LobbyMuted)).SetBackgroundImageFocused(Box(LobbyInk, LobbyGold))
         .SetBackgroundImageReadOnly(Box(LobbyInk, LobbyLine)).SetForegroundColor(LobbyCream).SetFocusedForegroundColor(LobbyCream)
         .SetTextStyle(FTextBlockStyle().SetFont(Font(17, true)).SetColorAndOpacity(LobbyCream))
@@ -251,8 +481,8 @@ void SHouseLobbyWidget::InitStyles()
     VolumeStyle = FCoreStyle::Get().GetWidgetStyle<FSliderStyle>("Slider");
     VolumeStyle.SetNormalBarImage(Box(LobbyMuted.CopyWithNewOpacity(.5f)))
         .SetHoveredBarImage(Box(LobbyGold.CopyWithNewOpacity(.5f)))
-        .SetNormalThumbImage(FSlateRoundedBoxBrush(LobbyGold, 2.f, FVector2f(12.f, 18.f)))
-        .SetHoveredThumbImage(FSlateRoundedBoxBrush(LobbyCream, 2.f, FVector2f(12.f, 18.f)));
+        .SetNormalThumbImage(FSlateRoundedBoxBrush(LobbyGold, 6.f, FVector2f(14.f, 18.f)))
+        .SetHoveredThumbImage(FSlateRoundedBoxBrush(LobbyCream, 6.f, FVector2f(14.f, 18.f)));
 }
 
 void SHouseLobbyWidget::Construct(const FArguments& Args)
@@ -456,6 +686,15 @@ FReply SHouseLobbyWidget::OnPreviewKeyDown(const FGeometry& Geometry, const FKey
             return FReply::Handled();
         }
     }
+    if (View == EHouseLobbyView::Connected)
+    {
+        // X is the fart key in a round, so it toots here as well.
+        if (const EHouseEmote Emote = Key == EKeys::X ? EHouseEmote::Toot : AHouseController::EmoteForKey(Key); Emote != EHouseEmote::None)
+        {
+            if (AHouseController* Player = Controller()) { Player->RequestEmote(Emote); }
+            return FReply::Handled();
+        }
+    }
     if (View == EHouseLobbyView::Connected && Key == EKeys::I && IsSteamHost() && !IsBusy())
     {
         if (AHouseController* Player = Controller())
@@ -639,8 +878,7 @@ UHouseGameInstance* SHouseLobbyWidget::Instance() const
 
 bool SHouseLobbyWidget::IsTitle() const
 {
-    const UWorld* World = OwnerHUD.IsValid() ? OwnerHUD->GetWorld() : nullptr;
-    return World && World->GetNetMode() == NM_Standalone && !World->IsPlayInEditor();
+    return OwnerHUD.IsValid() && OwnerHUD->IsTitleScreen();
 }
 
 bool SHouseLobbyWidget::IsHost() const
@@ -702,8 +940,8 @@ FText SHouseLobbyWidget::GetLegend() const
     }
     if (View == EHouseLobbyView::Connected)
     {
-        return IsSteamHost() ? Text(TEXT("[Enter] Select     [I] Invite     [F4] Leave"))
-            : Text(TEXT("[Enter] Select     [Esc] Back"));
+        return IsSteamHost() ? Text(TEXT("[Enter] Select     [I] Invite     [F4] Leave     [4-7] Emote     [X] Toot"))
+            : Text(TEXT("[Enter] Select     [Esc] Back     [4-7] Emote     [X] Toot"));
     }
     return Text(TEXT("[Enter] Select     [Esc] Back"));
 }
@@ -717,7 +955,7 @@ FText SHouseLobbyWidget::GetStatus() const
 TSharedRef<SButton> SHouseLobbyWidget::Button(TAttribute<FText> Caption, TFunction<void()> Action,
     TAttribute<bool> Enabled, bool bTabSound, const FButtonStyle* Style)
 {
-    TSharedRef<SButton> Result = SNew(SButton)
+    TSharedRef<SButton> Result = SNew(SToyButton)
         .ButtonStyle(Style ? Style : &ActionStyle)
         .IsEnabled(MoveTemp(Enabled))
         .HAlign(HAlign_Center)
@@ -742,7 +980,7 @@ TSharedRef<SWidget> SHouseLobbyWidget::RailAction(TAttribute<FText> Caption, TFu
 {
     TSharedRef<STextBlock> Title = SNew(STextBlock).Text(MoveTemp(Caption))
         .Font(Font(34, true, true, 90)).ShadowOffset(FVector2D(0, 2)).ShadowColorAndOpacity(LobbyInk);
-    TSharedRef<SButton> Link = SNew(SButton)
+    TSharedRef<SButton> Link = SNew(SRailButton)
         .ButtonStyle(&RailStyle).HAlign(HAlign_Left).IsEnabled(MoveTemp(Enabled))
         .OnHovered_Lambda([this] { bGamepad = false; if (OwnerHUD.IsValid()) { OwnerHUD->PlayUiHover(); } })
         .OnClicked_Lambda([this, Action = MoveTemp(Action)]
@@ -793,26 +1031,63 @@ TSharedRef<SWidget> SHouseLobbyWidget::Drawer(TSharedRef<SWidget> Content)
 
 TSharedRef<SWidget> SHouseLobbyWidget::BuildTitle()
 {
+    const TSharedRef<STitleSlipper> Slipper = SNew(STitleSlipper);
+    const auto Tilt = [](const TSharedRef<SWidget>& Content, const float Degrees)
+    {
+        Content->SetRenderTransformPivot(FVector2D(0.0, 1.0));
+        Content->SetRenderTransform(FSlateRenderTransform(FQuat2f(FMath::DegreesToRadians(Degrees))));
+        return Content;
+    };
+    // Kept out of keyboard and gamepad navigation, which is for the four real actions.
+    SAssignNew(TitleLockup, SButton)
+        .ButtonStyle(&TitleStyle).IsFocusable(false).HAlign(HAlign_Left)
+        .OnClicked_Lambda([this, Slipper]
+        {
+            Slipper->Pop();
+            if (OwnerHUD.IsValid()) { OwnerHUD->PokeTitle(); }
+            return FReply::Handled();
+        })
+        [
+            SNew(SVerticalBox)
+            // Room on top for the tag's raised corner and the bouncing slipper.
+            + SVerticalBox::Slot().AutoHeight().Padding(4, 20, 0, 0)
+            [
+                SNew(SHorizontalBox)
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Bottom).Padding(0, 0, 0, 6)
+                [
+                    Tilt(SNew(SBorder).BorderImage(&TagBrush).Padding(FMargin(15, 0, 9, 3))
+                    [
+                        SNew(STextBlock).Text(Text(TEXT("MOM'S"))).Font(Font(37, true, true, 170)).ColorAndOpacity(LobbyCream)
+                        .ShadowOffset(FVector2D(0, 2)).ShadowColorAndOpacity(LobbyInk.CopyWithNewOpacity(.55f))
+                    ], -5.f)
+                ]
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Bottom).Padding(20, 0, 0, 5)[Slipper]
+            ]
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                Tilt(SNew(STextBlock).Text(Text(TEXT("COMING HOME"))).Font(HeroFont()).ColorAndOpacity(LobbyCream)
+                    .ShadowOffset(FVector2D(3, 6)).ShadowColorAndOpacity(FLinearColor(.55f, .07f, .06f, .95f)), -1.6f)
+            ]
+        ];
     return SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 1)
+        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)[TitleLockup.ToSharedRef()]
+        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(4, 8, 0, 10)
+        [SNew(SBox).WidthOverride(112).HeightOverride(4)[SNew(SImage).Image(&TagBrush)]]
+        + SVerticalBox::Slot().AutoHeight().Padding(4, 0, 0, 24)
         [
-            SNew(STextBlock).Text(Text(TEXT("MOM'S"))).Font(Font(29, true, true, 780)).ColorAndOpacity(LobbyGold)
-            .ShadowOffset(FVector2D(0, 2)).ShadowColorAndOpacity(LobbyInk)
-        ]
-        + SVerticalBox::Slot().AutoHeight()
-        [
-            SNew(STextBlock).Text(Text(TEXT("COMING HOME"))).Font(HeroFont()).ColorAndOpacity(LobbyCream)
-            .ShadowOffset(FVector2D(1, 4)).ShadowColorAndOpacity(LobbyInk)
-        ]
-        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(1, 9, 0, 11)
-        [SNew(SBox).WidthOverride(328).HeightOverride(1)[SNew(SImage).Image(&RuleBrush)]]
-        + SVerticalBox::Slot().AutoHeight().Padding(1, 0, 0, 32)
-        [
-            SNew(STextBlock).Font(Font(18)).ColorAndOpacity(LobbyMuted).Text_Lambda([this]
+            SNew(STextBlock).Font(Font(20, true)).ShadowOffset(FVector2D(0, 1)).ShadowColorAndOpacity(LobbyInk)
+            .ColorAndOpacity_Lambda([this]
             {
-                static const TCHAR* Lines[] = {TEXT("Nobody thawed the chicken."), TEXT("The garage door just opened."),
-                    TEXT("You have time for one good hiding spot.")};
-                return Text(Lines[(static_cast<int32>(IntroElapsed / 7.f) % UE_ARRAY_COUNT(Lines))]);
+                // Each line fades in and out.
+                const float Beat = FMath::Fmod(IntroElapsed, TaglineSeconds);
+                return FSlateColor(LobbyGold.CopyWithNewOpacity(FMath::Clamp(FMath::Min(Beat, TaglineSeconds - Beat) / .35f, 0.f, 1.f)));
+            })
+            .Text_Lambda([this]
+            {
+                static const TCHAR* Lines[] = {TEXT("Hide the Legos. She's in the driveway."), TEXT("Don't sneeze in the closet."),
+                    TEXT("Nobody thawed the chicken."), TEXT("5 seconds till bedtime."), TEXT("Who turned the blender on?!"),
+                    TEXT("The couch saw everything."), TEXT("You have time for one good hiding spot.")};
+                return Text(Lines[static_cast<int32>(IntroElapsed / TaglineSeconds) % UE_ARRAY_COUNT(Lines)]);
             })
         ]
         + SVerticalBox::Slot().AutoHeight()
@@ -843,7 +1118,7 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildBrowser()
             SNew(SHorizontalBox)
             + SHorizontalBox::Slot().FillWidth(1.f)[Label(Text(TEXT("HOUSE NAME")), 14, LobbyMuted, true)]
             + SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(77)[Label(Text(TEXT("FRIEND")), 14, LobbyMuted, true)]]
-            + SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(81)[Label(Text(TEXT("PLAYERS")), 14, LobbyMuted, true)]]
+            + SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(93)[Label(Text(TEXT("PLAYERS")), 14, LobbyMuted, true)]]
             + SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(63)[Label(Text(TEXT("PING")), 14, LobbyMuted, true)]]
         ]
         + SVerticalBox::Slot().AutoHeight()
@@ -861,6 +1136,7 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildBrowser()
             [
                 SAssignNew(JoinCodeInput, SEditableTextBox)
                 .Style(&CodeStyle).HintText(Text(TEXT("Paste a join code"))).SelectAllTextWhenFocused(false)
+                .IsPassword_Lambda([] { return FHouseSocialSettings::Get().bStreamerMode; })
                 .ClearKeyboardFocusOnCommit(false).IsEnabled(NotBusy)
                 .OnTextCommitted_Lambda([this](const FText&, ETextCommit::Type Method)
                 {
@@ -900,7 +1176,8 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildBrowser()
 
 TSharedRef<SWidget> SHouseLobbyWidget::BuildOptions()
 {
-    const TCHAR* Names[] = {TEXT("Sound"), TEXT("Video"), TEXT("Controls")};
+    const TCHAR* Names[] = {TEXT("General"), TEXT("Sound"), TEXT("Video"), TEXT("Controls")};
+    constexpr float TabWidths[] = {1.1f, .95f, .9f, 1.25f};
     const TSharedRef<SHorizontalBox> TabBar = SNew(SHorizontalBox);
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(Names); ++Index)
     {
@@ -908,7 +1185,7 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildOptions()
         TSharedRef<SButton> TabButton = Button(Text(Names[Index]), [this, Page] { SetTab(Page); }, true, true,
             Index == 0 ? &TabActiveButtonStyle : &TabInactiveButtonStyle);
         Tabs.Add(TabButton);
-        TabBar->AddSlot().FillWidth(1.f).Padding(0, 0, 6, 0)
+        TabBar->AddSlot().FillWidth(TabWidths[Index]).Padding(0, 0, Index + 1 < UE_ARRAY_COUNT(Names) ? 5 : 0, 0)
         [
             SNew(SVerticalBox)
             + SVerticalBox::Slot().AutoHeight()[TabButton]
@@ -926,12 +1203,61 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildOptions()
         + SVerticalBox::Slot().AutoHeight()
         [
             SAssignNew(OptionPages, SWidgetSwitcher)
+            + SWidgetSwitcher::Slot()[BuildGeneral()]
             + SWidgetSwitcher::Slot()[BuildSound()]
             + SWidgetSwitcher::Slot()[BuildVideo()]
             + SWidgetSwitcher::Slot()[BuildControls()]
         ]
         + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 16, 0, 0)
         [Button(Text(TEXT("Back")), [this] { SetView(IsTitle() ? EHouseLobbyView::Title : EHouseLobbyView::Connected); }, true, true)]);
+}
+
+TSharedRef<SWidget> SHouseLobbyWidget::BuildGeneral()
+{
+    const auto OnOff = [](bool FHouseSocialSettings::*Value)
+    {
+        return TAttribute<FText>::CreateLambda([Value] { return Text(FHouseSocialSettings::Get().*Value ? TEXT("ON") : TEXT("OFF")); });
+    };
+    const auto Hint = [](const TCHAR* Value)
+    {
+        return SNew(STextBlock).Text(Text(Value)).Font(Font(13)).ColorAndOpacity(LobbyMuted).AutoWrapText(true);
+    };
+    return SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)
+        [Setting(TEXT("Streamer mode"), OnOff(&FHouseSocialSettings::bStreamerMode), [this](int32) { ToggleStreamerMode(); })]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 18)
+        [Hint(TEXT("Hides join codes on screen. Copy join code still copies the real one."))]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)
+        [Setting(TEXT("Hide names"), OnOff(&FHouseSocialSettings::bHideLobbyNames), [](int32)
+        {
+            FHouseSocialSettings& Social = FHouseSocialSettings::Get();
+            Social.bHideLobbyNames = !Social.bHideLobbyNames;
+            Social.Save();
+        })]
+        + SVerticalBox::Slot().AutoHeight()
+        [Hint(TEXT("With streamer mode on, strangers' lobbies are listed as House #1, House #2. Friends keep their names."))];
+}
+
+void SHouseLobbyWidget::ToggleStreamerMode()
+{
+    FHouseSocialSettings& Social = FHouseSocialSettings::Get();
+    Social.bStreamerMode = !Social.bStreamerMode;
+    Social.Save();
+}
+
+FText SHouseLobbyWidget::GetShownJoinCode() const
+{
+    const UHouseGameInstance* Service = Instance();
+    return Service ? FText::FromString(FHouseSocialSettings::Get().DisplayCode(Service->GetHostedLobbyCode())) : FText::GetEmpty();
+}
+
+void SHouseLobbyWidget::CopyJoinCode()
+{
+    if (const UHouseGameInstance* Service = Instance(); Service && !Service->GetHostedLobbyCode().IsEmpty())
+    {
+        FPlatformApplicationMisc::ClipboardCopy(*Service->GetHostedLobbyCode());
+        CopiedUntil = FPlatformTime::Seconds() + 2.5;
+    }
 }
 
 TSharedRef<SWidget> SHouseLobbyWidget::BuildSound()
@@ -1025,15 +1351,15 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildVideo()
         }), [this](int32 Step)
         {
             PendingQuality = WrapIndex(PendingQuality, Step, 5);
-            if (PendingQuality >= 0 && PendingQuality < UE_ARRAY_COUNT(PresetResolutionScales))
+            if (PendingQuality >= 0 && PendingQuality < UE_ARRAY_COUNT(UHouseGameInstance::PresetResolutionScales))
             {
-                PendingResolutionScale = PresetResolutionScales[PendingQuality];
+                PendingResolutionScale = UHouseGameInstance::PresetResolutionScales[PendingQuality];
             }
         })]
         + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 7)
         [Setting(TEXT("Resolution scale"), TAttribute<FText>::CreateLambda([this]
         {
-            const TCHAR* Mode = PendingQuality == 0 ? TEXT("Spatial") : TEXT("TSR");
+            const TCHAR* Mode = PendingQuality <= 1 ? TEXT("TAA") : TEXT("TSR");
             return FText::FromString(FString::Printf(TEXT("%d%% (%s)"), FMath::RoundToInt(PendingResolutionScale), Mode));
         }), [this](int32 Step)
         {
@@ -1093,15 +1419,16 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildControls()
         {{TEXT("CTRL"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Crouch")},
         {{TEXT("C"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Dodge roll")},
         {{TEXT("R"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Faint / play dead")},
-        {{TEXT("E"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Hide, carry, deposit, lock or check spot")},
+        {{TEXT("E"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Hide, grab Lego, switch on / off, carry or check")},
         {{TEXT("1"), TEXT("2"), TEXT("3"), nullptr}, EHouseMouseButton::None, TEXT("Moon / Star / Cloud")},
         {{TEXT("Q"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("YEET a prop")},
-        {{TEXT("F"), TEXT("G"), TEXT("H"), nullptr}, EHouseMouseButton::None, TEXT("Suppress a sneeze")},
+        {{TEXT("F"), TEXT("G"), TEXT("H"), nullptr}, EHouseMouseButton::None, TEXT("Hold in a sneeze. G also spills Lego")},
         {{TEXT("X"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Fart (works while carried or hidden)")},
         {{nullptr, nullptr, nullptr, nullptr}, EHouseMouseButton::Left, TEXT("Kid: cry for help while carried")},
         {{nullptr, nullptr, nullptr, nullptr}, EHouseMouseButton::Left, TEXT("Mom: throw tactical slipper")},
         {{nullptr, nullptr, nullptr, nullptr}, EHouseMouseButton::Right, TEXT("Hold to charge the slipper")},
-        {{TEXT("V"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Proximity voice")}
+        {{TEXT("V"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Proximity voice")},
+        {{TEXT("4"), TEXT("5"), TEXT("6"), TEXT("7")}, EHouseMouseButton::None, TEXT("Emotes: laugh, flop or wag, dance, T-pose")}
     };
     const TSharedRef<SVerticalBox> Left = SNew(SVerticalBox);
     const TSharedRef<SVerticalBox> Right = SNew(SVerticalBox);
@@ -1127,7 +1454,8 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildControls()
         [
             SNew(SVerticalBox)
             + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 2)[KeysRow]
-            + SVerticalBox::Slot().AutoHeight()[Label(Text(Entry.Action), 15)]
+            + SVerticalBox::Slot().AutoHeight()
+            [SNew(STextBlock).Text(Text(Entry.Action)).Font(Font(15)).ColorAndOpacity(LobbyCream).AutoWrapText(true)]
         ];
     }
     return SNew(SHorizontalBox)
@@ -1142,6 +1470,12 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildConnected()
         return IsSteamHost() ? EVisibility::Visible : EVisibility::Collapsed;
     });
     const auto NotBusy = TAttribute<bool>::CreateLambda([this] { return !IsBusy(); });
+    const TSharedRef<SButton> Eye = Button(FText::GetEmpty(), [this] { ToggleStreamerMode(); });
+    Eye->SetContent(SNew(SStreamerEye));
+    Eye->SetToolTipText(TAttribute<FText>::CreateLambda([]
+    {
+        return Text(FHouseSocialSettings::Get().bStreamerMode ? TEXT("Streamer mode is on: show the code") : TEXT("Streamer mode: hide the code"));
+    }));
     return Drawer(SNew(SVerticalBox)
         + SVerticalBox::Slot().AutoHeight()[Heading(TEXT("THE HOUSE"))]
         + SVerticalBox::Slot().AutoHeight()
@@ -1191,17 +1525,14 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildConnected()
                     [
                         SNew(STextBlock).Font(Font(14, true)).ColorAndOpacity(LobbyCream)
                         .OverflowPolicy(ETextOverflowPolicy::Ellipsis).Clipping(EWidgetClipping::ClipToBounds)
-                        .Text_Lambda([this]
-                        {
-                            const UHouseGameInstance* Service = Instance();
-                            return Service ? FText::FromString(Service->GetHostedLobbyCode()) : FText::GetEmpty();
-                        })
+                        .Text(this, &SHouseLobbyWidget::GetShownJoinCode)
                         .Visibility_Lambda([this]
                         {
                             const UHouseGameInstance* Service = Instance();
                             return Service && !Service->GetHostedLobbyCode().IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed;
                         })
                     ]
+                    + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(8, 0, 0, 0)[Eye]
                 ]
                 + SVerticalBox::Slot().AutoHeight()
                 [
@@ -1216,14 +1547,7 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildConnected()
                     [Button(TAttribute<FText>::CreateLambda([this]
                     {
                         return Text(FPlatformTime::Seconds() < CopiedUntil ? TEXT("Code copied") : TEXT("Copy join code"));
-                    }), [this]
-                    {
-                        if (const UHouseGameInstance* Service = Instance(); Service && !Service->GetHostedLobbyCode().IsEmpty())
-                        {
-                            FPlatformApplicationMisc::ClipboardCopy(*Service->GetHostedLobbyCode());
-                            CopiedUntil = FPlatformTime::Seconds() + 2.5;
-                        }
-                    }, TAttribute<bool>::CreateLambda([this]
+                    }), [this] { CopyJoinCode(); }, TAttribute<bool>::CreateLambda([this]
                     {
                         const UHouseGameInstance* Service = Instance();
                         return Service && !Service->GetHostedLobbyCode().IsEmpty();
@@ -1255,7 +1579,7 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildConnected()
                 {
                     return IsHost() ? Text(TEXT("Start round")) : Text(TEXT("Waiting for host"));
                 }), [this] { if (AHouseController* Player = Controller()) { Player->LobbyStartRound(); } },
-                    TAttribute<bool>::CreateLambda([this] { return IsHost() && !IsBusy(); }))
+                    TAttribute<bool>::CreateLambda([this] { return IsHost() && !IsBusy(); }), false, &StartStyle)
             ]
             + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
             [
@@ -1265,10 +1589,34 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildConnected()
             + SHorizontalBox::Slot().AutoWidth()
             [Button(Text(TEXT("Options")), [this] { SetView(EHouseLobbyView::Options); })]
         ]
-        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
+        + SVerticalBox::Slot().AutoHeight()
         [
-            SNew(SBox).Visibility_Lambda([this] { return CanLeave() ? EVisibility::Visible : EVisibility::Collapsed; })
-            [Button(Text(TEXT("Leave lobby")), [this] { SetConfirmation(EConfirmation::Leave); }, NotBusy, true)]
+            SNew(SHorizontalBox)
+            + SHorizontalBox::Slot().AutoWidth()
+            [
+                SNew(SBox).Padding(FMargin(0, 0, 6, 0))
+                .Visibility_Lambda([this] { return CanLeave() ? EVisibility::Visible : EVisibility::Collapsed; })
+                [Button(Text(TEXT("Leave lobby")), [this] { SetConfirmation(EConfirmation::Leave); }, NotBusy, true)]
+            ]
+            + SHorizontalBox::Slot().FillWidth(1.f)
+            [
+                // Everyone sees the setting; only the host can change it.
+                Button(TAttribute<FText>::CreateLambda([this]
+                {
+                    const AHouseGameState* Game = State();
+                    return Text(Game && Game->bBabyVoicePitch ? TEXT("Baby voice pitch: ON") : TEXT("Baby voice pitch: OFF"));
+                }), [this] { if (AHouseController* Player = Controller()) { Player->LobbyToggleBabyVoice(); } },
+                    TAttribute<bool>::CreateLambda([this] { return IsHost() && !IsBusy(); }))
+            ]
+        ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+        [
+            Button(TAttribute<FText>::CreateLambda([this]
+            {
+                const AHouseGameState* Game = State();
+                return Text(Game && Game->GetChaos()->AreEventsEnabled() ? TEXT("CHAOS EVENTS: ON") : TEXT("CHAOS EVENTS: OFF"));
+            }), [this] { if (AHouseController* Player = Controller()) { Player->LobbyToggleChaosEvents(); } },
+                TAttribute<bool>::CreateLambda([this] { return IsHost() && !IsBusy(); }))
         ]);
 }
 
@@ -1332,10 +1680,12 @@ void SHouseLobbyWidget::RebuildBrowser()
     {
         Player->SelectedLobby = FMath::Clamp(Player->SelectedLobby, 0, FMath::Max(0, Info.Num() - 1));
     }
+    const FHouseSocialSettings& Social = FHouseSocialSettings::Get();
     FString Key = FString::FromInt(Info.Num());
-    for (const FHouseLobbyInfo& House : Info)
+    for (int32 Index = 0; Index < Info.Num(); ++Index)
     {
-        Key += FString::Printf(TEXT("|%s:%d:%d:%d:%d"), *House.HostName, House.bFriendLobby, House.OpenSlots, House.MaxSlots, House.PingMs);
+        const FHouseLobbyInfo& House = Info[Index];
+        Key += FString::Printf(TEXT("|%s:%d:%d:%d:%d"), *Social.DisplayLobbyName(House.HostName, House.bFriendLobby, Index), House.bFriendLobby, House.OpenSlots, House.MaxSlots, House.PingMs);
     }
     if (!LobbyList)
     {
@@ -1384,10 +1734,10 @@ void SHouseLobbyWidget::RebuildBrowser()
                 SNew(SHorizontalBox)
                 + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
                 [SNew(STextBlock).Font(Font(16, true)).ColorAndOpacity(LobbyCream).OverflowPolicy(ETextOverflowPolicy::Ellipsis)
-                    .Text(FText::FromString(House.HostName.IsEmpty() ? TEXT("Unnamed house") : House.HostName))]
+                    .Text(FText::FromString(Social.DisplayLobbyName(House.HostName, House.bFriendLobby, Index)))]
                 + SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(77)
                     [Label(Text(House.bFriendLobby ? TEXT("FRIEND") : TEXT("—")), 14, House.bFriendLobby ? LobbyMint : LobbyMuted, true)]]
-                + SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(81)[Label(Count, 15)]]
+                + SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(93)[Label(Count, 15)]]
                 + SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(43)[Label(Ping, 14, LobbyMuted)]]
             ];
         Row->SetOnFocusReceived(FSimpleDelegate::CreateLambda([this, Index]
@@ -1462,8 +1812,8 @@ void SHouseLobbyWidget::RebuildRoster()
     {
         if (const AHousePlayerState* HousePlayer = Cast<AHousePlayerState>(Player))
         {
-            Key += FString::Printf(TEXT("|%d:%d:%s"), HousePlayer->GetPlayerId(), static_cast<int32>(HousePlayer->HouseRole),
-                *HousePlayer->GetPlayerName());
+            Key += FString::Printf(TEXT("|%d:%d:%d:%s"), HousePlayer->GetPlayerId(), static_cast<int32>(HousePlayer->HouseRole),
+                HousePlayer->ColorIndex, *HousePlayer->GetPlayerName());
         }
     }
     if (Key == RosterKey)
@@ -1486,6 +1836,13 @@ void SHouseLobbyWidget::RebuildRoster()
                 SNew(SBox).WidthOverride(68)
                 [Label(Text(bMemberMom ? TEXT("MOM") : bWaiting ? TEXT("WAITING") : TEXT("KID")),
                     14, bMemberMom ? LobbyGold : bWaiting ? LobbyMuted : LobbyMint, true)]
+            ]
+            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 5, 0)
+            [
+                // The outfit this kid wears on stage and in the round.
+                SNew(SBox).WidthOverride(14).HeightOverride(14).Visibility(bMemberMom ? EVisibility::Hidden : EVisibility::Visible)
+                .ToolTipText(Text(HouseKidColors::GetName(Member->ColorIndex)))
+                [SNew(SImage).Image(&DotBrush).ColorAndOpacity(HouseKidColors::Get(Member->ColorIndex))]
             ]
             + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(4, 0)
             [
@@ -1513,7 +1870,7 @@ void SHouseLobbyWidget::LoadSettings()
     {
         PendingResolution = Settings->GetScreenResolution();
         PendingMode = Settings->GetFullscreenMode();
-        PendingQuality = Settings->GetOverallScalabilityLevel();
+        PendingQuality = UHouseGameInstance::GetVideoPreset(Scalability::GetQualityLevels());
         bPendingVSync = Settings->IsVSyncEnabled();
         PendingFrameRate = Settings->GetFrameRateLimit();
         float CurrentScale = 100.f;
@@ -1582,7 +1939,7 @@ bool SHouseLobbyWidget::IsVideoDirty() const
     float MaxScale = 100.f;
     Settings->GetResolutionScaleInformationEx(CurrentScale, CurrentScale, MinScale, MaxScale);
     return PendingResolution != Settings->GetScreenResolution() || PendingMode != Settings->GetFullscreenMode() ||
-        PendingQuality != Settings->GetOverallScalabilityLevel() || bPendingVSync != Settings->IsVSyncEnabled() ||
+        PendingQuality != UHouseGameInstance::GetVideoPreset(Scalability::GetQualityLevels()) || bPendingVSync != Settings->IsVSyncEnabled() ||
         !FMath::IsNearlyEqual(PendingFrameRate, Settings->GetFrameRateLimit()) ||
         !FMath::IsNearlyEqual(PendingResolutionScale, CurrentScale, 0.5f);
 }
@@ -1718,6 +2075,44 @@ bool FHouseLobbySlateTest::RunTest(const FString& Parameters)
             TestEqual(TEXT("A mouse click on Options opens its drawer"), Widget->GetView(), EHouseLobbyView::Options);
         }
     }
+    // The title is a button of its own, but not a stop for the arrow keys.
+    Widget->SetView(EHouseLobbyView::Title);
+    TestFalse(TEXT("The title stays out of keyboard navigation"), Widget->TitleLockup->SupportsKeyboardFocus());
+    Widget->TitleLockup->SetClickMethod(EButtonClickMethod::MouseDown);
+    Widget->TitleLockup->OnMouseButtonDown(Widget->TitleLockup->GetCachedGeometry(), FPointerEvent(0, FVector2D::ZeroVector, FVector2D::ZeroVector,
+        {EKeys::LeftMouseButton}, EKeys::LeftMouseButton, 0, FModifierKeysState()));
+    TestTrue(TEXT("Clicking the title plays a joke"), HUD->GetLastTitlePoke() != INDEX_NONE);
+    TestEqual(TEXT("Poking it opens nothing"), Widget->GetView(), EHouseLobbyView::Title);
+
+    // Streamer Mode: saved at once, hides the code, and still copies the real one.
+    UHouseGameInstance* Service = NewObject<UHouseGameInstance>(GEngine);
+    Service->HostedLobbyCode = TEXT("MCH-REAL-CODE");
+    World->SetGameInstance(Service);
+    const FHouseSocialSettings PriorSocial = FHouseSocialSettings::Get();
+    FString PriorClipboard;
+    FPlatformApplicationMisc::ClipboardPaste(PriorClipboard);
+    ON_SCOPE_EXIT
+    {
+        FHouseSocialSettings::Get() = PriorSocial;
+        PriorSocial.Save();
+        FPlatformApplicationMisc::ClipboardCopy(*PriorClipboard);
+        World->SetGameInstance(nullptr);
+    };
+    FHouseSocialSettings::Get().bStreamerMode = false;
+    TestEqual(TEXT("The lobby shows the code with Streamer Mode off"), Widget->GetShownJoinCode().ToString(), Service->HostedLobbyCode);
+    Widget->ToggleStreamerMode();
+    bool bSaved = false;
+    GConfig->GetBool(TEXT("/Script/MomsSlipper.SocialSettings"), TEXT("bStreamerMode"), bSaved, GGameUserSettingsIni);
+    TestTrue(TEXT("Streamer Mode is written to GameUserSettings"), bSaved);
+    TestEqual(TEXT("Streamer Mode hides the code in the lobby"), Widget->GetShownJoinCode().ToString(), FString(TEXT("••••••")));
+    Widget->SetView(EHouseLobbyView::Browser);
+    Widget->JoinCodeInput->SlatePrepass(1.f); // Bound attributes refresh with layout, which null RHI skips.
+    TestTrue(TEXT("Streamer Mode hides a code being typed"), Widget->JoinCodeInput->IsPassword());
+    Widget->CopyJoinCode();
+    FString Copied;
+    FPlatformApplicationMisc::ClipboardPaste(Copied);
+    TestEqual(TEXT("Copy join code still copies the real code"), Copied, Service->HostedLobbyCode);
+
     Widget->SetView(EHouseLobbyView::Options);
     Widget->OwnerHUD.Reset(); // A connected lobby uses the same Options drawer and returns to its roster.
     App.Tick();

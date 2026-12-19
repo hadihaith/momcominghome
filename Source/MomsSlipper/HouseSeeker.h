@@ -3,6 +3,9 @@
 #include "HouseCharacter.h"
 #include "HouseSeeker.generated.h"
 
+class AHouseAppliance;
+class AHouseEventPhone;
+class USpotLightComponent;
 class AHouseSlipper;
 class AHouseHider;
 class AHouseSpot;
@@ -80,6 +83,60 @@ public:
     UPROPERTY(Replicated, BlueprintReadOnly, Category = "Stink")
     double StinkSlowUntil = 0.0;
 
+    /** Mom's "OWWW!" when she treads on a Lego. */
+    UPROPERTY(EditDefaultsOnly, Category = "Audio")
+    TObjectPtr<USoundBase> LegoOwSound;
+
+    /** Annoyed grumble when she has to switch off an appliance. */
+    UPROPERTY(EditDefaultsOnly, Category = "Audio")
+    TObjectPtr<USoundBase> MutterSound;
+
+    /** Authored by Scripts/create_emotes.py. */
+    UPROPERTY(EditDefaultsOnly, Category = "Animation")
+    TObjectPtr<UAnimSequence> LegoHopAnim;
+
+    /** Server time until which Mom hops about clutching her foot. */
+    UPROPERTY(ReplicatedUsing = OnRep_LegoHop, BlueprintReadOnly, Category = "Mischief")
+    double LegoHopUntil = 0.0;
+
+    /** Server only. Yelps, hops, slows Mom and fumbles the slipper. False if she is immune or passed out. */
+    bool StepOnLego();
+    bool IsLegoHopping(double ServerNow) const { return ServerNow < LegoHopUntil; }
+    bool IsLegoFumbling(double ServerNow) const;
+    bool IsLegoImmune(double ServerNow) const;
+
+    /** A running appliance within reach, which E silences before anything else. */
+    AHouseAppliance* FindNoisyAppliance() const;
+    /** Server. */
+    bool SilenceAppliance(AHouseAppliance* Appliance);
+    void Mutter();
+
+    /** The ringing phone, when Mom can reach it. */
+    AHouseEventPhone* FindRingingPhone() const;
+    /** Server. */
+    bool AnswerPhone(AHouseEventPhone* Phone);
+
+    /** Mom's own screen only: the room the nearest kid is in. */
+    UFUNCTION(Client, Reliable)
+    void ClientSonarPing(const FString& Room, FVector_NetQuantize Center);
+
+    /** Mom's own screen only: she fell for a decoy here. */
+    UFUNCTION(Client, Reliable)
+    void ClientBamboozled(FVector_NetQuantize Where);
+
+    FVector BamboozledAt = FVector::ZeroVector;
+    /** In this machine's world time. */
+    double BamboozledUntil = 0.0;
+
+    FString SonarRoom;
+    FVector SonarCenter = FVector::ZeroVector;
+    /** In this machine's world time. */
+    double SonarUntil = 0.0;
+
+    /** Cosmetic, per machine: the flashlight she clicks on in a blackout. It follows her view. */
+    void SetFlashlight(bool bOn);
+    bool IsFlashlightOn() const;
+
     /** Server only. Coughs, slows Mom briefly and returns true if the reaction started. */
     bool ReactToStink();
     bool IsStinkSlowed() const;
@@ -114,6 +171,7 @@ public:
     UPROPERTY(Replicated)
     TObjectPtr<AHouseHider> CarriedKid;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+    virtual bool CanEmote() const override;
 
 protected:
     virtual void BeginPlay() override;
@@ -196,10 +254,43 @@ private:
     UFUNCTION(NetMulticast, Unreliable)
     void MulticastStinkReaction();
 
-    void ApplyStinkSpeed();
+    /** The strongest active slow wins; stink and Lego do not stack. */
+    void ApplySlowdowns();
+    /** Server: drops a charge in progress, for a stagger. */
+    void FumbleCharge();
+    void DropLocalCharge();
+    void UpdateLegoHop(float DeltaSeconds);
+
+    UFUNCTION()
+    void OnRep_LegoHop();
+
+    UFUNCTION(Server, Reliable)
+    void ServerSilenceAppliance(AHouseAppliance* Appliance);
+
+    UFUNCTION(Server, Reliable)
+    void ServerAnswerPhone(AHouseEventPhone* Phone);
+
+    /** Mom is tall, so this measures along the floor rather than from her middle. */
+    bool CanReachPoint(const FVector& Point, const AActor& Target, double& OutDistanceSq) const;
+    void AimFlashlight();
+
+    UPROPERTY(Transient)
+    TObjectPtr<USpotLightComponent> Flashlight;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> FlashlightSound;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> SonarSound;
+
+    UFUNCTION(NetMulticast, Reliable)
+    void MulticastMutter();
 
     UPROPERTY(Transient)
     TObjectPtr<USoundAttenuation> CoughAttenuation;
+
+    UPROPERTY(Transient)
+    TObjectPtr<USoundAttenuation> ShoutAttenuation;
 
     UPROPERTY(Replicated)
     FVector_NetQuantize PassOutAnchor;

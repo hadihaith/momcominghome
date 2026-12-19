@@ -1,4 +1,5 @@
 #include "HouseController.h"
+#include "HouseChaosEvents.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "EngineUtils.h"
@@ -11,6 +12,7 @@
 #include "HouseLobbyWidget.h"
 #include "HousePlayerState.h"
 #include "HouseSeeker.h"
+#include "HouseSocialSettings.h"
 #include "HouseSpot.h"
 #include "HouseTypes.h"
 #include "InputCoreTypes.h"
@@ -27,6 +29,80 @@ void AHouseController::SetupInputComponent()
     Super::SetupInputComponent();
     InputComponent->BindKey(EKeys::V, IE_Pressed, this, &ThisClass::StartVoice);
     InputComponent->BindKey(EKeys::V, IE_Released, this, &ThisClass::StopVoice);
+    InputComponent->BindKey(EKeys::Four, IE_Pressed, this, &ThisClass::EmoteKey4);
+    InputComponent->BindKey(EKeys::Five, IE_Pressed, this, &ThisClass::EmoteKey5);
+    InputComponent->BindKey(EKeys::Six, IE_Pressed, this, &ThisClass::EmoteKey6);
+    InputComponent->BindKey(EKeys::Seven, IE_Pressed, this, &ThisClass::EmoteKey7);
+}
+
+EHouseEmote AHouseController::EmoteForKey(const FKey& Key)
+{
+    return Key == EKeys::Four ? EHouseEmote::PointAndLaugh
+        : Key == EKeys::Five ? EHouseEmote::FloorFlop
+        : Key == EKeys::Six ? EHouseEmote::VictoryDance
+        : Key == EKeys::Seven ? EHouseEmote::SpinTPose : EHouseEmote::None;
+}
+
+void AHouseController::EmoteKey4() { EmoteKey(EHouseEmote::PointAndLaugh); }
+void AHouseController::EmoteKey5() { EmoteKey(EHouseEmote::FloorFlop); }
+void AHouseController::EmoteKey6() { EmoteKey(EHouseEmote::VictoryDance); }
+void AHouseController::EmoteKey7() { EmoteKey(EHouseEmote::SpinTPose); }
+
+void AHouseController::EmoteKey(const EHouseEmote Emote)
+{
+    // The lobby and results screens read these keys themselves, so a typed join code never emotes.
+    if (GetPawn())
+    {
+        RequestEmote(Emote);
+    }
+}
+
+void AHouseController::RequestEmote(const EHouseEmote Emote)
+{
+    if (IsLocalController() && Emote != EHouseEmote::None)
+    {
+        ServerPlayEmote(Emote);
+    }
+}
+
+void AHouseController::ServerPlayEmote_Implementation(const EHouseEmote Emote)
+{
+    AHousePlayerState* State = GetPlayerState<AHousePlayerState>();
+    const AHouseGameState* Game = GetWorld()->GetGameState<AHouseGameState>();
+    if (!State || !Game || Emote == EHouseEmote::None || Emote > EHouseEmote::Toot ||
+        (Emote == EHouseEmote::Toot && Game->Round.Phase != EHousePhase::Lobby))
+    {
+        return;
+    }
+    const bool bOnScreenWithoutPawn = Game->Round.Phase == EHousePhase::Lobby || Game->Round.Phase == EHousePhase::Results;
+    const AHouseCharacter* Body = Cast<AHouseCharacter>(GetPawn());
+    if (Body ? Body->CanEmote() : bOnScreenWithoutPawn)
+    {
+        State->TriggerEmote(Emote);
+    }
+}
+
+void AHouseController::LobbyToggleBabyVoice()
+{
+    AHouseGameState* Game = GetWorld()->GetGameState<AHouseGameState>();
+    if (Game && Game->HasAuthority() && IsLocalController())
+    {
+        Game->bBabyVoicePitch = !Game->bBabyVoicePitch;
+        Game->ForceNetUpdate();
+        FHouseSocialSettings::Get().bBabyVoicePitch = Game->bBabyVoicePitch;
+        FHouseSocialSettings::Get().Save();
+    }
+}
+
+void AHouseController::LobbyToggleChaosEvents()
+{
+    const AHouseGameState* Game = GetWorld()->GetGameState<AHouseGameState>();
+    if (Game && Game->HasAuthority() && IsLocalController() && Game->Round.Phase == EHousePhase::Lobby)
+    {
+        Game->GetChaos()->SetEventsEnabled(!Game->GetChaos()->AreEventsEnabled());
+        FHouseSocialSettings::Get().bChaosEvents = Game->GetChaos()->AreEventsEnabled();
+        FHouseSocialSettings::Get().Save();
+    }
 }
 
 void AHouseController::EndPlay(const EEndPlayReason::Type Reason)
@@ -254,10 +330,20 @@ void AHouseController::UpdateLobbyCamera(float DeltaSeconds)
     }
     LobbyCameraOffset = FMath::VInterpTo(LobbyCameraOffset, TargetOffset, DeltaSeconds, 2.4f);
     LobbyCameraYaw = FMath::FInterpTo(LobbyCameraYaw, TargetYaw, DeltaSeconds, 2.4f);
+    // Leans a little towards the pointer, turning back as it goes, so the near and far of the room slide past each other.
+    FVector2D Pointer = FVector2D::ZeroVector;
+    double MouseX = 0.0, MouseY = 0.0;
+    int32 Width = 0, Height = 0;
+    GetViewportSize(Width, Height);
+    if (Width > 0 && Height > 0 && GetMousePosition(MouseX, MouseY))
+    {
+        Pointer = FVector2D(FMath::Clamp(MouseX / Width * 2.0 - 1.0, -1.0, 1.0), FMath::Clamp(MouseY / Height * 2.0 - 1.0, -1.0, 1.0));
+    }
+    LobbyPointer = FMath::Vector2DInterpTo(LobbyPointer, Pointer, DeltaSeconds, 3.2f);
     const FVector CamLoc = BaseLoc + BaseRot.RotateVector(LobbyCameraOffset +
-        FVector(FMath::Cos(Time * .24) * 5.0, FMath::Sin(Time * .23) * 12.0, FMath::Sin(Time * .29) * 4.0));
+        FVector(FMath::Cos(Time * .24) * 4.0, FMath::Sin(Time * .23) * 7.0 + LobbyPointer.X * 24.0, FMath::Sin(Time * .29) * 3.0 - LobbyPointer.Y * 11.0));
     const FRotator CamRot = BaseRot + FRotator(
-        FMath::Sin(Time * .23) * .18, LobbyCameraYaw + FMath::Cos(Time * .19) * .26, 0.0);
+        FMath::Sin(Time * .23) * .14 - LobbyPointer.Y * .35, LobbyCameraYaw + FMath::Cos(Time * .19) * .2 - LobbyPointer.X * .75, 0.0);
 
     bool bNewCamera = false;
     if (!LobbyCamera)
@@ -329,9 +415,9 @@ void AHouseController::UpdateVictoryCamera(float DeltaSeconds, bool bMomWon)
     }
     else
     {
-        const FVector BaseLoc = LobbyCameraAnchor ? LobbyCameraAnchor->GetActorLocation() : FVector(-465.0, -1070.0, 249.0);
-        const FRotator BaseRot = LobbyCameraAnchor ? LobbyCameraAnchor->GetActorRotation()
-            : (FVector(-576.0, 750.0, 65.0) - BaseLoc).Rotation();
+        // Framed for AHouseHUD::UpdateVictoryDiorama, so it does not follow the lobby camera.
+        const FVector BaseLoc(-465.0, -1070.0, 249.0);
+        const FRotator BaseRot = (FVector(-576.0, 750.0, 65.0) - BaseLoc).Rotation();
         const FVector CloserPos = BaseLoc + BaseRot.RotateVector(FVector(240.0, -35.0, -35.0));
         const FVector LookTarget(-720.0, 560.0, 122.0);
         CamLoc = CloserPos + BaseRot.RotateVector(FVector(

@@ -1,6 +1,7 @@
 #include "HouseGameInstance.h"
 #include "Engine/Engine.h"
 #include "Engine/NetDriver.h"
+#include "GameFramework/GameUserSettings.h"
 #include "GameFramework/PlayerController.h"
 #include "IPAddress.h"
 #include "Interfaces/OnlineExternalUIInterface.h"
@@ -8,6 +9,8 @@
 #include "Interfaces/OnlineIdentityInterface.h"
 #include "Interfaces/OnlinePresenceInterface.h"
 #include "Kismet/GameplayStatics.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/App.h"
 #include "Misc/Base64.h"
 #include "Misc/CommandLine.h"
 #include "OnlineSessionSettings.h"
@@ -32,7 +35,7 @@ namespace
     constexpr int32 LocalUser = 0;
     constexpr int32 HouseCapacity = 8;
     const FName HouseVersion(TEXT("MOMS_COMING_HOME"));
-    const FString PrototypeVersion(TEXT("v8"));
+    const FString PrototypeVersion(TEXT("v9"));
     const FName HouseMap(TEXT("/Game/House/L_House"));
     const FName HouseOpenSlots(TEXT("HOUSE_OPEN"));
     constexpr TCHAR CodeOption[] = TEXT("HouseCode");
@@ -125,6 +128,50 @@ void UHouseGameInstance::Init()
     GEngine->OnTravelFailure().AddUObject(this, &ThisClass::TravelFailed);
     bUsingLan = FParse::Param(FCommandLine::Get(), TEXT("nosteam"));
     EnsureSteamInviteDelegate();
+
+    // The engine starts everyone on Epic. Measure the PC once instead, unless the player has already picked a preset.
+    UGameUserSettings* Settings = GEngine->GetGameUserSettings();
+    if (!GIsEditor && FApp::CanEverRender() && Settings && Settings->GetLastGPUBenchmarkResult() < 0.f && GetVideoPreset(Scalability::GetQualityLevels()) == 3)
+    {
+        ApplyRecommendedVideo(*Settings);
+    }
+    if (!GIsEditor)
+    {
+        Scalability::OnScalabilitySettingsChanged.AddUObject(this, &ThisClass::ChooseUpscaler);
+        ChooseUpscaler(Scalability::GetQualityLevels());
+    }
+}
+
+void UHouseGameInstance::ChooseUpscaler(const Scalability::FQualityLevels& Levels)
+{
+    // TSR alone costs an integrated GPU more than half of its frame. The preset files are not allowed to change this variable.
+    if (IConsoleVariable* Method = IConsoleManager::Get().FindConsoleVariable(TEXT("r.AntiAliasingMethod")))
+    {
+        Method->Set(Levels.AntiAliasingQuality <= 1 ? AAM_TemporalAA : AAM_TSR, ECVF_SetByGameSetting);
+    }
+}
+
+int32 UHouseGameInstance::GetVideoPreset(const Scalability::FQualityLevels& Levels)
+{
+    const int32 Preset = Levels.ViewDistanceQuality;
+    for (const int32 Group : {Levels.AntiAliasingQuality, Levels.ShadowQuality, Levels.GlobalIlluminationQuality, Levels.ReflectionQuality,
+        Levels.PostProcessQuality, Levels.TextureQuality, Levels.EffectsQuality, Levels.FoliageQuality, Levels.ShadingQuality, Levels.LandscapeQuality})
+    {
+        if (Group != Preset) { return INDEX_NONE; }
+    }
+    return Preset;
+}
+
+void UHouseGameInstance::ApplyRecommendedVideo(UGameUserSettings& Settings)
+{
+    Settings.RunHardwareBenchmark();
+    // One preset for everything, so Options shows its name. Shadows follow the weaker of CPU and GPU, lighting follows the GPU.
+    const int32 Level = FMath::Clamp(FMath::Min(Settings.GetGlobalIlluminationQuality(), Settings.GetShadowQuality()), 0, 3);
+    Settings.SetOverallScalabilityLevel(Level);
+    Settings.SetResolutionScaleValueEx(PresetResolutionScales[Level]);
+    Settings.ApplyHardwareBenchmarkResults();
+    UE_LOG(LogTemp, Display, TEXT("Mom's Coming Home picked video preset %d (GPU %.0f, CPU %.0f)"), Level,
+        Settings.GetLastGPUBenchmarkResult(), Settings.GetLastCPUBenchmarkResult());
 }
 
 void UHouseGameInstance::EnsureSteamInviteDelegate()

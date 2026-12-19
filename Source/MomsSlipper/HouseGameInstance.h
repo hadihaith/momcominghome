@@ -1,11 +1,13 @@
 #pragma once
 
 #include "Engine/GameInstance.h"
+#include "Scalability.h"
 #include "Engine/TimerHandle.h"
 #include "Interfaces/OnlineSessionInterface.h"
 #include "HouseGameInstance.generated.h"
 
 class FOnlineSessionSearch;
+class UGameUserSettings;
 
 struct FHouseLobbyInfo
 {
@@ -46,6 +48,18 @@ public:
     void ToggleLobbyVisibility();
     bool IsHostedLobbyPublic() const { return bHostedLobbyPublic; }
     const FString& GetHostedLobbyCode() const { return HostedLobbyCode; }
+
+    /** The resolution scale that goes with each quality preset, Low to Cinematic. */
+    static constexpr float PresetResolutionScales[] = {70.f, 80.f, 90.f, 100.f, 100.f};
+    /**
+     * The preset every group is on, or INDEX_NONE for a mix. The engine's own version also wants its default resolution
+     * scale, which is a separate option here and which is still 0 on a fresh install.
+     */
+    static int32 GetVideoPreset(const Scalability::FQualityLevels& Levels);
+    /** Measures this PC and applies the best preset it runs smoothly. Takes a second or two. */
+    static void ApplyRecommendedVideo(UGameUserSettings& Settings);
+    /** Low and Medium use TAA, the others TSR. */
+    void ChooseUpscaler(const Scalability::FQualityLevels& Levels);
     bool CanJoinHostedLobby(const FString& SteamAddress, const FString& Options) const;
     void UpdateHostedLobbySlots(int32 PlayerCount);
     FString GetLobbyStatus() const { return LobbyStatus; }
@@ -100,6 +114,9 @@ private:
     FTimerHandle MenuReturnTimer;
     FString LobbyStatus;
     FString HostedLobbyCode;
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
+    friend class FHouseLobbySlateTest;
+#endif
     uint64 HostedSteamLobbyId = 0;
     bool bHostedLobbyPublic = false;
     bool bPublicSearchSucceeded = false;

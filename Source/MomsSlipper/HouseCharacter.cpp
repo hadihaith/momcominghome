@@ -1,4 +1,7 @@
 #include "HouseCharacter.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "Animation/AnimSequence.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -73,6 +76,13 @@ AHouseCharacter::AHouseCharacter()
 
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> SkinMatAsset(TEXT("/Game/House/Materials/M_SkinSolid"));
     SkinSolidMaterial = SkinMatAsset.Object;
+
+    static ConstructorHelpers::FObjectFinderOptional<UAnimSequence> LaughAsset(TEXT("/Game/House/Animation/Emotes/A_Emote_PointAndLaugh"));
+    static ConstructorHelpers::FObjectFinderOptional<UAnimSequence> DanceAsset(TEXT("/Game/House/Animation/Emotes/A_Emote_VictoryDance"));
+    static ConstructorHelpers::FObjectFinderOptional<UAnimSequence> TPoseAsset(TEXT("/Game/House/Animation/Emotes/A_Emote_SpinTPose"));
+    EmotePointAndLaugh = LaughAsset.Get();
+    EmoteVictoryDance = DanceAsset.Get();
+    EmoteSpinTPose = TPoseAsset.Get();
 }
 
 void AHouseCharacter::SetBodySize(float Size, float Speed)
@@ -132,10 +142,25 @@ void AHouseCharacter::BeginPlay()
     {
         InitializeRetargetedBody(*GetMesh(), *CharacterVisual);
     }
+    if (GetNetMode() != NM_DedicatedServer)
+    {
+        HeadBobHandle = GetVisibleBody()->RegisterOnBoneTransformsFinalizedDelegate(
+            FOnBoneTransformsFinalizedMultiCast::FDelegate::CreateUObject(this, &ThisClass::ApplyVoiceHeadBob));
+    }
     PreviousYaw = GetActorRotation().Yaw;
     PreviousVelocity = GetVelocity();
     RegisterVoice();
     RefreshSkin();
+}
+
+void AHouseCharacter::EndPlay(const EEndPlayReason::Type Reason)
+{
+    if (HeadBobHandle.IsValid())
+    {
+        GetVisibleBody()->UnregisterOnBoneTransformsFinalizedDelegate(HeadBobHandle);
+        HeadBobHandle.Reset();
+    }
+    Super::EndPlay(Reason);
 }
 
 void AHouseCharacter::InitializeRetargetedBody(USkeletalMeshComponent& Source, USkeletalMeshComponent& Target) const
@@ -177,6 +202,8 @@ void AHouseCharacter::Tick(float DeltaSeconds)
         return;
     }
     UpdateFootsteps(DeltaSeconds);
+    UpdateVoiceBob(DeltaSeconds);
+    UpdateEmote();
     CameraCrouchLagZ = FMath::FInterpTo(CameraCrouchLagZ, 0.f, DeltaSeconds, 14.f);
     if (Boom)
     {
@@ -226,7 +253,8 @@ void AHouseCharacter::Tick(float DeltaSeconds)
         ? GetClass()->GetDefaultObject<AHouseCharacter>()->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight() -
             GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()
         : 0.f;
-    GetMesh()->SetRelativeLocation(BaseMeshRelativeLocation + FVector(0, 0, CrouchAdjustment));
+    const float VoiceBob = VoiceLevel * HouseVoiceTuning::BodyBobHeight * FMath::Abs(FMath::Sin(VoiceBobPhase));
+    GetMesh()->SetRelativeLocation(BaseMeshRelativeLocation + FVector(0, 0, CrouchAdjustment + VoiceBob));
     GetMesh()->SetRelativeRotation(FRotator(CurrentLeanRoll, BaseMeshRelativeRotation.Yaw, -CurrentLeanPitch));
     GetMesh()->SetRelativeScale3D(FVector(BaseMeshScale * InvXZ, BaseMeshScale * InvXZ, BaseMeshScale * StretchZ));
 }
@@ -321,6 +349,11 @@ void AHouseCharacter::Move(const FInputActionValue& Value)
         return;
     }
     const FVector2D Axis = Value.Get<FVector2D>();
+    if (!Axis.IsNearlyZero())
+    {
+        // The player's own screen drops the emote on the key press, before any speed builds up.
+        StopEmoteSlot(HouseEmoteTuning::CancelSeconds);
+    }
     const FRotationMatrix Facing(FRotator(0, Controller->GetControlRotation().Yaw, 0));
     AddMovementInput(Facing.GetUnitAxis(EAxis::X), Axis.Y);
     AddMovementInput(Facing.GetUnitAxis(EAxis::Y), Axis.X);
@@ -344,6 +377,7 @@ void AHouseCharacter::JumpPressed(const FInputActionValue& Value)
 {
     if (AllowsMovementInput())
     {
+        StopEmoteSlot(HouseEmoteTuning::CancelSeconds);
         Jump();
     }
 }
@@ -391,6 +425,149 @@ void AHouseCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutL
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(AHouseCharacter, VoiceSpace);
+}
+
+UAnimSequence* AHouseCharacter::GetEmoteAnim(const EHouseEmote Emote) const
+{
+    switch (Emote)
+    {
+    case EHouseEmote::PointAndLaugh: return EmotePointAndLaugh;
+    case EHouseEmote::FloorFlop: return EmoteFloorFlop;
+    case EHouseEmote::VictoryDance: return EmoteVictoryDance;
+    case EHouseEmote::SpinTPose: return EmoteSpinTPose;
+    default: return nullptr;
+    }
+}
+
+bool AHouseCharacter::CanEmote() const
+{
+    return !bIsCrouched && GetCharacterMovement()->IsMovingOnGround() && GetVelocity().SizeSquared2D() <= 100.f;
+}
+
+void AHouseCharacter::PlayEmote(const EHouseEmote Emote)
+{
+    UAnimInstance* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+    UAnimSequence* Sequence = GetEmoteAnim(Emote);
+    if (GetNetMode() == NM_DedicatedServer || !Anim || !Sequence || !CanEmote())
+    {
+        return;
+    }
+    ActiveEmoteMontage = Anim->PlaySlotAnimationAsDynamicMontage(Sequence, TEXT("DefaultSlot"),
+        HouseEmoteTuning::BlendInSeconds, HouseEmoteTuning::BlendOutSeconds);
+    ActiveEmote = ActiveEmoteMontage ? Emote : EHouseEmote::None;
+}
+
+void AHouseCharacter::StopEmoteSlot(const float BlendOutSeconds)
+{
+    if (ActiveEmoteMontage)
+    {
+        if (UAnimInstance* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
+        {
+            Anim->Montage_Stop(BlendOutSeconds, ActiveEmoteMontage);
+        }
+        ActiveEmoteMontage = nullptr;
+        ActiveEmote = EHouseEmote::None;
+    }
+}
+
+void AHouseCharacter::UpdateEmote()
+{
+    if (!ActiveEmoteMontage)
+    {
+        return;
+    }
+    const UAnimInstance* Anim = GetMesh()->GetAnimInstance();
+    if (!Anim || !Anim->Montage_IsPlaying(ActiveEmoteMontage))
+    {
+        ActiveEmoteMontage = nullptr;
+        ActiveEmote = EHouseEmote::None;
+    }
+    else if (!CanEmote())
+    {
+        // Movement is replicated, so every other screen cancels here as soon as the body moves or jumps.
+        StopEmoteSlot(HouseEmoteTuning::CancelSeconds);
+    }
+}
+
+void AHouseCharacter::UpdateVoiceBob(const float DeltaSeconds)
+{
+    float Target = 0.f;
+    if (Talker)
+    {
+        if (Talker->IsBabyVoice() != WantsBabyVoice())
+        {
+            Talker->SetBabyVoice(WantsBabyVoice());
+        }
+        Target = Talker->UpdateLevel(*this);
+    }
+    // Snap open on a shout, settle a little slower between words.
+    VoiceLevel = FMath::FInterpTo(VoiceLevel, Target, DeltaSeconds, Target > VoiceLevel ? 22.f : 11.f);
+    if (VoiceLevel < 0.005f)
+    {
+        VoiceLevel = 0.f;
+        VoiceBobPhase = 0.f;
+        return;
+    }
+    VoiceBobPhase = FMath::Fmod(VoiceBobPhase + DeltaSeconds * (11.f + 9.f * VoiceLevel), UE_TWO_PI * 2.f);
+}
+
+void AHouseCharacter::ApplyVoiceHeadBob()
+{
+    USkeletalMeshComponent* Body = GetVisibleBody();
+    const USkeletalMesh* Asset = Body ? Body->GetSkeletalMeshAsset() : nullptr;
+    if (VoiceLevel <= 0.f || !Asset || Body->IsSimulatingPhysics())
+    {
+        return;
+    }
+    if (HeadBobMesh.Get() != Asset)
+    {
+        HeadBobMesh = Asset;
+        const FReferenceSkeleton& Skeleton = Asset->GetRefSkeleton();
+        const auto Gather = [&Skeleton](const TCHAR* Root, TArray<int32>& OutBones)
+        {
+            OutBones.Reset();
+            const int32 RootIndex = Skeleton.FindBoneIndex(Root);
+            for (int32 Index = FMath::Max(0, RootIndex); RootIndex != INDEX_NONE && Index < Skeleton.GetNum(); ++Index)
+            {
+                // Parents always come first, so one pass finds every descendant.
+                if (Index == RootIndex || OutBones.Contains(Skeleton.GetParentIndex(Index)))
+                {
+                    OutBones.Add(Index);
+                }
+            }
+        };
+        Gather(TEXT("head"), HeadBones);
+        Gather(TEXT("jaw"), JawBones);
+    }
+    // The pose was just written and nothing has read it yet: sockets, attached parts and the renderer all update after this.
+    TArray<FTransform>& Pose = const_cast<TArray<FTransform>&>(Body->GetComponentSpaceTransforms());
+    if (HeadBones.IsEmpty() || !Pose.IsValidIndex(HeadBones.Last()) || (!JawBones.IsEmpty() && !Pose.IsValidIndex(JawBones.Last())))
+    {
+        return;
+    }
+    const FTransform& ToWorld = Body->GetComponentTransform();
+    const FVector Right = ToWorld.InverseTransformVectorNoScale(GetActorRightVector()).GetSafeNormal();
+    const FVector Forward = ToWorld.InverseTransformVectorNoScale(GetActorForwardVector()).GetSafeNormal();
+    const auto Swing = [&Pose](const TArray<int32>& Bones, const FQuat& Turn, const double Swell)
+    {
+        const FVector Pivot = Pose[Bones[0]].GetTranslation();
+        for (const int32 Bone : Bones)
+        {
+            FTransform& Transform = Pose[Bone];
+            Transform.SetTranslation(Pivot + Turn.RotateVector(Transform.GetTranslation() - Pivot) * Swell);
+            Transform.SetRotation((Turn * Transform.GetRotation()).GetNormalized());
+            Transform.SetScale3D(Transform.GetScale3D() * Swell);
+        }
+    };
+    const float Flap = 0.5f + 0.5f * FMath::Sin(VoiceBobPhase * 2.f);
+    if (!JawBones.IsEmpty())
+    {
+        Swing(JawBones, FQuat(Right, FMath::DegreesToRadians(HouseVoiceTuning::JawDegrees * VoiceLevel * (0.35f + 0.65f * Flap))), 1.0);
+    }
+    const float Back = HouseVoiceTuning::HeadBackDegrees * VoiceLevel * (0.45f + 0.55f * Flap);
+    const float Wag = HouseVoiceTuning::HeadWagDegrees * VoiceLevel * FMath::Sin(VoiceBobPhase);
+    Swing(HeadBones, FQuat(Forward, FMath::DegreesToRadians(Wag)) * FQuat(Right, FMath::DegreesToRadians(-Back)),
+        1.0 + HouseVoiceTuning::HeadSwell * VoiceLevel * Flap);
 }
 
 void AHouseCharacter::UpdateFootsteps(float DeltaSeconds)

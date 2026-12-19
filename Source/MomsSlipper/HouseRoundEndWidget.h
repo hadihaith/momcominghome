@@ -72,6 +72,7 @@ private:
     bool bNeedsFocus = false;
     bool bVisible = false;
     FSlateBrush DrawerBrush;
+    FSlateBrush ColorDotBrush;
     FSlateBrush CardBrush;
     FSlateBrush RuleBrush;
     FButtonStyle PrimaryStyle;

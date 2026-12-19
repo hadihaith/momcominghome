@@ -40,7 +40,7 @@ private:
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
     friend class FHouseLobbySlateTest;
 #endif
-    enum class EOptionsTab : uint8 { Sound, Video, Controls };
+    enum class EOptionsTab : uint8 { General, Sound, Video, Controls };
     enum class EConfirmation : uint8 { None, Quit, Leave };
 
     void InitStyles();
@@ -59,6 +59,9 @@ private:
     void SelectLobby(int32 Index, bool bFocus);
     void JoinSelected();
     void JoinCode();
+    void ToggleStreamerMode();
+    FText GetShownJoinCode() const;
+    void CopyJoinCode();
 
     AHouseController* Controller() const;
     const AHouseGameState* State() const;
@@ -80,6 +83,7 @@ private:
     TSharedRef<SWidget> BuildOptions();
     TSharedRef<SWidget> BuildConnected();
     TSharedRef<SWidget> BuildModal();
+    TSharedRef<SWidget> BuildGeneral();
     TSharedRef<SWidget> BuildSound();
     TSharedRef<SWidget> BuildVideo();
     TSharedRef<SWidget> BuildControls();
@@ -96,7 +100,7 @@ private:
 
     TWeakObjectPtr<AHouseHUD> OwnerHUD;
     EHouseLobbyView View = EHouseLobbyView::Title;
-    EOptionsTab Tab = EOptionsTab::Sound;
+    EOptionsTab Tab = EOptionsTab::General;
     EConfirmation Confirmation = EConfirmation::None;
     bool bNeedsFocus = true;
     bool bOnlineServiceReady = false;
@@ -106,6 +110,7 @@ private:
     FHouseVolumeSettings Volumes;
     float PendingFrameRate = 0.f;
     float PendingResolutionScale = 100.f;
+    static constexpr float TaglineSeconds = 6.f;
     float IntroElapsed = 0.f;
     float RailWidth = 510.f;
     double NextOnlineCheck = 0.0;
@@ -122,6 +127,8 @@ private:
     TSharedPtr<SWidgetSwitcher> OptionPages;
     TSharedPtr<SWidget> ModalContent;
     TSharedPtr<SButton> ModalCancel;
+    /** The title itself is a button: poke it and see. */
+    TSharedPtr<SButton> TitleLockup;
     TSharedPtr<SEditableTextBox> JoinCodeInput;
     TSharedPtr<SVerticalBox> LobbyList;
     TSharedPtr<SVerticalBox> Roster;
@@ -131,8 +138,12 @@ private:
     TWeakPtr<SWidget> PreviousFocus;
     FSlateBrush DrawerBrush;
     FSlateBrush RuleBrush;
+    FSlateBrush TagBrush;
+    FSlateBrush DotBrush;
     FButtonStyle ActionStyle;
     FButtonStyle RailStyle;
+    FButtonStyle StartStyle;
+    FButtonStyle TitleStyle;
     FButtonStyle TabInactiveButtonStyle;
     FButtonStyle TabActiveButtonStyle;
     FButtonStyle RowSelectedStyle;

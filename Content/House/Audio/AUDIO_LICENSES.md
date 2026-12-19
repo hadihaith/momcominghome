@@ -43,8 +43,28 @@ These sounds are synthesized from scratch by `Scripts/create_comedy_audio.py` wi
 | S_Step_Kid_{Wood,Carpet,Tile,Stairs}_1–4 | Footsteps | 0.19–0.31 s | `step(surface, heavy=False)` (seeds 100–133) |
 | S_Step_Mom_{Wood,Carpet,Tile,Stairs}_1–4 | Footsteps | 0.29–0.48 s | `step(surface, heavy=True)` plus a slipper slap (seeds 200–233) |
 | SC_Step_{Kid,Mom}_{Wood,Carpet,Tile,Stairs} | Footsteps | cue | Random no-repeat, pitch 0.94–1.06; attenuation and occlusion come from code |
+| S_MomOww_{Long,Triple,Yelp} | Mischief | 1.40–1.64 s | `make_oww_*` (seeds 401–403) |
+| S_MomMutter_1–3 | Mischief | 1.39–1.59 s | `make_mutter` (seeds 410–412), no real words |
+| S_Squeak_1–3 | Mischief | 0.42 s | `make_squeak` (seeds 420–422) |
+| S_Whoopee_1–2 | Mischief | 1.10–1.24 s | `make_whoopee` (seeds 430–431) |
+| S_LegoSpill_1–2 | Mischief | 1.34 s | `make_lego_spill` (seeds 440–441) |
+| SC_{MomOww,MomMutter,Squeak,Whoopee,LegoSpill} | Mischief | cue | Random no-repeat; attenuation and occlusion come from code |
+| S_Loop_{TV,Blender,Radio,Faucet,Vacuum} | Mischief | 2.4–5.7 s | `make_loop_*` (seeds 501–505), looping. The TV and radio tunes were written for this project |
+| S_ChaosSting, S_Overdrive | Chaos | 1.22 s, 2.55 s | `make_chaos_sting`, `make_overdrive` (seeds 610–611) |
+| S_PowerDown, S_PowerUp, S_Flashlight | Chaos | 0.13–1.25 s | `make_power`, `make_flashlight` (seeds 612–614) |
+| S_Sonar, S_Pinata | Chaos | 1.98 s, 1.36 s | `make_sonar`, `make_pinata` (seeds 615, 630) |
+| S_PhonePrank_1–2, S_SugarRush_1–2 | Chaos | 1.28–1.60 s | `make_phone_prank` (seeds 620–621), `make_sugar_rush` (seeds 640–641) |
+| SC_* for the sounds above | Chaos | cue | Attenuation comes from code |
+| S_Loop_{ToyBox,Chase,Phone} | Chaos | 2.0–9.5 s | `make_loop_*` (seeds 601–603), looping. The tunes were written for this project. ToyBox and Chase use the Music class |
+| S_Bamboozled_1–2 | Slapstick | 1.90 s | `make_bamboozled` (seeds 710–711) |
+| S_Tumble_1–2 | Slapstick | 1.29 s | `make_tumble` (seeds 720–721) |
+| SC_Bamboozled, SC_Tumble | Slapstick | cue | Attenuation comes from code |
+| S_Loop_{Giggle,Pant} | Slapstick | 1.8–2.4 s | `make_loop_giggle`, `make_loop_pant` (seeds 701–702), looping |
+| S_UiHover_1–4, S_UiClick_1–3, S_UiTab_1–2 | Interface | 0.1–0.4 s | `make_ui_hover`, `make_ui_click`, `make_ui_tab` (seeds 800–821) |
+| S_UiPop_1–2, S_UiCreak_1–2 | Interface | 0.4–0.9 s | `make_ui_pop`, `make_ui_creak` (seeds 830–841) |
+| SC_UiHover, SC_UiClick, SC_UiTab, SC_UiPop, SC_UiCreak | Interface | cue | Played in 2D |
 
-Regenerated 2026-12-16. The seeds are fixed, so rerunning the script reproduces the same files.
+Mischief, Chaos and Slapstick sounds generated 2026-12-18, Interface sounds 2026-12-19. Everything else regenerated 2026-12-16. The seeds are fixed, so rerunning the script reproduces the same files, except that ten of Mom's footsteps would end slightly cleaner: the mixer's handling of late layers was fixed on 2026-12-18 and the footsteps were not re-imported.
 
 ## Sound classes
 

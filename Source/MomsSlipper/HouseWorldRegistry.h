@@ -5,8 +5,11 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "HouseWorldRegistry.generated.h"
 
+class AHouseAppliance;
 class AHouseCage;
+class AHouseEventPickup;
 class AHouseHider;
+class AHouseLegoBucket;
 class AHouseProp;
 class AHouseSeeker;
 class AHouseSpot;
@@ -86,6 +89,15 @@ private:
     TArray<TObjectPtr<T>>& List();
 
     UPROPERTY(Transient)
+    TArray<TObjectPtr<AHouseAppliance>> Appliances;
+
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<AHouseLegoBucket>> LegoBuckets;
+
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<AHouseEventPickup>> EventPickups;
+
+    UPROPERTY(Transient)
     TArray<TObjectPtr<AHouseCage>> Cages;
 
     UPROPERTY(Transient)
@@ -101,6 +113,9 @@ private:
     TArray<TObjectPtr<AHouseSpot>> Spots;
 };
 
+template <> inline TArray<TObjectPtr<AHouseAppliance>>& UHouseWorldRegistry::List<AHouseAppliance>() { return Appliances; }
+template <> inline TArray<TObjectPtr<AHouseLegoBucket>>& UHouseWorldRegistry::List<AHouseLegoBucket>() { return LegoBuckets; }
+template <> inline TArray<TObjectPtr<AHouseEventPickup>>& UHouseWorldRegistry::List<AHouseEventPickup>() { return EventPickups; }
 template <> inline TArray<TObjectPtr<AHouseCage>>& UHouseWorldRegistry::List<AHouseCage>() { return Cages; }
 template <> inline TArray<TObjectPtr<AHouseHider>>& UHouseWorldRegistry::List<AHouseHider>() { return Hiders; }
 template <> inline TArray<TObjectPtr<AHouseProp>>& UHouseWorldRegistry::List<AHouseProp>() { return Props; }

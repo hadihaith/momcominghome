@@ -374,10 +374,14 @@ def tune_menu_camera(actors, by_label):
     component.set_editor_property("constrain_aspect_ratio", False)
     component.set_editor_property("post_process_blend_weight", 1.0)
     settings = component.get_editor_property("post_process_settings")
+    # Golden hour, for the menus only: the house keeps its own sun and grade in a round.
     override(settings, depth_of_field_enabled=True, depth_of_field_sensor_width=36.0,
-             depth_of_field_focal_distance=1450.0, depth_of_field_fstop=3.2,
-             depth_of_field_min_fstop=1.2, vignette_intensity=0.08,
-             bloom_intensity=0.13, lens_flare_intensity=0.0, motion_blur_amount=0.0)
+             depth_of_field_focal_distance=900.0, depth_of_field_fstop=3.6,
+             depth_of_field_min_fstop=1.2, vignette_intensity=0.16,
+             white_temp=7300.0, color_saturation=ue.Vector4(1.16, 1.14, 1.12, 1.0),
+             color_contrast=ue.Vector4(1.05, 1.05, 1.05, 1.0), color_gain=ue.Vector4(1.06, 1.01, 0.95, 1.0),
+             color_offset_shadows=ue.Vector4(0.006, 0.0, 0.011, 0.0),
+             bloom_intensity=0.32, lens_flare_intensity=0.0, motion_blur_amount=0.0)
     component.set_editor_property("post_process_settings", settings)
 
 

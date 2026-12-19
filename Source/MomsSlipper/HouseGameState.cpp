@@ -1,5 +1,22 @@
 #include "HouseGameState.h"
+#include "HouseChaosEvents.h"
+#include "HouseSocialSettings.h"
 #include "Net/UnrealNetwork.h"
+
+AHouseGameState::AHouseGameState()
+{
+    Chaos = CreateDefaultSubobject<UHouseChaosEventComponent>(TEXT("Chaos"));
+}
+
+void AHouseGameState::BeginPlay()
+{
+    Super::BeginPlay();
+    if (HasAuthority())
+    {
+        bBabyVoicePitch = FHouseSocialSettings::Get().bBabyVoicePitch;
+        Chaos->SetEventsEnabled(FHouseSocialSettings::Get().bChaosEvents);
+    }
+}
 
 int32 AHouseGameState::GetSecondsLeft() const
 {
@@ -10,4 +27,5 @@ void AHouseGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutL
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(AHouseGameState, Round);
+    DOREPLIFETIME(AHouseGameState, bBabyVoicePitch);
 }

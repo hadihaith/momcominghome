@@ -58,6 +58,7 @@ public:
 private:
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
     friend class FHouseRoundEndTest;
+    friend struct FHouseNetworkTestAccess;
 #endif
     void SetPhase(EHousePhase Phase, float Seconds = 0.f);
     void AdvancePhase();

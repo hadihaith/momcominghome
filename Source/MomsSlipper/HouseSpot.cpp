@@ -9,6 +9,7 @@
 #include "HouseGameState.h"
 #include "HouseHider.h"
 #include "HouseSeeker.h"
+#include "HouseSlapstick.h"
 #include "HouseSpotAnimatorComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
@@ -229,7 +230,29 @@ bool AHouseSpot::CanEnter(const AHouseHider& Hider) const
     return Hider.Detention == EHouseDetention::Free &&
         RepState.State == EHidingSpotState::Empty &&
         !IsValid(RepState.Occupant) &&
+        !IsValid(RepState.Decoy) &&
         !IsValid(RepState.CheckingSeeker);
+}
+
+void AHouseSpot::SetDecoy(AHouseDecoy* Decoy)
+{
+    if (HasAuthority())
+    {
+        RepState.Decoy = Decoy;
+        if (Decoy) { RustleDecoy(); }
+        else { FlushSpotNet(); }
+    }
+}
+
+void AHouseSpot::RustleDecoy()
+{
+    if (HasAuthority() && RepState.State == EHidingSpotState::Empty && IsValid(RepState.Decoy))
+    {
+        RepState.LastEvent = EHidingSpotEvent::RestlessTell;
+        ++RepState.EventId;
+        OnRep_SpotState();
+        FlushSpotNet();
+    }
 }
 
 bool AHouseSpot::CanManualCheck(const AHouseSeeker& Seeker) const
@@ -420,6 +443,10 @@ void AHouseSpot::ResolveManualCheck()
         return;
     }
 
+    if (AHouseDecoy* Decoy = RepState.Decoy.Get())
+    {
+        Decoy->Pop(Seeker);
+    }
     const double Now = ServerNow();
     if (RepState.State == EHidingSpotState::Empty || !IsValid(Hider))
     {
@@ -445,7 +472,7 @@ void AHouseSpot::ResolveManualCheck()
     }
 }
 
-bool AHouseSpot::HandleSlipperImpact(const FVector& ImpactPoint)
+bool AHouseSpot::HandleSlipperImpact(const FVector& ImpactPoint, AHouseSeeker* Thrower)
 {
     if (!HasAuthority())
     {
@@ -493,6 +520,11 @@ bool AHouseSpot::HandleSlipperImpact(const FVector& ImpactPoint)
         RepState = PriorState;
     }
 
+    if (AHouseDecoy* Decoy = RepState.Decoy.Get())
+    {
+        // Still a miss: the slipper carries on and Mom pays for it.
+        Decoy->Pop(Thrower);
+    }
     if (RepState.State == EHidingSpotState::Empty)
     {
         GetWorldTimerManager().ClearTimer(StateTimer);

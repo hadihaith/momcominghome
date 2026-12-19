@@ -25,6 +25,9 @@ public:
     void InitializeVisuals(AHouseSpot& InOwnerSpot);
     void HandleSpotEvent(EHidingSpotState NewState, EHidingSpotEvent Event, bool bOccupantTalking);
     void SetVoiceActive(bool bTalking);
+    /** The occupant's loudness (0 to 1), refreshed every frame while they hide: the door shakes with their voice. */
+    void SetVoiceLevel(float Level);
+    float GetVoiceShake() const { return VoiceVibAlpha; }
     void TriggerLegacyShake(float Intensity, float Duration);
     void ResetVisuals();
 
@@ -126,6 +129,7 @@ private:
     float RattleElapsed = 0.f;
     float BreathPhase = 0.f;
     float VoiceVibAlpha = 0.f;
+    float VoiceLevel = 0.f;
     bool bVoiceTalking = false;
 
     float DustRemaining = 0.f;

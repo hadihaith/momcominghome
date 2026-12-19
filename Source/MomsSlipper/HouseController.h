@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GameFramework/PlayerController.h"
+#include "HouseTypes.h"
 #include "HouseController.generated.h"
 
 class ACameraActor;
@@ -27,6 +28,12 @@ public:
     void LobbyLeave();
     void LobbySelect(int32 Index);
     void LobbyQuit();
+    /** Host only: switches the kids' baby voice for everyone and remembers it for the next lobby. */
+    void LobbyToggleBabyVoice();
+    void LobbyToggleChaosEvents();
+    void RequestEmote(EHouseEmote Emote);
+    /** Keys 4 to 7. Returns None for any other key. */
+    static EHouseEmote EmoteForKey(const FKey& Key);
     void ResultsPlayAgain();
     void ResultsReturnToLobby();
     void ResultsToggleAutoRotateMom();
@@ -47,6 +54,14 @@ private:
     void UpdatePeekCamera(float DeltaSeconds, AHouseSpot& Spot);
     void StartVoice();
     void StopVoice();
+    void EmoteKey(EHouseEmote Emote);
+    void EmoteKey4();
+    void EmoteKey5();
+    void EmoteKey6();
+    void EmoteKey7();
+
+    UFUNCTION(Server, Reliable)
+    void ServerPlayEmote(EHouseEmote Emote);
 
     UFUNCTION(Server, Reliable)
     void ServerStartRound();
@@ -112,6 +127,8 @@ private:
     FRotator PeekBaseRot = FRotator::ZeroRotator;
     FVector LobbyCameraOffset = FVector::ZeroVector;
     float LobbyCameraYaw = 0.f;
+    /** Where the pointer is, -1 to 1 across and down the screen, smoothed for the lobby camera. */
+    FVector2D LobbyPointer = FVector2D::ZeroVector;
     double NextCameraSearch = 0.0;
     double ResultsPhaseEnteredRealTime = -1.0;
     bool bWasPeeking = false;

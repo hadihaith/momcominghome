@@ -8,6 +8,7 @@ class AHouseSeeker;
 class UAudioComponent;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
+class UPointLightComponent;
 class UProjectileMovementComponent;
 class USoundAttenuation;
 class USoundBase;
@@ -108,10 +109,25 @@ public:
     UPROPERTY(Transient)
     TArray<TObjectPtr<UMaterialInstanceDynamic>> SparkMaterials;
 
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> FireMaterial;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> FirePaint;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UPointLightComponent> FireLight;
+
+    bool bIsFiery = false;
+
     void ReturnToHand(bool bStartCooldownHide = false);
     void SetHandHidden(bool bNewHidden);
     void Throw(const FVector& Direction, float ChargeAlpha = 0.f, const FVector* SpawnOverride = nullptr);
     void PlayLocalReadyFeedback();
+
+    /** Cosmetic, per machine: Bedtime Overdrive's golden, flickering slipper. */
+    void SetFiery(bool bFiery);
+    bool IsFiery() const { return bIsFiery; }
 
     /** Launch speed for a throw, scaled from the editable ThrowSpeed. */
     float GetLaunchSpeed(float ChargeAlpha) const;
