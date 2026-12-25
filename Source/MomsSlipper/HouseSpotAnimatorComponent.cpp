@@ -1,17 +1,12 @@
 #include "HouseSpotAnimatorComponent.h"
-#include "Components/BoxComponent.h"
-#include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
-#include "Components/TextRenderComponent.h"
-#include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
-#include "HouseGameState.h"
+#include "HouseMidnightSnack.h"
 #include "HouseSpot.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
-#include "Materials/MaterialInterface.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
 #include "UObject/ConstructorHelpers.h"
@@ -20,20 +15,6 @@ UHouseSpotAnimatorComponent::UHouseSpotAnimatorComponent()
 {
     PrimaryComponentTick.bCanEverTick = true;
     PrimaryComponentTick.bStartWithTickEnabled = false;
-
-    static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeAsset(TEXT("/Engine/BasicShapes/Cube"));
-    static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereAsset(TEXT("/Engine/BasicShapes/Sphere"));
-    static ConstructorHelpers::FObjectFinder<UMaterialInterface> WoodAsset(TEXT("/Game/House/Materials/M_Wood"));
-    static ConstructorHelpers::FObjectFinder<UMaterialInterface> RugAsset(TEXT("/Game/House/Materials/M_Rug"));
-    static ConstructorHelpers::FObjectFinder<UMaterialInterface> MintAsset(TEXT("/Game/House/Materials/M_Mint"));
-    static ConstructorHelpers::FObjectFinder<UMaterialInterface> YellowAsset(TEXT("/Game/House/Materials/M_Yellow"));
-
-    CubeMesh = CubeAsset.Object;
-    SphereMesh = SphereAsset.Object;
-    WoodMaterial = WoodAsset.Object;
-    RugMaterial = RugAsset.Object;
-    MintMaterial = MintAsset.Object;
-    YellowMaterial = YellowAsset.Object;
 
     static ConstructorHelpers::FObjectFinder<USoundBase> OpenSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Door_Open_4-1_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> CreakSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Wood_and_Door_Creak_01_Cue"));
@@ -52,6 +33,8 @@ UHouseSpotAnimatorComponent::UHouseSpotAnimatorComponent()
     BustedSlamSound = SlamSoundAsset.Object;
     BustedStingSound = StingSoundAsset.Object;
     SneezeSound = SneezeSoundAsset.Object;
+    static ConstructorHelpers::FObjectFinder<USoundBase> LeavesSoundAsset(TEXT("/Game/House/Audio/Yard/SC_Leaves"));
+    LeavesSound = LeavesSoundAsset.Object;
 }
 
 EHidingSpotArchetype UHouseSpotAnimatorComponent::ResolveArchetype(const FString& SpotName, const FString& ActorLabel, EHidingSpotArchetype Override)
@@ -98,14 +81,17 @@ void UHouseSpotAnimatorComponent::EnsureAttenuations()
 void UHouseSpotAnimatorComponent::InitializeVisuals(AHouseSpot& InOwnerSpot)
 {
     OwnerSpot = &InOwnerSpot;
-    if (GetNetMode() == NM_DedicatedServer || !InOwnerSpot.HitBox)
+    if (GetNetMode() == NM_DedicatedServer)
     {
         return;
     }
 
     ActiveArchetype = ResolveArchetype(InOwnerSpot.SpotName, InOwnerSpot.GetActorNameOrLabel(), InOwnerSpot.Archetype);
-    HitExtent = InOwnerSpot.HitBox->GetUnscaledBoxExtent();
-    OutwardSign = InOwnerSpot.ExitOffset.X >= 0.f ? 1.f : -1.f;
+    if (InOwnerSpot.bLeafy)
+    {
+        // Every noise a bush makes is a rustle.
+        DoorOpenSound = DoorCreakSound = DoorCloseSound = CurtainWhooshSound = LeavesSound;
+    }
 
     ShakingProps.Empty();
     const FVector SpotLoc = InOwnerSpot.GetActorLocation();
@@ -113,7 +99,7 @@ void UHouseSpotAnimatorComponent::InitializeVisuals(AHouseSpot& InOwnerSpot)
     {
         AStaticMeshActor* MeshActor = *It;
         UStaticMeshComponent* Comp = MeshActor ? MeshActor->GetStaticMeshComponent() : nullptr;
-        if (!Comp || Comp->Mobility != EComponentMobility::Movable || MeshActor->ActorHasTag(TEXT("LobbyScenery")))
+        if (!Comp || Comp->Mobility != EComponentMobility::Movable || MeshActor->ActorHasTag(TEXT("LobbyScenery")) || MeshActor->ActorHasTag(AHouseLarder::LeafTag))
         {
             continue;
         }
@@ -127,112 +113,6 @@ void UHouseSpotAnimatorComponent::InitializeVisuals(AHouseSpot& InOwnerSpot)
             ShakingProps.Add(Prop);
         }
     }
-
-    if (!PanelPivot)
-    {
-        PanelPivot = NewObject<USceneComponent>(&InOwnerSpot, TEXT("SpotPanelPivot"));
-        PanelPivot->SetupAttachment(InOwnerSpot.HitBox);
-        PanelPivot->RegisterComponent();
-    }
-    if (!PanelMesh)
-    {
-        PanelMesh = NewObject<UStaticMeshComponent>(&InOwnerSpot, TEXT("SpotPanelMesh"));
-        PanelMesh->SetupAttachment(PanelPivot);
-        PanelMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-        PanelMesh->SetGenerateOverlapEvents(false);
-        PanelMesh->SetCastShadow(false);
-        if (CubeMesh)
-        {
-            PanelMesh->SetStaticMesh(CubeMesh);
-        }
-        PanelMesh->RegisterComponent();
-    }
-
-    const float SeamX = OutwardSign * (HitExtent.X + 2.f);
-    const float WidthY = FMath::Clamp(HitExtent.Y * 1.45f, 36.f, 110.f);
-    const float HeightZ = FMath::Clamp(HitExtent.Z * 1.50f, 34.f, 118.f);
-
-    UMaterialInterface* PanelMat = WoodMaterial;
-    const FString LowerName = InOwnerSpot.SpotName.ToLower();
-    if (ActiveArchetype == EHidingSpotArchetype::SlidingCurtain)
-    {
-        PanelMat = RugMaterial;
-    }
-    else if (LowerName.Contains(TEXT("fridge")) || LowerName.Contains(TEXT("wash")) ||
-             LowerName.Contains(TEXT("shower")) || LowerName.Contains(TEXT("vent")))
-    {
-        PanelMat = MintMaterial;
-    }
-
-    if (ActiveArchetype == EHidingSpotArchetype::HingedDoor)
-    {
-        PivotBaseLoc = FVector(SeamX, -HitExtent.Y * 0.68f, 0.f);
-        PanelBaseScale = FVector(0.035f, WidthY / 100.f, HeightZ / 100.f);
-        PanelMesh->SetRelativeLocation(FVector(0.f, WidthY * 0.5f, 0.f));
-    }
-    else if (ActiveArchetype == EHidingSpotArchetype::SlidingCurtain)
-    {
-        PivotBaseLoc = FVector(SeamX, 0.f, 0.f);
-        PanelBaseScale = FVector(0.025f, WidthY / 100.f, HeightZ / 100.f);
-        PanelMesh->SetRelativeLocation(FVector::ZeroVector);
-    }
-    else if (ActiveArchetype == EHidingSpotArchetype::LiftLid)
-    {
-        PivotBaseLoc = FVector(SeamX, 0.f, HitExtent.Z * 0.72f);
-        PanelBaseScale = FVector(0.035f, WidthY / 100.f, (HeightZ * 0.72f) / 100.f);
-        PanelMesh->SetRelativeLocation(FVector(0.f, 0.f, -HeightZ * 0.36f));
-    }
-    else
-    {
-        PivotBaseLoc = FVector(SeamX, 0.f, HitExtent.Z * 0.65f);
-        PanelBaseScale = FVector(0.02f, WidthY / 100.f, (HeightZ * 0.42f) / 100.f);
-        PanelMesh->SetRelativeLocation(FVector(0.f, 0.f, -HeightZ * 0.21f));
-    }
-
-    PivotBaseRot = FRotator::ZeroRotator;
-    PanelPivot->SetRelativeLocationAndRotation(PivotBaseLoc, PivotBaseRot);
-    PanelMesh->SetRelativeScale3D(PanelBaseScale);
-    if (PanelMat)
-    {
-        PanelMesh->SetMaterial(0, PanelMat);
-    }
-
-    if (ActiveArchetype == EHidingSpotArchetype::HingedDoor || ActiveArchetype == EHidingSpotArchetype::LiftLid)
-    {
-        if (!KnobMesh && SphereMesh)
-        {
-            KnobMesh = NewObject<UStaticMeshComponent>(&InOwnerSpot, TEXT("SpotKnobMesh"));
-            KnobMesh->SetupAttachment(PanelPivot);
-            KnobMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-            KnobMesh->SetGenerateOverlapEvents(false);
-            KnobMesh->SetCastShadow(false);
-            KnobMesh->SetStaticMesh(SphereMesh);
-            if (YellowMaterial)
-            {
-                KnobMesh->SetMaterial(0, YellowMaterial);
-            }
-            KnobMesh->RegisterComponent();
-        }
-        if (KnobMesh)
-        {
-            if (ActiveArchetype == EHidingSpotArchetype::HingedDoor)
-            {
-                KnobMesh->SetRelativeLocation(FVector(OutwardSign * 3.5f, WidthY * 0.86f, 0.f));
-            }
-            else
-            {
-                KnobMesh->SetRelativeLocation(FVector(OutwardSign * 3.5f, 0.f, -HeightZ * 0.56f));
-            }
-            KnobMesh->SetRelativeScale3D(FVector(0.06f));
-            KnobMesh->SetVisibility(false);
-        }
-    }
-    else if (KnobMesh)
-    {
-        KnobMesh->SetVisibility(false);
-    }
-
-    PanelMesh->SetVisibility(false);
 }
 
 void UHouseSpotAnimatorComponent::PlaySpotAudio(USoundBase* Sound, float Volume, float Pitch, USoundAttenuation* Attenuation) const
@@ -287,17 +167,13 @@ void UHouseSpotAnimatorComponent::HandleSpotEvent(EHidingSpotState NewState, EHi
     switch (Event)
     {
     case EHidingSpotEvent::Enter:
-        TargetOpenAlpha = 0.88f;
-        AutoCloseDelay = 0.17f;
-        bCloseSoundPending = true;
+        ClosesIn = 0.17f;
         RattleEnergy = FMath::Max(RattleEnergy, 0.25f);
         PlaySpotAudio(bCurtain ? CurtainWhooshSound.Get() : DoorCreakSound.Get(), 0.78f, FMath::FRandRange(0.95f, 1.06f), LoudAttenuation);
         break;
 
     case EHidingSpotEvent::Exit:
-        TargetOpenAlpha = 0.92f;
-        AutoCloseDelay = 0.16f;
-        bCloseSoundPending = true;
+        ClosesIn = 0.16f;
         RattleEnergy = FMath::Max(RattleEnergy, 0.30f);
         PlaySpotAudio(OpenCue, 0.85f, FMath::FRandRange(0.96f, 1.08f), LoudAttenuation);
         break;
@@ -321,11 +197,9 @@ void UHouseSpotAnimatorComponent::HandleSpotEvent(EHidingSpotState NewState, EHi
         break;
 
     case EHidingSpotEvent::Fart:
-        // The door rattles and a green puff leaks out of the crack.
+        // A green puff leaks out of the crack.
         SetPuffTint(FLinearColor(0.46f, 0.86f, 0.18f));
-        TargetOpenAlpha = 0.16f;
-        AutoCloseDelay = 0.22f;
-        bCloseSoundPending = false;
+        ClosesIn = -1.f;
         RattleEnergy = FMath::Max(RattleEnergy, 1.15f);
         DustDuration = 0.95f;
         DustRemaining = DustDuration;
@@ -333,23 +207,19 @@ void UHouseSpotAnimatorComponent::HandleSpotEvent(EHidingSpotState NewState, EHi
         break;
 
     case EHidingSpotEvent::RestlessTell:
-        RattleEnergy = FMath::Max(RattleEnergy, 0.26f);
+        RattleEnergy = FMath::Max(RattleEnergy, OwnerSpot.IsValid() && OwnerSpot->bLeafy ? 0.75f : 0.26f);
         PlaySpotAudio(bCurtain ? CurtainWhooshSound.Get() : DoorCreakSound.Get(), 0.42f, FMath::FRandRange(0.92f, 1.08f), SubtleAttenuation);
         break;
 
     case EHidingSpotEvent::MomCheckStart:
-        TargetOpenAlpha = 1.12f;
-        AutoCloseDelay = -1.f;
-        bCloseSoundPending = false;
+        ClosesIn = -1.f;
         RattleEnergy = FMath::Max(RattleEnergy, 0.45f);
         PlaySpotAudio(OpenCue, 1.0f, FMath::FRandRange(0.92f, 1.05f), LoudAttenuation);
         break;
 
     case EHidingSpotEvent::MomCheckEmpty:
         SetPuffTint(FLinearColor::Transparent);
-        TargetOpenAlpha = 0.25f;
-        AutoCloseDelay = 0.12f;
-        bCloseSoundPending = true;
+        ClosesIn = 0.12f;
         RattleEnergy = FMath::Max(RattleEnergy, 0.58f);
         DustDuration = 0.42f;
         DustRemaining = DustDuration;
@@ -360,10 +230,7 @@ void UHouseSpotAnimatorComponent::HandleSpotEvent(EHidingSpotState NewState, EHi
     case EHidingSpotEvent::FlushedSlipper:
     case EHidingSpotEvent::FlushedManual:
         SetPuffTint(FLinearColor::Transparent);
-        TargetOpenAlpha = 1.24f;
-        OpenVelocity += 7.2f;
-        AutoCloseDelay = -1.f;
-        bCloseSoundPending = false;
+        ClosesIn = -1.f;
         RattleEnergy = 1.45f;
         DustDuration = 0.85f;
         DustRemaining = DustDuration;
@@ -374,16 +241,7 @@ void UHouseSpotAnimatorComponent::HandleSpotEvent(EHidingSpotState NewState, EHi
         break;
 
     default:
-        if (NewState == EHidingSpotState::Empty)
-        {
-            TargetOpenAlpha = 0.f;
-            AutoCloseDelay = -1.f;
-            if (bCloseSoundPending)
-            {
-                bCloseSoundPending = false;
-                PlaySpotAudio(DoorCloseSound.Get(), 0.72f, FMath::FRandRange(0.95f, 1.08f), LoudAttenuation);
-            }
-        }
+        if (ClosesIn > 0.f && OwnerSpot.IsValid() && !OwnerSpot->IsDoorVisuallyOpen()) { PlayCloseSound(); }
         break;
     }
 }
@@ -396,23 +254,13 @@ void UHouseSpotAnimatorComponent::SetPuffTint(const FLinearColor& Tint) const
         return;
     }
     // A transparent tint restores the spot's usual dust colour.
-    const FLinearColor Color = Tint.A > 0.f ? Tint
-        : (Spot->bDusty ? FLinearColor(0.88f, 0.84f, 0.72f) : FLinearColor(0.94f, 0.90f, 0.80f));
+    const FLinearColor Color = Tint.A > 0.f ? Tint : Spot->GetPuffColor();
     for (UStaticMeshComponent* Puff : Spot->RustlePuffs)
     {
         if (UMaterialInstanceDynamic* Material = Puff ? Cast<UMaterialInstanceDynamic>(Puff->GetMaterial(0)) : nullptr)
         {
             Material->SetVectorParameterValue(TEXT("Color"), Color);
         }
-    }
-}
-
-void UHouseSpotAnimatorComponent::SetVoiceActive(bool bTalking)
-{
-    bVoiceTalking = bTalking;
-    if (bTalking && GetNetMode() != NM_DedicatedServer)
-    {
-        SetComponentTickEnabled(true);
     }
 }
 
@@ -425,27 +273,10 @@ void UHouseSpotAnimatorComponent::SetVoiceLevel(const float Level)
     }
 }
 
-void UHouseSpotAnimatorComponent::TriggerLegacyShake(float Intensity, float Duration)
-{
-    if (GetNetMode() == NM_DedicatedServer)
-    {
-        return;
-    }
-    SetComponentTickEnabled(true);
-    RattleEnergy = FMath::Max(RattleEnergy, Intensity);
-    DustDuration = FMath::Max(0.2f, Duration);
-    DustRemaining = DustDuration;
-    DustScale = FMath::Clamp(Intensity, 0.7f, 1.4f);
-}
-
 void UHouseSpotAnimatorComponent::ResetVisuals()
 {
     CurrentState = EHidingSpotState::Empty;
-    OpenAlpha = 0.f;
-    OpenVelocity = 0.f;
-    TargetOpenAlpha = 0.f;
-    AutoCloseDelay = -1.f;
-    bCloseSoundPending = false;
+    ClosesIn = -1.f;
     RattleEnergy = 0.f;
     RattleElapsed = 0.f;
     VoiceVibAlpha = 0.f;
@@ -453,19 +284,6 @@ void UHouseSpotAnimatorComponent::ResetVisuals()
     bVoiceTalking = false;
     DustRemaining = 0.f;
 
-    if (PanelPivot)
-    {
-        PanelPivot->SetRelativeLocationAndRotation(PivotBaseLoc, PivotBaseRot);
-    }
-    if (PanelMesh)
-    {
-        PanelMesh->SetRelativeScale3D(PanelBaseScale);
-        PanelMesh->SetVisibility(false);
-    }
-    if (KnobMesh)
-    {
-        KnobMesh->SetVisibility(false);
-    }
     for (const FShakingProp& Prop : ShakingProps)
     {
         if (AActor* Target = Prop.Actor.Get())
@@ -495,107 +313,32 @@ void UHouseSpotAnimatorComponent::TickComponent(float DeltaTime, ELevelTick Tick
         return;
     }
 
-    UpdatePanelTransform(DeltaTime);
+    if (ClosesIn > 0.f)
+    {
+        ClosesIn -= DeltaTime;
+        if (ClosesIn <= 0.f) { PlayCloseSound(); }
+    }
+    UpdateVoiceShake(DeltaTime);
     UpdateNearbyProps(DeltaTime);
     UpdateDustBurst(DeltaTime);
 
-    const bool bCurtainOccupied = CurrentState == EHidingSpotState::Occupied && ActiveArchetype == EHidingSpotArchetype::SlidingCurtain;
-    const bool bSettledState = (CurrentState == EHidingSpotState::Empty || CurrentState == EHidingSpotState::Occupied) && !bCurtainOccupied;
-    if (bSettledState && AutoCloseDelay < 0.f && FMath::IsNearlyZero(TargetOpenAlpha, 0.005f) &&
-        FMath::IsNearlyZero(OpenAlpha, 0.005f) && FMath::IsNearlyZero(OpenVelocity, 0.01f) &&
-        RattleEnergy <= 0.01f && VoiceVibAlpha <= 0.01f && !bVoiceTalking && DustRemaining <= 0.f)
+    if (ClosesIn < 0.f && RattleEnergy <= 0.01f && VoiceVibAlpha <= 0.01f && !bVoiceTalking && DustRemaining <= 0.f)
     {
         SetComponentTickEnabled(false);
     }
 }
 
-void UHouseSpotAnimatorComponent::UpdatePanelTransform(float DeltaTime)
+void UHouseSpotAnimatorComponent::PlayCloseSound()
 {
-    if (AutoCloseDelay > 0.f)
-    {
-        AutoCloseDelay -= DeltaTime;
-        if (AutoCloseDelay <= 0.f)
-        {
-            AutoCloseDelay = -1.f;
-            TargetOpenAlpha = 0.f;
-            if (bCloseSoundPending && DoorCloseSound)
-            {
-                bCloseSoundPending = false;
-                PlaySpotAudio(DoorCloseSound.Get(), 0.72f, FMath::FRandRange(0.94f, 1.06f), LoudAttenuation);
-            }
-        }
-    }
-    else if (CurrentState == EHidingSpotState::Empty && TargetOpenAlpha > 0.f && AutoCloseDelay < 0.f)
-    {
-        TargetOpenAlpha = 0.f;
-        if (bCloseSoundPending && DoorCloseSound)
-        {
-            bCloseSoundPending = false;
-            PlaySpotAudio(DoorCloseSound.Get(), 0.68f, FMath::FRandRange(0.94f, 1.06f), LoudAttenuation);
-        }
-    }
+    ClosesIn = -1.f;
+    PlaySpotAudio(DoorCloseSound.Get(), 0.72f, FMath::FRandRange(0.94f, 1.08f), LoudAttenuation);
+}
 
-    const float Stiffness = 220.f;
-    const float Damping = 19.f;
-    const float Force = (TargetOpenAlpha - OpenAlpha) * Stiffness - OpenVelocity * Damping;
-    OpenVelocity += Force * DeltaTime;
-    OpenAlpha = FMath::Clamp(OpenAlpha + OpenVelocity * DeltaTime, -0.15f, 1.38f);
-
-    BreathPhase += DeltaTime * (CurrentState == EHidingSpotState::Occupied ? 2.4f : 1.0f);
-    // Holding V gives the door a faint tremble everyone can spot; the voice itself does the real shaking.
-    // Ask the spot itself: CurrentState only changes with events, and settling into a spot is not one.
-    const bool bOccupied = OwnerSpot.IsValid() && OwnerSpot->GetSpotState() == EHidingSpotState::Occupied;
-    const float VoiceShake = bOccupied ? FMath::Max(bVoiceTalking ? 0.18f : 0.f, VoiceLevel) : 0.f;
-    VoiceVibAlpha = FMath::FInterpTo(VoiceVibAlpha, VoiceShake, DeltaTime, 20.f);
-
-    const float RattleOsc = RattleEnergy > 0.01f ? FMath::Sin(RattleElapsed * 46.f) * RattleEnergy : 0.f;
-    const float VoiceOsc = VoiceVibAlpha > 0.01f ? FMath::Sin(BreathPhase * 22.f) * VoiceVibAlpha * 2.2f : 0.f;
-
-    const AHouseGameState* GameState = GetWorld() ? GetWorld()->GetGameState<AHouseGameState>() : nullptr;
-    const bool bInLobby = !GameState || GameState->Round.Phase == EHousePhase::Lobby;
-    const bool bShouldShowPanel = !bInLobby && (OpenAlpha > 0.03f || RattleEnergy > 0.08f || VoiceVibAlpha > 0.05f ||
-        (CurrentState != EHidingSpotState::Empty && ActiveArchetype != EHidingSpotArchetype::UnderCover));
-
-    if (!PanelPivot || !PanelMesh)
-    {
-        return;
-    }
-
-    PanelMesh->SetVisibility(bShouldShowPanel);
-    if (KnobMesh)
-    {
-        KnobMesh->SetVisibility(bShouldShowPanel);
-    }
-
-    FVector PivotLoc = PivotBaseLoc;
-    FRotator PivotRot = PivotBaseRot;
-    FVector PanelScale = PanelBaseScale;
-
-    if (ActiveArchetype == EHidingSpotArchetype::HingedDoor)
-    {
-        const float SwingDeg = -102.f * OpenAlpha * OutwardSign + RattleOsc * 4.8f + VoiceOsc;
-        PivotRot.Yaw += SwingDeg;
-    }
-    else if (ActiveArchetype == EHidingSpotArchetype::SlidingCurtain)
-    {
-        const float ClampedOpen = FMath::Clamp(OpenAlpha, 0.f, 1.2f);
-        const float Slide = HitExtent.Y * 0.65f * ClampedOpen;
-        const float BreathSway = CurrentState == EHidingSpotState::Occupied ? FMath::Sin(BreathPhase) * 2.2f : 0.f;
-        PivotLoc.Y += Slide + RattleOsc * 3.5f;
-        PivotRot.Roll += BreathSway + RattleOsc * 3.5f + VoiceOsc;
-        PanelScale.Y = PanelBaseScale.Y * FMath::Lerp(1.f, 0.36f, FMath::Clamp(ClampedOpen, 0.f, 1.f));
-    }
-    else if (ActiveArchetype == EHidingSpotArchetype::LiftLid)
-    {
-        PivotRot.Pitch += OutwardSign * (-84.f * OpenAlpha + RattleOsc * 4.2f + VoiceOsc);
-    }
-    else
-    {
-        PivotRot.Pitch += OutwardSign * (-64.f * OpenAlpha + RattleOsc * 3.8f + VoiceOsc);
-    }
-
-    PanelPivot->SetRelativeLocationAndRotation(PivotLoc, PivotRot);
-    PanelMesh->SetRelativeScale3D(PanelScale);
+void UHouseSpotAnimatorComponent::UpdateVoiceShake(float DeltaTime)
+{
+    // Holding V makes a faint tremble; the voice itself does the real shaking.
+    const float Wanted = CurrentState == EHidingSpotState::Occupied ? FMath::Max(bVoiceTalking ? 0.18f : 0.f, VoiceLevel) : 0.f;
+    VoiceVibAlpha = FMath::FInterpTo(VoiceVibAlpha, Wanted, DeltaTime, 20.f);
 }
 
 void UHouseSpotAnimatorComponent::UpdateNearbyProps(float DeltaTime)

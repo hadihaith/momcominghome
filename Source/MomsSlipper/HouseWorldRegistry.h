@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "EngineUtils.h"
+#include "HouseTypes.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "HouseWorldRegistry.generated.h"
 
@@ -73,15 +74,23 @@ public:
         return Actors;
     }
 
-    /** True when a foot at this point stands on a rug, mat or runner tagged StepSurface.Carpet (they have no collision). */
-    static bool IsOnCarpet(const UWorld* World, const FVector& Foot);
+    /** What a foot at this point stands on or in that has no collision of its own: a rug, or water. Unset for neither. */
+    static TOptional<EHouseStepSurface> FindAreaSurface(const UWorld* World, const FVector& Foot);
 
 private:
-    static void GatherCarpetAreas(const UWorld* World, TArray<FBox>& OutAreas);
+    struct FSurfaceArea
+    {
+        FBox Box;
+        EHouseStepSurface Surface;
 
-    /** Rugs never move, so their areas are gathered once per world. */
-    TArray<FBox> CarpetAreas;
-    bool bCarpetAreasGathered = false;
+        bool Contains(const FVector& Foot) const;
+    };
+
+    static void GatherSurfaceAreas(const UWorld* World, TArray<FSurfaceArea>& OutAreas);
+
+    /** Rugs and pools never move, so their areas are gathered once per world. */
+    TArray<FSurfaceArea> SurfaceAreas;
+    bool bSurfaceAreasGathered = false;
 
     static UHouseWorldRegistry* Find(const UWorld* World) { return World ? World->GetSubsystem<UHouseWorldRegistry>() : nullptr; }
 

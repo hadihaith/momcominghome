@@ -20,13 +20,14 @@
 #include "EdGraphSchema_K2.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
-#include "HouseHider.h"
+#include "HouseChaosEvents.h"
+#include "HouseMapAudit.h"
 #include "HouseStageShow.h"
-#include "K2Node_CallFunction.h"
-#include "K2Node_IfThenElse.h"
-#include "K2Node_InputKey.h"
+#include "HouseTypes.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialExpression.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "RootMotionModifier_SkewWarp.h"
 #include "Sound/SoundAttenuation.h"
@@ -37,6 +38,64 @@
 #include "Sound/SoundWave.h"
 #include "UObject/SavePackage.h"
 #endif
+
+bool UHouseEditorTools::MeasureStands(UWorld* World, const TArray<AActor*>& Actors, const TArray<int32>& Sizes, TArray<double>& Gaps, TArray<double>& Bottoms,
+    TArray<AActor*>& On, TArray<bool>& Touching)
+{
+#if WITH_EDITOR
+    if (!World)
+    {
+        return false;
+    }
+    const FHouseSurfaces Surfaces(*World);
+    int32 First = 0;
+    for (const int32 Size : Sizes)
+    {
+        if (!Actors.IsValidIndex(First + Size - 1))
+        {
+            return false;
+        }
+        const TArray<const AActor*> Group(Actors.GetData() + First, Size);
+        First += Size;
+        const TOptional<FHouseSurfaces::FStand> Stand = Surfaces.Measure(Group);
+        Gaps.Add(Stand ? Stand->Gap : 0.0);
+        Bottoms.Add(Stand ? Stand->Bottom : 0.0);
+        On.Add(Stand ? const_cast<AActor*>(Stand->On) : nullptr);
+        Touching.Add(Stand && Surfaces.IsTouching(Group, 1.0));
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+TArray<FBox> UHouseEditorTools::GetRoomSpaces()
+{
+#if WITH_EDITOR
+    return HouseRooms::GetSpaces();
+#else
+    return {};
+#endif
+}
+
+TArray<FString> UHouseEditorTools::FindFloorHoles(UWorld* World, const double Spacing)
+{
+    TArray<FString> Lines;
+#if WITH_EDITOR
+    if (!World)
+    {
+        return Lines;
+    }
+    int32 Drops = 0;
+    for (const FHouseFloorHole& Hole : HouseMapAudit::FindHoles(*World, Spacing, Drops))
+    {
+        Lines.Add(FString::Printf(TEXT("storey %.0f x %.0f..%.0f y %.0f..%.0f drop %.0f cells %d"), Hole.Storey, Hole.Area.Min.X, Hole.Area.Max.X,
+            Hole.Area.Min.Y, Hole.Area.Max.Y, Hole.Drop, Hole.Cells));
+    }
+    Lines.Add(FString::Printf(TEXT("%d drops"), Drops));
+#endif
+    return Lines;
+}
 
 bool UHouseEditorTools::BuildStaticFurnitureCollision(UStaticMesh* Mesh)
 {
@@ -54,6 +113,98 @@ bool UHouseEditorTools::BuildStaticFurnitureCollision(UStaticMesh* Mesh)
     }
 #endif
     return false;
+}
+
+bool UHouseEditorTools::StandardizeStaticMesh(UStaticMesh* Mesh, const FString& Collision, const int32 DenseTriangles)
+{
+#if WITH_EDITOR
+    if (!Mesh || Mesh->GetNumSourceModels() == 0)
+    {
+        return false;
+    }
+    Mesh->Modify();
+    Mesh->CreateBodySetup();
+    UBodySetup* Body = Mesh->GetBodySetup();
+    Body->Modify();
+    Body->RemoveSimpleCollision();
+    Body->CollisionTraceFlag = CTF_UseDefault;
+    const FBox Bounds = Mesh->GetBoundingBox();
+    const FVector Size = Bounds.GetSize().ComponentMax(FVector(1.0));
+    if (Collision == TEXT("box"))
+    {
+        FKBoxElem Box(Size.X, Size.Y, Size.Z);
+        Box.Center = Bounds.GetCenter();
+        Body->AggGeom.BoxElems.Add(Box);
+    }
+    else if (Collision == TEXT("sphere"))
+    {
+        FKSphereElem Ball(0.5f * Size.GetMin());
+        Ball.Center = Bounds.GetCenter();
+        Body->AggGeom.SphereElems.Add(Ball);
+    }
+    else if (Collision == TEXT("hull"))
+    {
+        FKConvexElem Hull;
+        for (int32 Corner = 0; Corner < 26; ++Corner)
+        {
+            // The furthest vertex along 26 directions: tight enough for furniture, and never more than 26 points.
+            const int32 Code = Corner < 13 ? Corner : Corner + 1;
+            const FVector Way = FVector(Code % 3 - 1, Code / 3 % 3 - 1, Code / 9 - 1).GetSafeNormal();
+            const FPositionVertexBuffer& Points = Mesh->GetRenderData()->LODResources[0].VertexBuffers.PositionVertexBuffer;
+            FVector Best = FVector::ZeroVector;
+            double Reach = -UE_BIG_NUMBER;
+            for (uint32 Index = 0; Index < Points.GetNumVertices(); ++Index)
+            {
+                const FVector Point(Points.VertexPosition(Index));
+                if (const double Along = Point | Way; Along > Reach)
+                {
+                    Reach = Along;
+                    Best = Point;
+                }
+            }
+            Hull.VertexData.AddUnique(Best);
+        }
+        Hull.UpdateElemBox();
+        Body->AggGeom.ConvexElems.Add(Hull);
+    }
+    if (Mesh->GetNumTriangles(0) > DenseTriangles && Mesh->GetNumSourceModels() < 3)
+    {
+        Mesh->SetNumSourceModels(3);
+        for (int32 Level = 1; Level < 3; ++Level)
+        {
+            FStaticMeshSourceModel& Model = Mesh->GetSourceModel(Level);
+            Model.BuildSettings = Mesh->GetSourceModel(0).BuildSettings;
+            Model.ReductionSettings.PercentTriangles = Level == 1 ? 0.5f : 0.22f;
+        }
+        Mesh->SetAutoComputeLODScreenSize(true);
+    }
+    Body->InvalidatePhysicsData();
+    Mesh->Build(true);
+    Body->CreatePhysicsMeshes();
+    Mesh->MarkPackageDirty();
+    return Collision == TEXT("none") || CountSimpleCollision(Mesh) > 0;
+#else
+    return false;
+#endif
+}
+
+void UHouseEditorTools::ReleaseMaterialNodes(UMaterial* Material)
+{
+#if WITH_EDITOR
+    if (Material)
+    {
+        for (UMaterialExpression* Node : Material->GetExpressions()) { if (Node) { Node->RemoveFromRoot(); } }
+    }
+#endif
+}
+
+int32 UHouseEditorTools::CountSimpleCollision(const UStaticMesh* Mesh)
+{
+#if WITH_EDITOR
+    return Mesh && Mesh->GetBodySetup() ? Mesh->GetBodySetup()->AggGeom.GetElementCount() : 0;
+#else
+    return 0;
+#endif
 }
 
 bool UHouseEditorTools::SaveRoleBlueprintCopy(UBlueprint* Blueprint, const FString& Filename)
@@ -138,72 +289,6 @@ bool UHouseEditorTools::CompileHouseBlueprint(UBlueprint* Blueprint)
     }
 #endif
     return false;
-}
-
-bool UHouseEditorTools::WirePlayDead(UBlueprint* Blueprint)
-{
-#if WITH_EDITOR
-    if (!Blueprint || !Blueprint->ParentClass->IsChildOf(AHouseHider::StaticClass()))
-    {
-        return false;
-    }
-
-    UEdGraph* Graph = FBlueprintEditorUtils::FindEventGraph(Blueprint);
-    if (!Graph)
-    {
-        return false;
-    }
-    for (UEdGraphNode* Node : Graph->Nodes)
-    {
-        const UK2Node_InputKey* Input = Cast<UK2Node_InputKey>(Node);
-        if (Input && Input->InputKey == EKeys::R)
-        {
-            return !Input->GetPressedPin()->LinkedTo.IsEmpty() && CompileHouseBlueprint(Blueprint);
-        }
-    }
-
-    Blueprint->Modify();
-    Graph->Modify();
-    FGraphNodeCreator<UK2Node_InputKey> KeyCreator(*Graph);
-    UK2Node_InputKey* Key = KeyCreator.CreateNode();
-    Key->InputKey = EKeys::R;
-    Key->NodePosX = 0;
-    Key->NodePosY = 510;
-    KeyCreator.Finalize();
-
-    FGraphNodeCreator<UK2Node_CallFunction> LocalCreator(*Graph);
-    UK2Node_CallFunction* Local = LocalCreator.CreateNode();
-    Local->SetFromFunction(APawn::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(APawn, IsLocallyControlled)));
-    Local->NodePosX = 0;
-    Local->NodePosY = 740;
-    LocalCreator.Finalize();
-
-    FGraphNodeCreator<UK2Node_IfThenElse> BranchCreator(*Graph);
-    UK2Node_IfThenElse* Branch = BranchCreator.CreateNode();
-    Branch->NodePosX = 325;
-    Branch->NodePosY = 510;
-    BranchCreator.Finalize();
-
-    FGraphNodeCreator<UK2Node_CallFunction> ToggleCreator(*Graph);
-    UK2Node_CallFunction* Toggle = ToggleCreator.CreateNode();
-    Toggle->SetFromFunction(AHouseHider::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(AHouseHider, ToggleRagdoll)));
-    Toggle->NodePosX = 560;
-    Toggle->NodePosY = 510;
-    ToggleCreator.Finalize();
-
-    const UEdGraphSchema* Schema = Graph->GetSchema();
-    if (!Schema->TryCreateConnection(Key->GetPressedPin(), Branch->GetExecPin()) ||
-        !Schema->TryCreateConnection(Branch->GetThenPin(), Toggle->GetExecPin()) ||
-        !Schema->TryCreateConnection(Local->GetReturnValuePin(), Branch->GetConditionPin()))
-    {
-        return false;
-    }
-
-    FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
-    return CompileHouseBlueprint(Blueprint);
-#else
-    return false;
-#endif
 }
 
 bool UHouseEditorTools::AuthorCarryPose(UAnimSequence* Output, const UAnimSequence* Lift, const UAnimSequence* Idle)
@@ -596,6 +681,23 @@ namespace
         Pose.Turn(TEXT("foot_r"), EmoteLeft, 24.0 * Tap);
     }
 
+    /** On the doormat, slapping the slipper into her other palm (HouseStageShow::GetSlap). */
+    void PoseMomSlap(FEmotePose& Pose, const double T, const double Length)
+    {
+        const double Down = HouseStageShow::GetSlap(T);
+        const double Sway = Wave(1.0 / Length, T);
+        Pose.Reset(0.0, false);
+        Pose.Pelvis(FVector(3.0 * Sway, 0.0, -2.0 - 1.5 * Down), FQuat(EmoteForward, FMath::DegreesToRadians(-3.0 * Sway)));
+        LeanSpine(Pose, -6.0 - 3.0 * Down, 3.0 * Sway, 0.0);
+        Pose.Turn(TEXT("head"), EmoteForward, 9.0 + 3.0 * Sway);
+        Pose.Turn(TEXT("head"), EmoteLeft, -7.0 - 4.0 * Down);
+        Pose.Arm(TEXT('l'), FVector(0.45, 0.20, -0.85), FVector(-0.45, 1.0, 0.12 - 0.16 * Down), FVector(-0.45, 1.0, 0.0));
+        Pose.Arm(TEXT('r'), FVector(-0.62, 0.15 + 0.15 * Down, -0.75), FMath::Lerp(FVector(-0.25, 0.65, 0.95), FVector(0.22, 1.0, 0.22), Down),
+            FMath::Lerp(FVector(-0.2, 0.5, 1.0), FVector(0.3, 1.0, 0.15), Down));
+        Pose.Fist(TEXT('r'), false);
+        Pose.PlantFeet(FVector(6.0, 0.0, 0.0), FVector(-9.0, 5.0, 0.0));
+    }
+
     /** Two seconds of waving, then two of thumbs in the ears: nyah, nyah. */
     void PoseKidPeek(FEmotePose& Pose, const double T)
     {
@@ -693,6 +795,71 @@ namespace
         Pose.PlantFeet(FVector(18.0 * Rise, 0.0, 36.0 * Rise), FVector(-18.0 * Rise, 0.0, 36.0 * Rise));
     }
 
+    /** Down on a seat this high above the feet, knees apart. Spread runs from 0 to about 0.5. */
+    void SitDown(FEmotePose& Pose, const double Height, const double Spread, const FVector& Thigh, const FVector& Shin)
+    {
+        Pose.Pelvis(FVector(0.0, 0.0, Height - Pose.At(TEXT("pelvis")).Z), FQuat::Identity);
+        for (const double S : {1.0, -1.0})
+        {
+            const FString Side = S > 0.0 ? TEXT("_l") : TEXT("_r");
+            const FString Hip = TEXT("thigh") + Side, Knee = TEXT("calf") + Side, Foot = TEXT("foot") + Side, Ball = TEXT("ball") + Side;
+            Pose.Aim(*Hip, *Knee, FVector((Thigh.X + Spread) * S, Thigh.Y, Thigh.Z));
+            Pose.Aim(*Knee, *Foot, FVector(Shin.X * S, Shin.Y, Shin.Z));
+            Pose.Aim(*Foot, *Ball, FVector(0.25 * S, 1.0, -0.25));
+        }
+    }
+
+    /** Beaten: slumped on a stool, elbow on the knee, rubbing her forehead. */
+    void PoseMomSlump(FEmotePose& Pose, const double T)
+    {
+        const double Sigh = Wave(0.25, T);
+        const double Rub = Wave(1.0, T);
+        Pose.Reset(0.0, false);
+        SitDown(Pose, 50.0, 0.32, FVector(0.0, 1.0, -0.04), FVector(0.04, 0.10, -1.0));
+        LeanSpine(Pose, -40.0 + 3.0 * Sigh, 5.0, 0.0);
+        Pose.Turn(TEXT("head"), EmoteLeft, -8.0 + 3.0 * Sigh);
+        const FVector Knee = Pose.At(TEXT("calf_r")) + FVector(2.0, -4.0, 8.0);
+        Pose.Aim(TEXT("upperarm_r"), TEXT("lowerarm_r"), Knee - Pose.At(TEXT("upperarm_r")));
+        const FVector Brow = Pose.At(TEXT("head")) + FVector(-3.0 + 3.5 * Rub, 13.0, 9.0);
+        Pose.Aim(TEXT("lowerarm_r"), TEXT("hand_r"), Brow - EmoteUp * 7.0 - EmoteLeft * 5.0 - Pose.At(TEXT("lowerarm_r")));
+        Pose.Aim(TEXT("hand_r"), TEXT("middle_01_r"), Brow - Pose.At(TEXT("hand_r")));
+        Pose.Arm(TEXT('l'), FVector(0.30, 0.45, -0.85), FVector(-0.30, 0.30 + 0.04 * Sigh, -0.90), FVector(-0.15, 0.15, -1.0));
+    }
+
+    /** On the floor hugging their knees, with a sniff that shakes the shoulders. */
+    void PoseKidSulk(FEmotePose& Pose, const double T)
+    {
+        const double Into = FMath::Fmod(T, 1.5);
+        const double Sniff = FMath::Exp(-FMath::Square((Into - 0.35) / 0.09)) + 0.7 * FMath::Exp(-FMath::Square((Into - 0.62) / 0.08));
+        const double Rock = Wave(1.0 / 3.0, T);
+        Pose.Reset(0.0, false);
+        SitDown(Pose, 13.0 + 1.5 * Sniff, 0.16, FVector(0.0, 0.72, 0.70), FVector(-0.02, 0.38, -0.92));
+        LeanSpine(Pose, -24.0 + 9.0 * Sniff, 5.0 * Rock, 0.0);
+        Pose.Turn(TEXT("head"), EmoteLeft, -10.0 + 13.0 * Sniff);
+        Pose.Turn(TEXT("head"), EmoteUp, 12.0 * Rock);
+        Pose.Arm(TEXT('l'), FVector(0.55, 0.80, -0.25 + 0.15 * Sniff), FVector(-0.75, 0.65, -0.20), FVector(-1.0, 0.1, -0.2));
+        Pose.Arm(TEXT('r'), FVector(-0.55, 0.80, -0.25 + 0.15 * Sniff), FVector(0.75, 0.65, -0.05), FVector(1.0, 0.1, -0.1));
+    }
+
+    /** Both hands on the bars, shaking them. */
+    void PoseKidRattle(FEmotePose& Pose, const double T)
+    {
+        const double Shake = Wave(5.0, T);
+        const double Look = Wave(0.5, T);
+        Pose.Reset(0.0, false);
+        Pose.Pelvis(FVector(2.0 * Look, 4.0 * Shake, -6.0), FQuat::Identity);
+        LeanSpine(Pose, 5.0 - 9.0 * Shake, 4.0 * Look, 0.0);
+        Pose.Turn(TEXT("head"), EmoteLeft, 9.0 + 7.0 * Shake);
+        Pose.Turn(TEXT("head"), EmoteForward, 12.0 * Look);
+        for (const TCHAR Side : {TEXT('l'), TEXT('r')})
+        {
+            const double S = Side == TEXT('l') ? 1.0 : -1.0;
+            Pose.Arm(Side, FVector(0.55 * S, 0.80, 0.05 - 0.12 * Shake), FVector(0.05 * S, 1.0, 0.55), FVector(0.0, 0.7, 0.9));
+            Pose.Fist(Side, false);
+        }
+        Pose.PlantFeet(FVector(4.0, 0.0, 0.0), FVector(-4.0, 0.0, 0.0));
+    }
+
     struct FEmoteKind
     {
         const TCHAR* Name;
@@ -708,10 +875,14 @@ namespace
         {TEXT("SpinTPose"), 3.2, PoseSpinTPose},
         {TEXT("LegoHop"), HouseMischiefTuning::LegoHopSeconds, [](FEmotePose& Pose, double T, double) { PoseLegoHop(Pose, T); }},
         {TEXT("MomWait"), HouseStageShow::LoopSeconds, PoseMomWait},
+        {TEXT("MomSlap"), 2.0 * HouseStageShow::SlapEvery, PoseMomSlap},
         {TEXT("KidPeek"), 4.0, [](FEmotePose& Pose, double T, double) { PoseKidPeek(Pose, T); }},
         {TEXT("KidInnocent"), 4.0, [](FEmotePose& Pose, double T, double) { PoseKidInnocent(Pose, T); }},
         {TEXT("KidBounce"), 0.7, PoseKidBounce},
         {TEXT("Toot"), 1.8, [](FEmotePose& Pose, double T, double) { PoseToot(Pose, T); }},
+        {TEXT("MomSlump"), 4.0, [](FEmotePose& Pose, double T, double) { PoseMomSlump(Pose, T); }},
+        {TEXT("KidSulk"), 3.0, [](FEmotePose& Pose, double T, double) { PoseKidSulk(Pose, T); }},
+        {TEXT("KidRattle"), 2.0, [](FEmotePose& Pose, double T, double) { PoseKidRattle(Pose, T); }},
         {TEXT("Startle"), 1.3, [](FEmotePose& Pose, double T, double) { PoseStartle(Pose, T); }},
     };
 }

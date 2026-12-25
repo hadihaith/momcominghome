@@ -19,6 +19,10 @@ import sys
 
 import unreal as ue
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import house_materials
+
 MAP = "/Game/House/L_House"
 TAG = "SecondFloor"
 FOLDER = "Second Floor"
@@ -59,6 +63,8 @@ CHANNELS_UP = (False, True, False)
 CHANNELS_DOWN = (True, False, False)
 CHANNELS_HALL = (False, False, True)
 CHANNELS_ALL = (True, True, True)
+# AHouseSlipper knows a window by this.
+GLASS_TAG = "WindowGlass"
 
 
 def load(path):
@@ -92,28 +98,6 @@ def finish(name, parent_name, tint, pattern=0.0):
     return instance
 
 
-def window_glass():
-    """Clear glass, so the afternoon sun reaches the upstairs rooms through the windows."""
-    path = "/Game/House/Materials/M_WindowGlass"
-    if ASSETS.does_asset_exist(path):
-        return load(path)
-    material = TOOLS.create_asset("M_WindowGlass", "/Game/House/Materials", ue.Material, ue.MaterialFactoryNew())
-    material.set_editor_property("blend_mode", ue.BlendMode.BLEND_TRANSLUCENT)
-    material.set_editor_property("translucency_lighting_mode", ue.TranslucencyLightingMode.TLM_SURFACE)
-    edit = ue.MaterialEditingLibrary
-    color = edit.create_material_expression(material, ue.MaterialExpressionConstant3Vector, -320, -80)
-    color.set_editor_property("constant", ue.LinearColor(0.62, 0.80, 0.92, 1.0))
-    edit.connect_material_property(color, "", ue.MaterialProperty.MP_BASE_COLOR)
-    for value, prop, y in ((0.16, ue.MaterialProperty.MP_OPACITY, 60), (0.04, ue.MaterialProperty.MP_ROUGHNESS, 160),
-                           (0.9, ue.MaterialProperty.MP_SPECULAR, 260)):
-        scalar = edit.create_material_expression(material, ue.MaterialExpressionConstant, -320, y)
-        scalar.set_editor_property("r", value)
-        edit.connect_material_property(scalar, "", prop)
-    edit.recompile_material(material)
-    ASSETS.save_loaded_asset(material, only_if_is_dirty=False)
-    return material
-
-
 def build_palette():
     m = lambda name: load(f"/Game/House/Materials/{name}")
     s = lambda name: load(f"{SURFACES}/{name}")
@@ -135,7 +119,7 @@ def build_palette():
         "yellow": m("M_Yellow"),
         "red": m("M_Rug"),
         "wood": m("M_Wood"),
-        "glass": window_glass(),
+        "glass": house_materials.window_glass(),
         "duvet": finish("MI_DuvetLinen", "M_HouseTextile", (0.62, 0.55, 0.50), 0.55),
         "sheet": finish("MI_SheetCotton", "M_HouseTextile", (0.78, 0.76, 0.72), 0.25),
         "plush": finish("MI_PlushRug", "M_HouseTextile", (0.42, 0.30, 0.36), 1.0),
@@ -162,6 +146,12 @@ def lighting_channels(channels):
 
 def set_channels(component, channels):
     component.set_editor_property("lighting_channels", lighting_channels(channels))
+
+
+def use_tag(tag, folder):
+    """Lets another map script place its actors with these helpers, under a tag of its own."""
+    global TAG, FOLDER
+    TAG, FOLDER = tag, folder
 
 
 def tag_actor(actor, label, extra=()):
@@ -194,11 +184,11 @@ def apply_collision(actor, component, mode):
 
 
 def box(label, center, size, material=None, *, collision="none", mantle=False, channels=CHANNELS_UP,
-        shadow=True, mesh=CUBE, rotation=None, hidden=False, movable=False, cull=0.0):
+        shadow=True, mesh=CUBE, rotation=None, hidden=False, movable=False, cull=0.0, tags=()):
     actor = ACTORS.spawn_actor_from_class(ue.StaticMeshActor, ue.Vector(*center), rotation or ue.Rotator())
     if not actor:
         raise RuntimeError(f"Could not place {label}")
-    tag_actor(actor, label, ("MantleSurface",) if mantle else ())
+    tag_actor(actor, label, (*tags, "MantleSurface") if mantle else tags)
     component = actor.static_mesh_component
     component.set_mobility(ue.ComponentMobility.MOVABLE if movable else ue.ComponentMobility.STATIC)
     component.set_static_mesh(mesh)
@@ -401,7 +391,7 @@ def point_light(label, location, lumens, radius, kelvin, channels=CHANNELS_UP, s
 # ---------------------------------------------------------------------------
 
 def wall(label, axis, fixed, start, end, material, openings=(), *, z0=FLOOR, z1=WALL_TOP, thick=WALL_T,
-         trim=None, baseboard_faces=(-1, 1), channels=CHANNELS_UP):
+         trim=None, channels=CHANNELS_UP):
     """A wall along X (axis='x', fixed=Y center) or Y (axis='y', fixed=X center).
 
     openings: (a, b, bottom, top) in absolute coordinates along the wall and in Z.
@@ -417,71 +407,63 @@ def wall(label, axis, fixed, start, end, material, openings=(), *, z0=FLOOR, z1=
             span(name, fixed - thick / 2, fixed + thick / 2, a, b, bottom, top, mat, channels=channels, **kwargs)
 
     cursor = start
-    solid = []
     for a, b, bottom, top in openings:
         piece(f"{label} | Pier", cursor, a, z0, z1, material, collision="block")
-        solid.append((cursor, a))
         piece(f"{label} | Below opening", a, b, z0, bottom, material, collision="block")
         piece(f"{label} | Above opening", a, b, top, z1, material, collision="block")
         if trim:
-            casing(label, axis, fixed, a, b, bottom, top, trim, thick, channels)
+            casing(label, axis, fixed, a, b, bottom, top, trim, thick, channels, sill=bottom - z0 > 60)
         cursor = b
     piece(f"{label} | Pier", cursor, end, z0, z1, material, collision="block")
-    solid.append((cursor, end))
-    if trim:
-        for a, b in solid:
-            if b - a < 1.0:
-                continue
-            for face in baseboard_faces:
-                offset = fixed + face * (thick / 2 + 4)
-                if axis == "x":
-                    span(f"{label} | Baseboard", a, b, offset - 4, offset + 4, z0, z0 + 34, trim,
-                         channels=channels, shadow=False, cull=5000.0)
-                else:
-                    span(f"{label} | Baseboard", offset - 4, offset + 4, a, b, z0, z0 + 34, trim,
-                         channels=channels, shadow=False, cull=5000.0)
 
 
-def casing(label, axis, fixed, a, b, bottom, top, trim, thick, channels):
+def casing(label, axis, fixed, a, b, bottom, top, trim, thick, channels, *, sill):
+    """The frame of an opening. A window has a sill, a door has none. Head and sill cover the wall's own edges, or the two would flicker."""
     depth = thick + 16
-    is_door = bottom <= FLOOR + 1 or bottom <= 1
+    ledge, bottom, lintel, top = bottom, bottom + 1 if sill else bottom, top, top - 1
     if axis == "x":
         span(f"{label} | Casing left", a, a + 14, fixed - depth / 2, fixed + depth / 2, bottom, top, trim,
              channels=channels, shadow=False)
         span(f"{label} | Casing right", b - 14, b, fixed - depth / 2, fixed + depth / 2, bottom, top, trim,
              channels=channels, shadow=False)
-        span(f"{label} | Casing head", a - 8, b + 8, fixed - depth / 2, fixed + depth / 2, top, top + 18, trim,
+        span(f"{label} | Casing head", a - 8, b + 8, fixed - depth / 2, fixed + depth / 2, top, lintel + 18, trim,
              channels=channels, shadow=False)
-        if not is_door:
-            span(f"{label} | Sill", a - 12, b + 12, fixed - depth / 2 - 10, fixed + depth / 2 + 10, bottom - 12,
+        if sill:
+            span(f"{label} | Sill", a - 12, b + 12, fixed - depth / 2 - 10, fixed + depth / 2 + 10, ledge - 12,
                  bottom, trim, channels=channels, shadow=False)
     else:
         span(f"{label} | Casing south", fixed - depth / 2, fixed + depth / 2, a, a + 14, bottom, top, trim,
              channels=channels, shadow=False)
         span(f"{label} | Casing north", fixed - depth / 2, fixed + depth / 2, b - 14, b, bottom, top, trim,
              channels=channels, shadow=False)
-        span(f"{label} | Casing head", fixed - depth / 2, fixed + depth / 2, a - 8, b + 8, top, top + 18, trim,
+        span(f"{label} | Casing head", fixed - depth / 2, fixed + depth / 2, a - 8, b + 8, top, lintel + 18, trim,
              channels=channels, shadow=False)
-        if not is_door:
-            span(f"{label} | Sill", fixed - depth / 2 - 10, fixed + depth / 2 + 10, a - 12, b + 12, bottom - 12,
+        if sill:
+            span(f"{label} | Sill", fixed - depth / 2 - 10, fixed + depth / 2 + 10, a - 12, b + 12, ledge - 12,
                  bottom, trim, channels=channels, shadow=False)
 
 
-def window(label, axis, fixed, a, b, bottom, top, p, channels=CHANNELS_UP):
-    """Glass pane plus mullion and sash for an opening made by wall()."""
-    mid = (a + b) * 0.5
-    if axis == "x":
-        span(f"{label} | Glass", a, b, fixed - 3, fixed + 3, bottom, top, p["glass"], collision="block",
-             channels=channels, shadow=False)
-        span(f"{label} | Mullion", mid - 5, mid + 5, fixed - 7, fixed + 7, bottom, top, p["wood"], channels=channels)
-        span(f"{label} | Sash", a, b, fixed - 7, fixed + 7, (bottom + top) * 0.5 - 5, (bottom + top) * 0.5 + 5,
-             p["wood"], channels=channels)
-    else:
-        span(f"{label} | Glass", fixed - 3, fixed + 3, a, b, bottom, top, p["glass"], collision="block",
-             channels=channels, shadow=False)
-        span(f"{label} | Mullion", fixed - 7, fixed + 7, mid - 5, mid + 5, bottom, top, p["wood"], channels=channels)
-        span(f"{label} | Sash", fixed - 7, fixed + 7, a, b, (bottom + top) * 0.5 - 5, (bottom + top) * 0.5 + 5,
-             p["wood"], channels=channels)
+def pane(label, x0, x1, y0, y1, z0, z1, glass, channels):
+    """Solid to everybody and everything, but the light goes through: no shadow, and no part in the bounced light."""
+    actor = span(label, x0, x1, y0, y1, z0, z1, glass, collision="block", channels=channels, shadow=False, tags=(GLASS_TAG,))
+    actor.static_mesh_component.set_editor_property("affect_dynamic_indirect_lighting", False)
+    actor.static_mesh_component.set_editor_property("affect_distance_field_lighting", False)
+    return actor
+
+
+def window(label, axis, fixed, a, b, bottom, top, p, channels=CHANNELS_UP, mullions=1, sashes=1):
+    """A single pane of glass with its bars, for an opening made by wall()."""
+    def piece(name, u0, u1, half, z0, z1, **kwargs):
+        plan = (u0, u1, fixed - half, fixed + half) if axis == "x" else (fixed - half, fixed + half, u0, u1)
+        return span(f"{label} | {name}", *plan, z0, z1, p["wood"], channels=channels, **kwargs)
+
+    pane(f"{label} | Glass", *((a, b, fixed - 3, fixed + 3) if axis == "x" else (fixed - 3, fixed + 3, a, b)), bottom, top, p["glass"], channels)
+    for n in range(mullions):
+        at = a + (b - a) * (n + 1) / (mullions + 1)
+        piece("Mullion", at - 5, at + 5, 7, bottom, top)
+    for n in range(sashes):
+        at = bottom + (top - bottom) * (n + 1) / (sashes + 1)
+        piece("Sash", a, b, 7, at - 5, at + 5)
 
 
 def door_opening(a, b, floor=FLOOR):
@@ -517,9 +499,9 @@ def open_ground_doorway(p):
         old.static_mesh_component.set_collision_profile_name("NoCollision")
     wall_material = old.static_mesh_component.get_material(0) if old else p["hall"]
     wall("Stair hall | Ground west wall", "y", -1990.0, 1480.0, 4480.0, wall_material,
-         [door_opening(1600.0, 1980.0, 0.0)], z0=0.0, z1=SLAB_BOTTOM, trim=p["trim"], baseboard_faces=(),
+         [door_opening(1600.0, 1980.0, 0.0)], z0=0.0, z1=SLAB_BOTTOM, trim=p["trim"],
          channels=CHANNELS_DOWN)
-    for label, location in (("Hallway Coat Rack", (1862.0, 1900.0)), ("Hallway Plant West", (-1610.0, 1600.0))):
+    for label, location in (("Hallway Coat Rack", (1590.0, 1945.0)), ("Hallway Plant West", (-1610.0, 1600.0))):
         group = [a for name, a in actors.items() if name == label or name.startswith(label + " | Part ")]
         if not group:
             continue
@@ -549,13 +531,13 @@ def build_slab(p):
 
 def build_upstairs_walls(p):
     trim = p["trim"]
-    # Perimeter.
+    # Perimeter. The gallery's east door leads out to the balcony (build_yard_and_basement.py).
     wall("Upstairs | West wall", "y", -1990.0, UP_S, UP_N, p["kids"],
          [door_opening(1530.0, 1880.0), window_opening(2700.0, 3150.0), window_opening(3650.0, 4100.0)], trim=trim)
     window("Playroom | West window", "y", -1990.0, 2700.0, 3150.0, FLOOR + 200, FLOOR + 520, p)
     window("Playroom | Nook window", "y", -1990.0, 3650.0, 4100.0, FLOOR + 200, FLOOR + 520, p)
     wall("Upstairs | East wall", "y", 2000.0, UP_S, UP_N, p["master"],
-         [window_opening(3000.0, 3450.0)], trim=trim)
+         [door_opening(1560.0, 1940.0), window_opening(3000.0, 3450.0)], trim=trim)
     window("Master Suite | East window", "y", 2000.0, 3000.0, 3450.0, FLOOR + 200, FLOOR + 520, p)
     wall("Upstairs | North wall", "x", 4430.0, HOUSE_W, HOUSE_E, p["plaster"],
          [window_opening(-1450.0, -1050.0), window_opening(-150.0, 250.0), window_opening(1080.0, 1520.0)],
@@ -572,11 +554,6 @@ def build_upstairs_walls(p):
          [door_opening(3420.0, 3800.0)], trim=trim)
     wall("Upstairs Bathroom | Master partition", "y", 650.0, 2100.0, 4380.0, p["master"],
          [door_opening(3420.0, 3800.0)], trim=trim)
-
-    # Wall caps keep players inside the cutaway: they are invisible and stop pawns only.
-    for name, x0, x1, y0, y1 in (("west", HOUSE_W, -1940.0, UP_S, UP_N), ("east", 1950.0, HOUSE_E, UP_S, UP_N),
-                                 ("north", HOUSE_W, HOUSE_E, 4380.0, UP_N)):
-        blocker(f"Upstairs | {name} wall cap", x0, x1, y0, y1, WALL_TOP, WALL_TOP + 400.0)
 
 
 def build_gallery(p):
@@ -602,12 +579,8 @@ def build_gallery(p):
          None, collision="pawn", hidden=True)
     for a, b in ((x0, drop[0]), (drop[1], x1)):
         blocker("Gallery banister | Overlook guard", a, b, UP_S, rail_y + 8, FLOOR, WALL_TOP + 400.0)
-    # Keep players off the tops of the living room and kitchen walls on either side of the overlook.
-    blocker("Overlook | West wall guard", HOUSE_W, -1940.0, -1480.0, UP_S, 625.0, WALL_TOP + 400.0)
-    blocker("Overlook | East wall guard", 1950.0, HOUSE_E, -1480.0, UP_S, 625.0, WALL_TOP + 400.0)
 
     # Dressing.
-    span("Gallery | Runner rug", -1700.0, 1700.0, 1640.0, 1880.0, FLOOR, FLOOR + 2.0, p["runner"], shadow=False)
     span("Gallery console | Top", -760.0, -360.0, 1930.0, 1990.0, FLOOR + 92, FLOOR + 100, p["walnut"],
          collision="block", mantle=True)
     for x in (-750.0, -370.0):
@@ -616,7 +589,7 @@ def build_gallery(p):
            floor=FLOOR + 100, shadow=False)
     cute("Gallery console | Books", "Decorations/SM_Book_08", (-460.0, 1958.0), 14.0, -70.0, floor=FLOOR + 100,
          shadow=False, cull=3500.0)
-    cute("Gallery | Fern", "Plants/SM_Plants_19", (1810.0, 1890.0), 160.0, 200.0)
+    cute("Gallery | Fern", "Plants/SM_Plants_19", (1020.0, 1935.0), 160.0, 200.0)
     cute("Gallery | Corner palm", "Plants/SM_Plants_15", (-1830.0, 1930.0), 150.0, 40.0)
     for name, sub, x, z, h in (("Gallery art | Family portrait", "Decorations/SM_Picture_21", -1680.0, 330.0, 140.0),
                                ("Gallery art | Beach holiday", "Decorations/SM_Picture_08", 450.0, 320.0, 120.0),
@@ -690,15 +663,14 @@ def build_stair_hall(p):
     hall = p["hall"]
     trim = p["trim"]
     both = CHANNELS_HALL
-    # Floor and outer walls (one open-top volume spanning both storeys).
+    # Floor and outer walls (one volume spanning both storeys).
     span("Stair hall | Floor", HALL_W + WALL_T, HALL_E, HALL_S + WALL_T, HALL_N - WALL_T, -70.0, 0.0, p["oak"],
          collision="block", channels=both)
     wall("Stair hall | West wall", "y", HALL_W + WALL_T / 2, HALL_S, HALL_N, hall,
-         [window_opening(1700.0, 2180.0, 420.0)], z0=-25.0, trim=trim, channels=both, baseboard_faces=(1,))
+         [window_opening(1700.0, 2180.0, 420.0)], z0=-25.0, trim=trim, channels=both)
     window("Stair hall | Landing window", "y", HALL_W + WALL_T / 2, 1700.0, 2180.0, 620.0, 940.0, p, channels=both)
     wall("Stair hall | South wall", "x", HALL_S + WALL_T / 2, HALL_W, HALL_E, hall, z0=-25.0, channels=both)
     wall("Stair hall | North wall", "x", HALL_N - WALL_T / 2, HALL_W, HALL_E, hall, z0=-25.0, channels=both)
-    blocker("Stair hall | Wall cap", HALL_W, HALL_E, HALL_S, HALL_N, WALL_TOP, WALL_TOP + 400.0)
     # Upstairs west wall section between the top landing and the gallery is part of build_upstairs_walls.
 
     # Mid landing (solid) and the stair spine between the flights.
@@ -719,7 +691,7 @@ def build_stair_hall(p):
     # Under the upper flight: the cupboard (solid) and its closing face toward the foyer.
     span("Stair hall | Under-stair cupboard", FLIGHT_W, FOYER_W, FLIGHT_B[0], FLIGHT_B[1], 0.0, MID_LANDING_Z,
          p["plaster"], collision="block", channels=both)
-    span("Stair hall | Cupboard face", FOYER_W - 12, FOYER_W, FLIGHT_B[0], FLIGHT_B[1], 0.0, FLOOR - 4, hall,
+    span("Stair hall | Cupboard face", FOYER_W - 12, FOYER_W + 1, FLIGHT_B[0], FLIGHT_B[1], 0.0, FLOOR - 4, hall,
          collision="block", channels=both)
     span("Stair hall | Cupboard door", FOYER_W + 1, FOYER_W + 4, FLIGHT_B[0] + 70, FLIGHT_B[1] - 70, 0.0, 260.0,
          p["oak"], channels=both)
@@ -751,13 +723,13 @@ def build_stair_hall(p):
 
     # Family pictures climbing with the stairs.
     for i, (sub, x, z, h) in enumerate((("Decorations/SM_Picture_08", -2500.0, 330.0, 120.0),
-                                        ("Decorations/SM_Picture_21", -2700.0, 420.0, 135.0))):
-        cute(f"Stair hall | Lower family photo {i + 1}", sub, (x, FLIGHT_A[1] + 46.0), h, -90.0, floor=z,
+                                        ("Decorations/SM_Picture_21", -2700.0, 470.0, 135.0))):
+        cute(f"Stair hall | Lower family photo {i + 1}", sub, (x, FLIGHT_A[1] - 6.0), h, -90.0, floor=z,
              shadow=False, channels=both)
-    for i, (sub, x, z, h) in enumerate((("Decorations/SM_Picture_17", -2760.0, 640.0, 125.0),
-                                        ("Decorations/SM_Picture_21", -2560.0, 760.0, 140.0),
-                                        ("Decorations/SM_Picture_08", -2380.0, 880.0, 115.0))):
-        cute(f"Stair hall | Upper family photo {i + 1}", sub, (x, FLIGHT_B[0] - 46.0), h, 90.0, floor=z,
+    for i, (sub, x, z, h) in enumerate((("Decorations/SM_Picture_17", -2760.0, 655.0, 125.0),
+                                        ("Decorations/SM_Picture_21", -2560.0, 800.0, 140.0),
+                                        ("Decorations/SM_Picture_08", -2380.0, 895.0, 115.0))):
+        cute(f"Stair hall | Upper family photo {i + 1}", sub, (x, FLIGHT_B[0] + 6.0), h, 90.0, floor=z,
              shadow=False, channels=both)
     cute("Stair hall | Landing plant", "Plants/SM_Plants_05", (HALL_W + 190.0, FLIGHT_A[1] - 110.0), 150.0, 30.0,
          floor=MID_LANDING_Z, channels=both)
@@ -834,7 +806,7 @@ def build_playroom(p):
     yeet_prop("the comic book", throwable_mesh(f"{CUTE}/Decorations/SM_Book_03"), (-860.0, 2780.0),
               (30.0, 22.0, 8.0))
 
-    point_light("Playroom | Fill", (-1250.0, 3220.0, floor + 520.0), 2600.0, 780.0, 5200.0)
+    point_light("Playroom | Fill", (-1250.0, 3220.0, floor + 520.0), 1900.0, 780.0, 5000.0)
     point_light("Playroom | Desk lamp glow", (-690.0, 2470.0, floor + 175.0), 300.0, 300.0, 2800.0)
 
 
@@ -860,13 +832,13 @@ def build_bathroom(p):
            floor=floor + 190.0, shadow=False)
     span("Upstairs vanity light", 580.0, 596.0, 2920.0, 3080.0, floor + 352.0, floor + 366.0, p["yellow"],
          shadow=False)
-    cute("Upstairs toothbrush", "Bathroom/SM_Toothbrush_01", (505.0, 2945.0), 9.0, 160.0, floor=floor + 150.0,
+    cute("Upstairs toothbrush", "Bathroom/SM_Toothbrush_01", (505.0, 2968.0), 9.0, 160.0, floor=floor + 150.0,
          shadow=False, cull=2500.0)
     # Toilet and towel rack.
     prefab("Upstairs toilet", "AC_Toilet_03", (-400.0, 2700.0), 120.0, 0.0, collision="block")
     span("Towel rack | Bar", -496.0, -486.0, 3020.0, 3220.0, floor + 230.0, floor + 238.0, p["trim"])
     for i, (y, color) in enumerate(((3070.0, p["towel"]), (3170.0, p["drape"]))):
-        span(f"Towel rack | Towel {i + 1}", -497.0, -483.0, y - 40, y + 40, floor + 140.0, floor + 238.0, color,
+        span(f"Towel rack | Towel {i + 1}", -497.0, -483.0, y - 40, y + 40, floor + 140.0, floor + 239.5, color,
              shadow=False)
     span("Upstairs bathmat", -200.0, 120.0, 3880.0, 4080.0, floor, floor + 2.0, p["towel"], shadow=False)
     # Laundry hamper hiding spot (lift lid).
@@ -885,7 +857,7 @@ def build_bathroom(p):
     yeet_prop("the shampoo bottle", CYLINDER, (-150.0, 4140.0), (18.0, 18.0, 44.0), p["mint"])
     yeet_prop("the rolled towel", CYLINDER, (120.0, 2600.0), (28.0, 28.0, 64.0), p["towel"])
 
-    point_light("Upstairs bathroom | Fill", (40.0, 3300.0, floor + 520.0), 2200.0, 720.0, 5600.0)
+    point_light("Upstairs bathroom | Fill", (40.0, 3300.0, floor + 520.0), 1700.0, 720.0, 5300.0)
     point_light("Upstairs bathroom | Vanity light", (560.0, 3000.0, floor + 330.0), 650.0, 420.0, 3800.0)
 
 
@@ -933,13 +905,8 @@ def build_master(p):
     cute("Master accent chair", "Furniture/SM_Armchair_02", (1000.0, 2500.0), 145.0, 45.0, collision="block",
          mantle=True)
     cute("Master Suite | Fiddle fig", "Plants/SM_Plants_19", (1840.0, 3700.0), 175.0, 200.0)
-    cute("Master Suite | Framed art", "Decorations/SM_Picture_17", (1320.0, 4378.0), 150.0, -90.0,
+    cute("Master Suite | Framed art", "Decorations/SM_Picture_17", (1668.0, 4376.0), 150.0, -90.0,
          floor=floor + 400.0, shadow=False)
-    # East window curtains.
-    span("Master Suite | Curtain rod", 1930.0, 1940.0, 2940.0, 3510.0, floor + 540.0, floor + 550.0, p["wood"])
-    for i, y in enumerate((2960.0, 3010.0, 3440.0, 3490.0)):
-        box(f"Master Suite | Drape {i + 1}", (1930.0 - (i % 2) * 6, y, floor + 275.0), (26.0, 50.0, 530.0),
-            p["drape"], mesh=CYLINDER, shadow=False)
     # Walk-in wardrobe hiding spot.
     span("Master wardrobe | Collider", 700.0, 875.0, 3880.0, 4220.0, floor, floor + 328.0, None, collision="block",
          hidden=True, mantle=True)
@@ -950,26 +917,52 @@ def build_master(p):
 
     yeet_prop("the throw pillow", CUBE, (1450.0, 3500.0), (56.0, 56.0, 22.0), p["drape"])
     yeet_prop("the alarm clock", CUBE, (1705.0, 4255.0), (24.0, 14.0, 22.0), p["red"], floor=floor + 96.0)
-    yeet_prop("Mom's bedside novel", throwable_mesh(f"{CUTE}/Decorations/SM_Book_08"), (960.0, 4260.0),
+    yeet_prop("Mom's bedside novel", throwable_mesh(f"{CUTE}/Decorations/SM_Book_08"), (962.0, 4281.0),
               (30.0, 22.0, 9.0), floor=floor + 96.0)
     yeet_prop("Mom's coffee mug", CYLINDER, (1860.0, 2700.0), (16.0, 16.0, 18.0), p["trim"], floor=floor + 120.0)
 
-    point_light("Master Suite | Fill", (1320.0, 3220.0, floor + 520.0), 2500.0, 790.0, 4300.0)
+    point_light("Master Suite | Fill", (1320.0, 3220.0, floor + 520.0), 1900.0, 790.0, 4800.0)
 
 
 # ---------------------------------------------------------------------------
 # Instancing, lighting and verification
 # ---------------------------------------------------------------------------
 
-def instance_trim():
-    """Merges repeated, collision-free trim (balusters, steps, baseboards, toy blocks) into ISM actors."""
+TRIM_LABELS = ("Baluster", "| Step", "| Tread", "| Runner", "Toy block", "Casing", "Curtain fold", "| Fold")
+
+
+def instanced(label, mesh, material, transforms, *, channels, shadow=False, cull=0.0, tags=()):
+    """Many of the same mesh in one draw. Nothing bumps into them."""
+    holder = ACTORS.spawn_actor_from_class(ue.Actor, ue.Vector(), ue.Rotator())
+    tag_actor(holder, label, tags)
+    subobjects, library = ue.get_engine_subsystem(ue.SubobjectDataSubsystem), ue.SubobjectDataBlueprintFunctionLibrary
+    root = subobjects.k2_gather_subobject_data_for_instance(holder)[0]
+    handle, _ = subobjects.add_new_subobject(ue.AddNewSubobjectParams(parent_handle=root, new_class=ue.InstancedStaticMeshComponent))
+    many = library.get_associated_object(library.get_data(handle))
+    many.set_static_mesh(mesh)
+    if material:
+        many.set_material(0, material)
+    many.set_collision_profile_name("NoCollision")
+    many.set_editor_property("generate_overlap_events", False)
+    many.set_cast_shadow(shadow)
+    if cull > 0.0:
+        many.set_editor_property("ld_max_draw_distance", cull)
+    set_channels(many, channels)
+    many.add_instances(transforms, False, True)
+    # The root first: nothing static can hang from a movable parent.
+    for part in (holder.root_component, many):
+        part.set_mobility(ue.ComponentMobility.STATIC)
+    return many
+
+
+def instance_trim(labels=TRIM_LABELS):
+    """Merges repeated, collision-free trim (balusters, steps, toy blocks) into ISM actors."""
     groups = {}
     for actor in ACTORS.get_all_level_actors():
         if not isinstance(actor, ue.StaticMeshActor) or not actor.actor_has_tag(TAG):
             continue
         label = actor.get_actor_label()
-        if not any(token in label for token in ("Baluster", "Baseboard", "| Step", "| Tread", "| Runner",
-                                                "Toy block", "Casing", "Curtain fold", "| Fold")):
+        if not any(token in label for token in labels):
             continue
         comp = actor.static_mesh_component
         if comp.get_collision_enabled() != ue.CollisionEnabled.NO_COLLISION or comp.mobility != ue.ComponentMobility.STATIC:
@@ -980,30 +973,15 @@ def instance_trim():
                tuple(bool(channels.get_editor_property(f"channel{i}")) for i in range(3)))
         groups.setdefault(key, []).append(actor)
 
-    subobjects = ue.get_engine_subsystem(ue.SubobjectDataSubsystem)
     merged = 0
     for index, (key, members) in enumerate(groups.items()):
         if len(members) < 3:
             continue
-        first = members[0].static_mesh_component
-        holder = ACTORS.spawn_actor_from_class(ue.Actor, ue.Vector(), ue.Rotator())
-        tag_actor(holder, f"SecondFloorISM_{index}_{members[0].get_actor_label().split('|')[-1].strip()}")
-        handles = subobjects.k2_gather_subobject_data_for_instance(holder)
-        params = ue.AddNewSubobjectParams(parent_handle=handles[0], new_class=ue.InstancedStaticMeshComponent)
-        handle, _ = subobjects.add_new_subobject(params)
-        ism = ue.SubobjectDataBlueprintFunctionLibrary.get_associated_object(
-            ue.SubobjectDataBlueprintFunctionLibrary.get_data(handle))
-        ism.set_mobility(ue.ComponentMobility.STATIC)
-        ism.set_static_mesh(first.static_mesh)
-        ism.set_material(0, first.get_material(0))
-        ism.set_collision_profile_name("NoCollision")
-        ism.set_editor_property("generate_overlap_events", False)
-        ism.set_cast_shadow(key[2])
-        if key[3] > 0.0:
-            ism.set_editor_property("ld_max_draw_distance", key[3])
-        set_channels(ism, key[4])
+        first = members[0]
+        instanced(f"{TAG}ISM_{index}_{first.get_actor_label().split('|')[-1].strip()}", first.static_mesh_component.static_mesh,
+                  first.static_mesh_component.get_material(0), [member.get_actor_transform() for member in members], channels=key[4],
+                  shadow=key[2], cull=key[3], tags=[tag for tag in first.tags if str(tag) != TAG])
         for member in members:
-            ism.add_instance(member.get_actor_transform(), True)
             ACTORS.destroy_actor(member)
         merged += len(members)
     ue.log(f"Second floor: merged {merged} trim pieces into instanced meshes")
@@ -1043,6 +1021,8 @@ def verify():
 def main():
     if not LEVELS.load_level(MAP):
         raise RuntimeError(f"Could not open {MAP}")
+    from optimize_house_performance import split_trim
+    split_trim(ACTORS)
     clear_previous()
     palette = build_palette()
     open_ground_doorway(palette)
@@ -1057,8 +1037,6 @@ def main():
     tune_shared_lights()
     verify()
     # Footstep surfaces for the rebuilt floors, rugs and stair ramps.
-    if str(Path(__file__).resolve().parent) not in sys.path:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
     from tag_step_surfaces import tag_step_surfaces
     tag_step_surfaces(save=False)
     ACTORS.set_selected_level_actors([])

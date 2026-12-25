@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GameFramework/HUD.h"
+#include "HouseSenses.h"
 #include "HouseTypes.h"
 #include "HouseHUD.generated.h"
 
@@ -11,10 +12,14 @@ class AHouseLobbyStage;
 class AHouseSeeker;
 class IOnlineExternalUI;
 class AHouseGameState;
-class SHouseChaosBannerWidget;
+class SHouseAlerts;
 class SHouseControlsHudWidget;
+class SHouseGameplayHUD;
 class SHouseLobbyWidget;
+class SHousePauseMenuWidget;
 class SHouseLullabyLockWidget;
+class SHouseTutorialWidget;
+class SHouseIntroWidget;
 class SHouseRoundEndWidget;
 class UAnimSequence;
 class UAudioComponent;
@@ -36,7 +41,6 @@ class AHouseHUD : public AHUD
 public:
     AHouseHUD();
 
-    virtual void DrawHUD() override;
     virtual void BeginPlay() override;
     virtual void Tick(float DeltaSeconds) override;
 #if WITH_DEV_AUTOMATION_TESTS
@@ -46,19 +50,57 @@ public:
     int32 GetLastTitlePoke() const { return LastTitlePoke; }
 #endif
     AHouseLobbyStage* GetLobbyStage() const { return LobbyStage; }
+    const TSharedPtr<SHouseGameplayHUD>& GetGameplayWidget() const { return GameplayWidget; }
+    const TSharedPtr<SHouseControlsHudWidget>& GetControlsWidget() const { return ControlsWidget; }
+    const TSharedPtr<SHouseIntroWidget>& GetIntroWidget() const { return IntroWidget; }
+    /** Null until the first lobby, and only hidden during a round. */
+    const TSharedPtr<SHouseLobbyWidget>& GetLobbyWidget() const { return LobbyWidget; }
+    const TSharedPtr<SHouseRoundEndWidget>& GetRoundEndWidget() const { return RoundEndWidget; }
+    /** How far Mom's aim has opened up since the last throw, 1 to 0. */
+    float GetSlipperBloom() const { return SlipperBloom; }
+    /** 1 as a slipper lands, 0 once the mark has faded. */
+    float GetHitmarker(bool& bOutGold) const;
+    UTexture2D* GetStinkVignette() const { return StinkVignette; }
+    UTexture2D* GetEdgeVignette() const { return EdgeVignette; }
+    const FHouseTension& GetTension() const { return Tension; }
+    FHouseSoundCues& GetSoundCues() { return SoundCues; }
+    const FHouseSoundCues& GetSoundCues() const { return SoundCues; }
+    /** How much of the bottom of the screen the key dock, its prompt and the Lullaby Lock are using. */
+    float GetBottomUsed() const;
     /** The home screen, before anyone hosts or joins. */
     bool IsTitleScreen() const;
+
+    /** A round, a spectator's view or a lesson: never the home screen, the lobby or the victory screen. */
+    bool CanOpenPause() const;
+    /** Stops the player where they stand and puts the menu up. A match keeps running; House Boot Camp pauses. */
+    void OpenPause();
+    void ClosePause();
+    bool IsPauseOpen() const { return bPauseOpen; }
+    /**
+     * The player is leaving this house: every menu, panel and overlay goes, the keys let go, and the cursor comes back
+     * for the home screen. Nothing comes back until the next map.
+     */
+    void ResetForTitle();
+    bool IsResetForTitle() const { return bResetForTitle; }
+    /** Esc or Start while the menu is up: closes a question, then a drawer, then the menu. */
+    void HandlePauseKey();
+    const TSharedPtr<SHousePauseMenuWidget>& GetPauseWidget() const { return PauseWidget; }
+    const TSharedPtr<SHouseAlerts>& GetAlertsWidget() const { return AlertsWidget; }
     /** The title's easter egg: a silly noise, and the kids on stage jump out of their skins. */
     void PokeTitle();
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
     void PlayUiClick();
+    /** An alarm that Mom's player can hear from the next room, then a tick for every second left. */
+    void PlayWakeUp(bool bFirst);
     void PlayUiTab();
     void PlayUiHover();
     void PlayAwardRevealChime(int32 Index);
     void NotifySlipperThrown(float ChargeAlpha);
     void NotifySlipperHitmarker(EHouseSlipperImpact Impact);
     double GetResultsElapsedReal() const;
+    /** The victory cutscene is over, and the results panel may have the screen and the keys. */
+    bool AreResultsReady() const;
     EHouseLobbyView GetLobbyView() const;
 
     struct FPlaypenPrompt
@@ -77,36 +119,22 @@ private:
     void OnSteamOverlayChanged(bool bOverlayOpen);
     void ApplyLobbyInput();
     void ApplyResultsInput();
+    void ApplyPauseInput();
+    /** The menu goes away by itself once the player has something better to do. */
+    void UpdatePause();
+    APawn* GetOwnBody() const;
     void StopLobbyAudio();
-    void StopResultsAudio();
     void UpdateLobbyAudio(bool bPlay, bool bImmediateStop = false);
+    /** The game is still opening. */
+    bool IsBehindLogos() const;
     void OpenLobbyStage();
     void CloseLobbyStage();
-    void UpdateVictoryDiorama(bool bShow, bool bMomWon);
-    void AddEmotePoser(AActor* Actor, const AHouseCharacter* Character, UAnimSequence* BaseAnim, bool bMom);
-    /** Nobody has a pawn on the victory screen, so the posed characters act out the players' emotes. */
-    void UpdateEmotePosers();
-    void Text(const FString& Value, float X, float Y, float Size, const FLinearColor& Color);
-    void Center(const FString& Value, float Y, float Size, const FLinearColor& Color);
-    void DrawHider(AHouseHider* Hider);
-    void DrawSeeker(AHouseSeeker* Seeker, double ServerNow);
-    /** Mom's "Stink Stagger": a green, watery vignette wobbling round the screen edge, and the callout. */
-    void DrawStinkStagger(const AHouseSeeker& Seeker, double ServerNow, float Now);
-    /** Mom's Lego hop: a shower of bricks over the screen edges, and the callout. */
-    void DrawLegoHop(const AHouseSeeker& Seeker, double ServerNow, float Now);
-    /** The big wobbling shout both staggers share, with SLIPPER FUMBLED! under it while it applies. */
-    void DrawStaggerCallout(const FString& Callout, const FLinearColor& Color, float Elapsed, float Strength, float Now, bool bFumbling);
-    UTexture2D* GetStinkVignette();
-
-    /** The running event's timer, where to find its candy or phone, Mom's sonar and a kid's speed boost. */
-    void DrawChaos(const AHouseGameState& State, float Now);
-    /** A kid's speed boost or sugar crash. */
-    void DrawBoost(const AHouseHider& Kid, float Now);
-    /** The pop-up over the pillow Mom just busted. */
-    void DrawBamboozled(const AHouseSeeker& Mom, float Now);
-    /** A pulsing marker over a place, pinned to the edge of the screen when it is out of view. */
-    void DrawWaypoint(const FVector& Place, const FString& Label, const FLinearColor& Color, float Now);
-    void DrawRing(const FVector2D& Middle, float Radius, float Thickness, const FLinearColor& Color);
+    /** The living room's ceiling, which only the staged cameras are low enough to see. */
+    void ShowScenery(bool bShow);
+    /** Puts the gameplay HUD, the key dock and the Lullaby Lock on screen, once there is a viewport to put them on. */
+    void CreateGameplayWidgets();
+    /** A clear centre and a soft opaque rim from Clear outwards, with an inner edge as wavy as Ripple says. */
+    static UTexture2D* MakeVignette(float Clear, float Ripple);
 
     UPROPERTY()
     TObjectPtr<USoundBase> HomeThemeSound;
@@ -123,18 +151,18 @@ private:
     UPROPERTY()
     TObjectPtr<USoundBase> UiHoverSound;
 
+    UPROPERTY()
+    TObjectPtr<USoundBase> WakeUpSound;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> CountdownSound;
+
     /** Squeak, slap or toot. */
     UPROPERTY()
     TArray<TObjectPtr<USoundBase>> TitlePokeSounds;
 
     UPROPERTY()
     TObjectPtr<USoundBase> ClimaxImpactSound;
-
-    UPROPERTY()
-    TObjectPtr<USoundBase> MomVictorySound;
-
-    UPROPERTY()
-    TObjectPtr<USoundBase> MomVictoryBellSound;
 
     /** Hard references so the cook keeps the Options -> Sound classes and mix. */
     UPROPERTY()
@@ -147,52 +175,7 @@ private:
     TObjectPtr<USoundMix> VolumeSoundMix;
 
     UPROPERTY()
-    TObjectPtr<USoundBase> KidsVictorySound;
-
-    UPROPERTY()
     TObjectPtr<USoundBase> AwardRevealSound;
-
-    UPROPERTY()
-    TObjectPtr<USkeletalMesh> DioramaMomMesh;
-
-    UPROPERTY()
-    TObjectPtr<USkeletalMesh> DioramaKidMesh;
-
-    UPROPERTY()
-    TObjectPtr<UAnimSequence> DioramaMomAnim;
-
-    UPROPERTY()
-    TObjectPtr<UAnimSequence> DioramaKidSnackAnim;
-
-    UPROPERTY()
-    TObjectPtr<UAnimSequence> DioramaKidPeekAnim;
-
-    UPROPERTY()
-    TObjectPtr<UAnimSequence> VictoryMomWinAnim;
-
-    UPROPERTY()
-    TObjectPtr<UAnimSequence> VictoryMomLoseAnim;
-
-    UPROPERTY()
-    TObjectPtr<UAnimSequence> VictoryKidCheerAnim;
-
-    UPROPERTY()
-    TObjectPtr<UAnimSequence> VictoryKidDanceAnim;
-
-    UPROPERTY()
-    TObjectPtr<UAnimSequence> VictoryKidPoutAnim;
-
-    UPROPERTY()
-    TObjectPtr<UAnimSequence> VictoryKidFlailAnim;
-
-    UPROPERTY()
-    TObjectPtr<UStaticMesh> SlipperSphereMesh;
-
-    UPROPERTY()
-    TObjectPtr<UMaterialInterface> SlipperMaterial;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Skin")
-    TObjectPtr<UMaterialInterface> SkinSolidMaterial;
 
     UPROPERTY(Transient)
     TObjectPtr<UAudioComponent> HomeThemeAudio;
@@ -201,36 +184,37 @@ private:
     TObjectPtr<UAudioComponent> HomeAmbienceAudio;
 
     UPROPERTY(Transient)
-    TObjectPtr<UAudioComponent> ResultsStingAudio;
-
-    /** Generated once: clear centre, soft opaque rim with a rippled inner edge. */
-    UPROPERTY(Transient)
     TObjectPtr<UTexture2D> StinkVignette;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTexture2D> EdgeVignette;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> HeartbeatSound;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UAudioComponent> Heart;
+
+    FHouseTension Tension;
+    FHouseSoundCues SoundCues;
 
     /** The living room behind the menus; only open while the lobby shows. */
     UPROPERTY(Transient)
     TObjectPtr<AHouseLobbyStage> LobbyStage;
 
-    UPROPERTY(Transient)
-    TArray<TObjectPtr<AActor>> VictoryDioramaActors;
-
-    struct FEmotePoser
-    {
-        TWeakObjectPtr<USkeletalMeshComponent> Mesh;
-        TWeakObjectPtr<const AHouseCharacter> Character;
-        TWeakObjectPtr<UAnimSequence> BaseAnim;
-        bool bMom = false;
-        bool bEmoting = false;
-    };
-    TArray<FEmotePoser> EmotePosers;
-    /** The last emote each player's poser acted out. */
-    TMap<TWeakObjectPtr<const APlayerState>, uint8> PosedEmotes;
-
     TSharedPtr<SHouseLobbyWidget> LobbyWidget;
     TSharedPtr<SHouseRoundEndWidget> RoundEndWidget;
     TSharedPtr<SHouseLullabyLockWidget> LockWidget;
-    TSharedPtr<SHouseChaosBannerWidget> ChaosBanner;
+    /** Only in House Boot Camp. */
+    TSharedPtr<SHouseTutorialWidget> TutorialWidget;
+    TSharedPtr<SHouseGameplayHUD> GameplayWidget;
+    TSharedPtr<SHouseIntroWidget> IntroWidget;
     TSharedPtr<SHouseControlsHudWidget> ControlsWidget;
+    TSharedPtr<SHouseAlerts> AlertsWidget;
+    TSharedPtr<SHousePauseMenuWidget> PauseWidget;
+    /** What the player was when the menu opened. A bonk, a pick-up or a new body closes it. */
+    TWeakObjectPtr<APawn> PausedPawn;
+    EHouseDetention PausedDetention = EHouseDetention::Free;
     FDelegateHandle ActivationHandle;
     FDelegateHandle SteamOverlayHandle;
     TSharedPtr<IOnlineExternalUI, ESPMode::ThreadSafe> SteamExternalUI;
@@ -242,18 +226,23 @@ private:
     bool bPlaypenPromptCanSolve = false;
     double NextStageAttempt = 0.0;
     int32 LastTitlePoke = INDEX_NONE;
-    double NextVictoryDioramaAttempt = 0.0;
     double ResultsShownRealTime = -1.0;
     double LastUiHover = -1.0;
     double HitmarkerUntil = -1.0;
     float SlipperBloom = 0.f;
     bool bHitmarkerGold = false;
     bool bLobbyShown = false;
+    bool bLobbyAudioWaits = false;
+    bool bSceneryShown = false;
     bool bResultsShown = false;
-    bool bResultsAudioPlayed = false;
     bool bRestoreLobbyInput = false;
     bool bRestoreResultsInput = false;
     bool bLobbyInputActive = false;
     bool bResultsInputActive = false;
-    float Scale = 1.f;
+    bool bPauseOpen = false;
+    bool bPausedGame = false;
+    bool bRestorePauseInput = false;
+    /** After Alt+Tab or the Steam overlay, the house takes the mouse back. */
+    bool bRecaptureGameInput = false;
+    bool bResetForTitle = false;
 };

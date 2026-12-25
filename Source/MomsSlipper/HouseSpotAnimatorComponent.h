@@ -5,13 +5,10 @@
 #include "HouseSpotAnimatorComponent.generated.h"
 
 class AHouseSpot;
-class UMaterialInterface;
-class USceneComponent;
 class USoundAttenuation;
 class USoundBase;
-class UStaticMesh;
-class UStaticMeshComponent;
 
+/** What a hiding spot sounds and shakes like: hinges, dust and the things around it. */
 UCLASS()
 class UHouseSpotAnimatorComponent : public UActorComponent
 {
@@ -23,12 +20,11 @@ public:
     static EHidingSpotArchetype ResolveArchetype(const FString& SpotName, const FString& ActorLabel, EHidingSpotArchetype Override);
 
     void InitializeVisuals(AHouseSpot& InOwnerSpot);
+    /** After every change to the spot. */
     void HandleSpotEvent(EHidingSpotState NewState, EHidingSpotEvent Event, bool bOccupantTalking);
-    void SetVoiceActive(bool bTalking);
-    /** The occupant's loudness (0 to 1), refreshed every frame while they hide: the door shakes with their voice. */
+    /** The occupant's loudness (0 to 1), refreshed every frame while they hide: whatever stands close by shakes with their voice. */
     void SetVoiceLevel(float Level);
     float GetVoiceShake() const { return VoiceVibAlpha; }
-    void TriggerLegacyShake(float Intensity, float Duration);
     void ResetVisuals();
 
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
@@ -37,7 +33,8 @@ private:
     void EnsureAttenuations();
     void PlaySpotAudio(USoundBase* Sound, float Volume, float Pitch, USoundAttenuation* Attenuation) const;
     void TriggerCameraPunch(float MaxAngleDeg, float Radius) const;
-    void UpdatePanelTransform(float DeltaTime);
+    void UpdateVoiceShake(float DeltaTime);
+    void PlayCloseSound();
     void UpdateNearbyProps(float DeltaTime);
     void UpdateDustBurst(float DeltaTime);
     void SetPuffTint(const FLinearColor& Tint) const;
@@ -51,33 +48,6 @@ private:
     };
 
     TWeakObjectPtr<AHouseSpot> OwnerSpot;
-
-    UPROPERTY(Transient)
-    TObjectPtr<USceneComponent> PanelPivot;
-
-    UPROPERTY(Transient)
-    TObjectPtr<UStaticMeshComponent> PanelMesh;
-
-    UPROPERTY(Transient)
-    TObjectPtr<UStaticMeshComponent> KnobMesh;
-
-    UPROPERTY()
-    TObjectPtr<UStaticMesh> CubeMesh;
-
-    UPROPERTY()
-    TObjectPtr<UStaticMesh> SphereMesh;
-
-    UPROPERTY()
-    TObjectPtr<UMaterialInterface> WoodMaterial;
-
-    UPROPERTY()
-    TObjectPtr<UMaterialInterface> RugMaterial;
-
-    UPROPERTY()
-    TObjectPtr<UMaterialInterface> MintMaterial;
-
-    UPROPERTY()
-    TObjectPtr<UMaterialInterface> YellowMaterial;
 
     UPROPERTY()
     TObjectPtr<USoundBase> DoorOpenSound;
@@ -103,6 +73,9 @@ private:
     UPROPERTY()
     TObjectPtr<USoundBase> SneezeSound;
 
+    UPROPERTY()
+    TObjectPtr<USoundBase> LeavesSound;
+
     UPROPERTY(Transient)
     TObjectPtr<USoundAttenuation> LoudAttenuation;
 
@@ -113,21 +86,11 @@ private:
     EHidingSpotArchetype ActiveArchetype = EHidingSpotArchetype::HingedDoor;
     EHidingSpotState CurrentState = EHidingSpotState::Empty;
 
-    FVector PivotBaseLoc = FVector::ZeroVector;
-    FRotator PivotBaseRot = FRotator::ZeroRotator;
-    FVector PanelBaseScale = FVector(0.05f, 1.0f, 1.0f);
-    FVector HitExtent = FVector(22.f, 80.f, 65.f);
-    float OutwardSign = -1.f;
-
-    float OpenAlpha = 0.f;
-    float OpenVelocity = 0.f;
-    float TargetOpenAlpha = 0.f;
-    float AutoCloseDelay = -1.f;
-    bool bCloseSoundPending = false;
+    /** Seconds until whatever was opened falls shut again. Nothing is open below zero. */
+    float ClosesIn = -1.f;
 
     float RattleEnergy = 0.f;
     float RattleElapsed = 0.f;
-    float BreathPhase = 0.f;
     float VoiceVibAlpha = 0.f;
     float VoiceLevel = 0.f;
     bool bVoiceTalking = false;

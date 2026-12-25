@@ -1,4 +1,6 @@
 #include "HouseCharacter.h"
+#include "HousePlayerState.h"
+#include "HouseCharacterMovement.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
@@ -10,31 +12,50 @@
 #include "EnhancedInputSubsystems.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/SkeletalMesh.h"
+#include "GameFramework/PlayerState.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/GameModeBase.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "HouseGameState.h"
+#include "HouseCutscene.h"
+#include "HouseIntroCutsceneDirector.h"
 #include "HouseWorldRegistry.h"
 #include "Kismet/GameplayStatics.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
 #include "Sound/SoundAttenuation.h"
 #include "HouseLighting.h"
+#include "HouseSenses.h"
 #include "HouseSpringArmComponent.h"
 #include "HouseTalker.h"
+#include "HouseBindings.h"
+#include "HouseControlSettings.h"
+#include "HouseInputSubsystem.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
 #include "Materials/MaterialInterface.h"
+#include "NavigationSystem.h"
 #include "Net/UnrealNetwork.h"
 #include "UObject/ConstructorHelpers.h"
 
+namespace
+{
+    /** Coming down any slower is only a step. */
+    constexpr double LandingSquashSpeed = 300.0;
+}
+
 AHouseCharacter::AHouseCharacter()
+    : Super(FObjectInitializer::Get().SetDefaultSubobjectClass<UHouseCharacterMovementComponent>(ACharacter::CharacterMovementComponentName))
 {
     PrimaryActorTick.bCanEverTick = true;
     bReplicates = true;
+    // The house is small, and a cutscene or a rescue must never wait for somebody's body to turn up.
+    bAlwaysRelevant = true;
     bUseControllerRotationYaw = false;
     GetCharacterMovement()->bOrientRotationToMovement = true;
     GetCharacterMovement()->RotationRate = FRotator(0, 650, 0);
     GetCharacterMovement()->AirControl = 0.48f;
+    GetCharacterMovement()->GetNavAgentPropertiesRef().bCanCrouch = true;
 
     Boom = CreateDefaultSubobject<UHouseSpringArmComponent>(TEXT("CameraBoom"));
     Boom->SetupAttachment(RootComponent);
@@ -42,6 +63,9 @@ AHouseCharacter::AHouseCharacter()
     Boom->ProbeSize = 10;
     Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
     Camera->SetupAttachment(Boom, USpringArmComponent::SocketName);
+
+    Voice = CreateDefaultSubobject<UHouseVoiceComponent>(TEXT("Voice"));
+    Voice->SetSpeaker(*this);
 
     CharacterVisual = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("CharacterVisual"));
     CharacterVisual->SetupAttachment(GetMesh());
@@ -73,6 +97,11 @@ AHouseCharacter::AHouseCharacter()
     LookAction = LookAsset.Object;
     MouseLookAction = MouseLookAsset.Object;
     JumpAction = JumpAsset.Object;
+
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> CrouchIdleAsset(TEXT("/Game/FreeAnimationLibrary/Animations/Crouch/anim_Crouch_Idle"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> CrouchWalkAsset(TEXT("/Game/FreeAnimationLibrary/Animations/Crouch/anim_Crouch_Fwd_Loop"));
+    CrouchIdle = CrouchIdleAsset.Object;
+    CrouchWalk = CrouchWalkAsset.Object;
 
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> SkinMatAsset(TEXT("/Game/House/Materials/M_SkinSolid"));
     SkinSolidMaterial = SkinMatAsset.Object;
@@ -126,12 +155,29 @@ void AHouseCharacter::SetBodySize(float Size, float Speed)
     Boom->SetRelativeLocation(FVector(0, 0, BaseBoomZ));
     Boom->TargetArmLength = bHeavy ? 440.f : 340.f;
     Boom->ProbeSize = bHeavy ? 14.f : 12.f;
-    TargetCameraFov = HouseMovementTuning::BaseCameraFov;
-    CurrentCameraFov = HouseMovementTuning::BaseCameraFov;
+    CameraFovBoost = 0.f;
+    CurrentCameraFov = FHouseControlSettings::Get().FieldOfView;
     if (Camera)
     {
         Camera->SetFieldOfView(CurrentCameraFov);
     }
+}
+
+void AHouseCharacter::WearBodyOf(const AHouseCharacter& Other)
+{
+    check(!HasActorBegunPlay());
+    CharacterVisualMesh = Other.CharacterVisualMesh;
+    CharacterVisualAnimation = Other.CharacterVisualAnimation;
+    CharacterVisualYaw = Other.CharacterVisualYaw;
+    GetMesh()->SetSkeletalMeshAsset(Other.GetMesh()->GetSkeletalMeshAsset());
+    EmoteFloorFlop = Other.EmoteFloorFlop;
+    StepWoodSound = Other.StepWoodSound;
+    StepCarpetSound = Other.StepCarpetSound;
+    StepTileSound = Other.StepTileSound;
+    StepStairsSound = Other.StepStairsSound;
+    StepGrassSound = Other.StepGrassSound;
+    StepConcreteSound = Other.StepConcreteSound;
+    StepWaterSound = Other.StepWaterSound;
 }
 
 void AHouseCharacter::BeginPlay()
@@ -141,20 +187,56 @@ void AHouseCharacter::BeginPlay()
     if (HasRetargetedBody())
     {
         InitializeRetargetedBody(*GetMesh(), *CharacterVisual);
+        VisualScale = CharacterVisual->GetRelativeScale3D();
     }
     if (GetNetMode() != NM_DedicatedServer)
     {
         HeadBobHandle = GetVisibleBody()->RegisterOnBoneTransformsFinalizedDelegate(
             FOnBoneTransformsFinalizedMultiCast::FDelegate::CreateUObject(this, &ThisClass::ApplyVoiceHeadBob));
     }
+    // Footprints are for the floor, not for the legs standing in them.
+    GetMesh()->SetReceivesDecals(false);
+    CharacterVisual->SetReceivesDecals(false);
     PreviousYaw = GetActorRotation().Yaw;
     PreviousVelocity = GetVelocity();
     RegisterVoice();
     RefreshSkin();
+    UpdateIntroHold();
+}
+
+void AHouseCharacter::UpdateIntroHold()
+{
+    // Everybody is let go by the server's clock, not when word of it gets here.
+    const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
+    const bool bHold = State && State->Round.Phase == EHousePhase::IntroCutscene &&
+        (State->Round.PhaseEndServerTime <= 0.0 || State->GetServerWorldTimeSeconds() < State->Round.PhaseEndServerTime);
+    if (bHold != bHeldForIntro)
+    {
+        bHeldForIntro = bHold;
+        if (bHold)
+        {
+            // Down onto the floor first: gravity is off until the intro is over.
+            if (HasAuthority()) { AddActorWorldOffset(FVector(0, 0, -200), true); }
+        }
+        else if (GetLocalRole() != ROLE_SimulatedProxy)
+        {
+            GetCharacterMovement()->SetDefaultMovementMode();
+        }
+    }
+    // Every frame, because a body starts walking again when its player takes it over.
+    if (bHold && GetCharacterMovement()->MovementMode != MOVE_None) { GetCharacterMovement()->DisableMovement(); }
+    const UHouseIntroCutsceneDirector* Intro = bHold ? UHouseIntroCutsceneDirector::Get(GetWorld()) : nullptr;
+    const bool bUnseen = bHold && (!Intro || Intro->GetTime() < HouseIntro::HandOff);
+    if (bUnseen != bUnseenForIntro)
+    {
+        bUnseenForIntro = bUnseen;
+        SetActorHiddenInGame(bUnseen);
+    }
 }
 
 void AHouseCharacter::EndPlay(const EEndPlayReason::Type Reason)
 {
+    FHouseBindings::Get().OnChanged.RemoveAll(this);
     if (HeadBobHandle.IsValid())
     {
         GetVisibleBody()->UnregisterOnBoneTransformsFinalizedDelegate(HeadBobHandle);
@@ -197,6 +279,15 @@ void AHouseCharacter::SetBodyVisible(bool bVisible)
 void AHouseCharacter::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    UpdateIntroHold();
+    if (HasAuthority())
+    {
+        WatchFooting(DeltaSeconds);
+    }
+    if (AHousePlayerState* Player = HasAuthority() && GetCharacterMovement()->IsMovingOnGround() ? GetPlayerState<AHousePlayerState>() : nullptr)
+    {
+        Player->DistanceWalked += Player->bAutoPilot ? 0.f : GetVelocity().Size2D() * DeltaSeconds;
+    }
     if (GetNetMode() == NM_DedicatedServer || !GetMesh())
     {
         return;
@@ -211,15 +302,16 @@ void AHouseCharacter::Tick(float DeltaSeconds)
     }
     if (Camera)
     {
-        Camera->SetRelativeRotation(FRotator(0.f, 0.f, ExtraCameraRollDeg));
-        CurrentCameraFov = FMath::FInterpTo(CurrentCameraFov, TargetCameraFov, DeltaSeconds, 9.f);
+        Camera->SetRelativeRotation(FRotator(0.f, 0.f, ExtraCameraRollDeg) + CameraKick.Update(DeltaSeconds));
+        CurrentCameraFov = FMath::FInterpTo(CurrentCameraFov, FHouseControlSettings::Get().FieldOfView + CameraFovBoost, DeltaSeconds, 9.f);
         Camera->SetFieldOfView(CurrentCameraFov);
     }
+    UpdateSquash(DeltaSeconds);
     if (!AllowsProceduralMeshPhysics())
     {
         CurrentLeanPitch = 0.f;
         CurrentLeanRoll = 0.f;
-        SquashAlpha = 0.f;
+        TurnRate = 0.f;
         PreviousYaw = GetActorRotation().Yaw;
         PreviousVelocity = GetVelocity();
         return;
@@ -230,46 +322,245 @@ void AHouseCharacter::Tick(float DeltaSeconds)
     const float SpeedRatio = FMath::Clamp(Vel.Size2D() / MaxSpeed, 0.f, 1.f);
     const float ActorYaw = GetActorRotation().Yaw;
     const float YawDelta = FMath::FindDeltaAngleDegrees(PreviousYaw, ActorYaw);
-    const float YawRate = DeltaSeconds > KINDA_SMALL_NUMBER ? (YawDelta / DeltaSeconds) : 0.f;
+    // Smoothed, because another player's body turns in the steps the network sends.
+    TurnRate = FMath::FInterpTo(TurnRate, DeltaSeconds > UE_KINDA_SMALL_NUMBER ? YawDelta / DeltaSeconds : 0.f, DeltaSeconds, 14.f);
     PreviousYaw = ActorYaw;
 
     const FVector Accel = DeltaSeconds > KINDA_SMALL_NUMBER ? (Vel - PreviousVelocity) / DeltaSeconds : FVector::ZeroVector;
     PreviousVelocity = Vel;
     const float ForwardAccel = FVector::DotProduct(Accel, GetActorForwardVector());
     const bool bSmall = BaseMeshScale < 1.4f;
-    const float MaxPitch = bSmall ? 8.5f : 7.f;
-    const float MaxRoll = bSmall ? 15.f : 11.f;
-    const float CrouchLean = (bSmall && bIsCrouched) ? 7.f : 0.f;
-    const float TargetPitch = FMath::Clamp(SpeedRatio * (bSmall ? 6.f : 4.5f) + ForwardAccel * 0.002f + CrouchLean, -MaxPitch, MaxPitch);
-    const float TargetRoll = FMath::Clamp(YawRate * (bSmall ? 0.032f : 0.025f) * (0.35f + 0.65f * SpeedRatio), -MaxRoll, MaxRoll);
+    const float CrouchLean = (bSmall && bIsCrouched) ? 5.f : 0.f;
+    const float TargetPitch = FMath::Clamp(SpeedRatio * (bSmall ? 2.5f : 2.f) + ForwardAccel * 0.0015f + CrouchLean, -5.f, 7.f) + GetRushLean() * SpeedRatio;
+    const float TargetRoll = FMath::Clamp(TurnRate * 0.022f * (0.15f + 0.85f * SpeedRatio), -HouseFeel::TurnLean, HouseFeel::TurnLean);
 
-    CurrentLeanPitch = FMath::FInterpTo(CurrentLeanPitch, TargetPitch, DeltaSeconds, 12.f);
-    CurrentLeanRoll = FMath::FInterpTo(CurrentLeanRoll, TargetRoll, DeltaSeconds, 12.f);
-    SquashAlpha = FMath::FInterpTo(SquashAlpha, 0.f, DeltaSeconds, 12.f);
+    CurrentLeanPitch = FMath::FInterpTo(CurrentLeanPitch, TargetPitch, DeltaSeconds, 10.f);
+    CurrentLeanRoll = FMath::FInterpTo(CurrentLeanRoll, TargetRoll, DeltaSeconds, 10.f);
 
-    const float InvXZ = 1.f - SquashAlpha * 0.55f;
-    const float StretchZ = 1.f + SquashAlpha;
     const float CrouchAdjustment = bIsCrouched
         ? GetClass()->GetDefaultObject<AHouseCharacter>()->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight() -
             GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()
         : 0.f;
-    const float VoiceBob = VoiceLevel * HouseVoiceTuning::BodyBobHeight * FMath::Abs(FMath::Sin(VoiceBobPhase));
-    GetMesh()->SetRelativeLocation(BaseMeshRelativeLocation + FVector(0, 0, CrouchAdjustment + VoiceBob));
-    GetMesh()->SetRelativeRotation(FRotator(CurrentLeanRoll, BaseMeshRelativeRotation.Yaw, -CurrentLeanPitch));
-    GetMesh()->SetRelativeScale3D(FVector(BaseMeshScale * InvXZ, BaseMeshScale * InvXZ, BaseMeshScale * StretchZ));
+    GetMesh()->SetRelativeLocation(BaseMeshRelativeLocation + FVector(0, 0, CrouchAdjustment + HeadBob.GetLift()));
+    GetMesh()->SetRelativeRotation(FRotator(CurrentLeanRoll, BaseMeshRelativeRotation.Yaw, CurrentLeanPitch));
+}
+
+void AHouseCharacter::Squash(const float Strength)
+{
+    SquashAge = 0.f;
+    SquashStrength = Strength;
+}
+
+void AHouseCharacter::UpdateSquash(const float DeltaSeconds)
+{
+    if (!IsSquashed())
+    {
+        return;
+    }
+    SquashAge += DeltaSeconds;
+    USkeletalMeshComponent* Body = GetVisibleBody();
+    if (Body->IsSimulatingPhysics())
+    {
+        // Physics has its own idea of how big a body is.
+        SquashAge = HouseFeel::SquashSeconds;
+        return;
+    }
+    const FVector Usual = HasRetargetedBody() ? VisualScale : FVector(BaseMeshScale);
+    Body->SetRelativeScale3D(Usual * HouseFeel::GetSquash(SquashAge, SquashStrength));
+}
+
+void AHouseCharacter::WatchFooting(const float DeltaSeconds)
+{
+    const UCharacterMovementComponent& Movement = *GetCharacterMovement();
+    const AActor* Under = Movement.IsMovingOnGround() ? Movement.CurrentFloor.HitResult.GetActor() : nullptr;
+    const bool bUnderFloor = Under && Under->ActorHasTag(HouseFooting::SafetySlabTag);
+    if (bUnderFloor || GetActorLocation().Z < HouseFooting::MapMinPlayableZ)
+    {
+        ReturnToSafeGround();
+        return;
+    }
+    FootingAge += DeltaSeconds;
+    if (Under && FootingAge >= HouseFooting::RememberSeconds && Movement.CurrentFloor.IsWalkableFloor())
+    {
+        LastValidGroundedLocation = GetActorLocation() - FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+        FootingAge = 0.f;
+    }
+}
+
+void AHouseCharacter::FellOutOfWorld(const UDamageType& DamageType)
+{
+    ReturnToSafeGround();
+}
+
+void AHouseCharacter::ReturnToSafeGround()
+{
+    // Somebody in Mom's arms goes wherever she goes.
+    if (!HasAuthority() || GetAttachParentActor())
+    {
+        return;
+    }
+    UWorld* World = GetWorld();
+    const UCapsuleComponent* Capsule = GetCapsuleComponent();
+    const FVector Up(0, 0, Capsule->GetScaledCapsuleHalfHeight() + 2.0);
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseReturn), false, this);
+    const FCollisionShape Shape = FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight());
+    TOptional<FVector> Feet = LastValidGroundedLocation;
+    if (!Feet || World->OverlapBlockingTestByProfile(*Feet + Up, FQuat::Identity, TEXT("Pawn"), Shape, Query))
+    {
+        const UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+        const ANavigationData* Floors = Navigation ? Navigation->GetNavDataForProps(GetNavAgentPropertiesRef(), GetNavAgentLocation()) : nullptr;
+        const FVector Near = Feet.Get(GetActorLocation());
+        for (const double Reach : {250.0, 1500.0, 8000.0})
+        {
+            FNavLocation Found;
+            if (Floors && Navigation->ProjectPointToNavigation(Near, Found, FVector(Reach), Floors))
+            {
+                Feet = Found.Location;
+                break;
+            }
+        }
+    }
+    if (!Feet)
+    {
+        AGameModeBase* Mode = World->GetAuthGameMode();
+        const AActor* Start = Mode ? Mode->FindPlayerStart(GetController()) : nullptr;
+        if (!Start)
+        {
+            return;
+        }
+        Feet = Start->GetActorLocation() - Up;
+    }
+    const FVector Center = *Feet + Up;
+    UE_LOG(LogTemp, Warning, TEXT("%s fell through the floor at %s and is put back at %s"), *GetName(), *GetActorLocation().ToCompactString(), *Center.ToCompactString());
+    ++TimesReturned;
+    PrepareReturn(Center);
+    TeleportTo(Center, GetActorRotation(), false, true);
+    ForceNetUpdate();
+}
+
+void AHouseCharacter::PrepareReturn(const FVector& Center)
+{
+    GetCharacterMovement()->StopMovementImmediately();
+}
+
+FTransform AHouseCharacter::GetUprightMeshTransform() const
+{
+    return FTransform(FRotator(0.0, BaseMeshRelativeRotation.Yaw, 0.0), BaseMeshRelativeLocation, FVector(BaseMeshScale)) * GetActorTransform();
 }
 
 void AHouseCharacter::OnJumped_Implementation()
 {
     Super::OnJumped_Implementation();
-    SquashAlpha = 0.16f;
+    Squash(-0.6f);
 }
 
-void AHouseCharacter::Landed(const FHitResult& Hit)
+UHouseCharacterMovementComponent& AHouseCharacter::GetHouseMovement() const
 {
-    const float Impact = FMath::Clamp(-GetVelocity().Z / 720.f, 0.14f, 0.34f);
-    Super::Landed(Hit);
-    SquashAlpha = -Impact;
+    return *CastChecked<UHouseCharacterMovementComponent>(GetCharacterMovement());
+}
+
+double AHouseCharacter::GetGraceSeconds() const
+{
+    return IsPlayedRemotely() && GetPlayerState() ? FMath::Min(HouseSlipperTuning::MaxGraceSeconds, GetPlayerState()->GetPingInMilliseconds() * 0.001) : 0.0;
+}
+
+bool AHouseCharacter::IsPlayedRemotely() const
+{
+    return HasAuthority() && Controller && !IsLocallyControlled() && GetRemoteRole() == ROLE_AutonomousProxy;
+}
+
+void AHouseCharacter::Bounce(const FVector& Velocity, const bool bGlide)
+{
+    UCharacterMovementComponent* Move = GetCharacterMovement();
+    const UCharacterMovementComponent* Usual = GetClass()->GetDefaultObject<AHouseCharacter>()->GetCharacterMovement();
+    Move->AirControl = bGlide ? 0.f : Usual->AirControl;
+    Move->FallingLateralFriction = bGlide ? 0.f : Usual->FallingLateralFriction;
+    LaunchCharacter(Velocity, true, true);
+    Squash(1.3f);
+}
+
+void AHouseCharacter::OnMovementModeChanged(const EMovementMode PrevMovementMode, const uint8 PreviousCustomMode)
+{
+    Super::OnMovementModeChanged(PrevMovementMode, PreviousCustomMode);
+    // Not Landed, which other players' bodies never hear of.
+    if (PrevMovementMode == MOVE_Falling && GetCharacterMovement()->IsMovingOnGround() && PreviousVelocity.Z < -LandingSquashSpeed)
+    {
+        Squash(FMath::GetMappedRangeValueClamped(FVector2D(LandingSquashSpeed, 900.0), FVector2D(0.4, 1.4), -PreviousVelocity.Z));
+    }
+    // Landing on a trampoline comes with a launch already on its way.
+    if (!GetCharacterMovement()->IsFalling() && GetCharacterMovement()->PendingLaunchVelocity.IsZero())
+    {
+        const UCharacterMovementComponent* Usual = GetClass()->GetDefaultObject<AHouseCharacter>()->GetCharacterMovement();
+        GetCharacterMovement()->AirControl = Usual->AirControl;
+        GetCharacterMovement()->FallingLateralFriction = Usual->FallingLateralFriction;
+    }
+}
+
+void AHouseCharacter::BindKeys(UInputComponent& Input)
+{
+    const FHouseBindings& Keys = FHouseBindings::Get();
+    Keys.Bind(Input, EHouseAction::Crouch, IE_Pressed, this, &ThisClass::StartCrouch);
+    Keys.Bind(Input, EHouseAction::Crouch, IE_Released, this, &ThisClass::StopCrouch);
+}
+
+void AHouseCharacter::StartCrouch()
+{
+    bCrouchKeyHeld = true;
+    Crouch();
+}
+
+void AHouseCharacter::StopCrouch()
+{
+    bCrouchKeyHeld = false;
+    UnCrouch();
+}
+
+void AHouseCharacter::LetGoOfKeys()
+{
+    StopCrouch();
+    StopJumping();
+}
+
+void AHouseCharacter::StandUp()
+{
+    UnCrouch();
+    if (bIsCrouched) { GetCharacterMovement()->UnCrouch(false); }
+}
+
+void AHouseCharacter::RestMesh()
+{
+    FTransform Place = GetClass()->GetDefaultObject<AHouseCharacter>()->GetMesh()->GetRelativeTransform();
+    Place.SetLocation(FVector(FVector2D(Place.GetLocation()), GetBaseTranslationOffset().Z));
+    GetMesh()->SetRelativeTransform(Place);
+}
+
+void AHouseCharacter::UpdateCrouchAnimation()
+{
+    UAnimInstance* Anim = GetMesh()->GetAnimInstance();
+    if (!Anim || GetNetMode() == NM_DedicatedServer)
+    {
+        return;
+    }
+    const float Speed2D = GetVelocity().Size2D();
+    UAnimSequence* Wanted = !ShowsCrouch() ? nullptr : Speed2D > 15.f ? GetCrouchWalk() : CrouchIdle.Get();
+    if (CrouchPose && Wanted != CrouchShown)
+    {
+        Anim->Montage_Stop(.16f, CrouchPose);
+        CrouchPose = nullptr;
+    }
+    if (Wanted && !Wanted->HasRootMotion() && !Anim->GetCurrentActiveMontage())
+    {
+        CrouchShown = Wanted;
+        CrouchPose = Anim->PlaySlotAnimationAsDynamicMontage(Wanted, TEXT("DefaultSlot"), .15f, .16f);
+        if (CrouchPose)
+        {
+            Anim->Montage_SetNextSection(TEXT("Default"), TEXT("Default"), CrouchPose);
+        }
+    }
+    if (CrouchPose && CrouchShown != CrouchIdle)
+    {
+        Anim->Montage_SetPlayRate(CrouchPose, FMath::Clamp(Speed2D / FMath::Max(1.f, 250.f * BaseMeshScale), 0.65f, 1.55f));
+    }
 }
 
 void AHouseCharacter::OnStartCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust)
@@ -282,6 +573,12 @@ void AHouseCharacter::OnEndCrouch(float HalfHeightAdjust, float ScaledHalfHeight
 {
     Super::OnEndCrouch(HalfHeightAdjust, ScaledHalfHeightAdjust);
     CameraCrouchLagZ -= ScaledHalfHeightAdjust;
+}
+
+bool AHouseCharacter::IsPlayedHere() const
+{
+    const AController* Player = GetController();
+    return Player && Player->IsLocalPlayerController();
 }
 
 void AHouseCharacter::PossessedBy(AController* NewController)
@@ -303,12 +600,12 @@ void AHouseCharacter::NotifyControllerChanged()
     Super::NotifyControllerChanged();
     if (APlayerController* Player = Cast<APlayerController>(GetController()))
     {
+        if (UHouseInputSubsystem* Keys = ULocalPlayer::GetSubsystem<UHouseInputSubsystem>(Player->GetLocalPlayer()))
+        {
+            Keys->Use(MovementContext, MoveAction, JumpAction);
+        }
         if (UEnhancedInputLocalPlayerSubsystem* Input = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(Player->GetLocalPlayer()))
         {
-            if (MovementContext)
-            {
-                Input->AddMappingContext(MovementContext, 0);
-            }
             if (MouseContext)
             {
                 Input->AddMappingContext(MouseContext, 0);
@@ -340,6 +637,18 @@ void AHouseCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComp
             Input->BindAction(JumpAction, ETriggerEvent::Completed, this, &ThisClass::JumpReleased);
         }
     }
+    FHouseBindings::Get().OnChanged.RemoveAll(this);
+    FHouseBindings::Get().OnChanged.AddUObject(this, &ThisClass::RebindKeys);
+    BindKeys(*PlayerInputComponent);
+}
+
+void AHouseCharacter::RebindKeys()
+{
+    if (InputComponent)
+    {
+        InputComponent->KeyBindings.Reset();
+        BindKeys(*InputComponent);
+    }
 }
 
 void AHouseCharacter::Move(const FInputActionValue& Value)
@@ -361,14 +670,15 @@ void AHouseCharacter::Move(const FInputActionValue& Value)
 
 void AHouseCharacter::Look(const FInputActionValue& Value)
 {
-    const FVector2D Axis = Value.Get<FVector2D>();
+    const FVector2D Axis = FHouseControlSettings::Get().ApplyToLook(Value.Get<FVector2D>());
     AddControllerYawInput(Axis.X);
     AddControllerPitchInput(Axis.Y);
 }
 
 void AHouseCharacter::GamepadLook(const FInputActionValue& Value)
 {
-    const FVector2D Axis = Value.Get<FVector2D>() * (130.f * GetWorld()->GetDeltaSeconds());
+    const float DeltaSeconds = GetWorld()->GetDeltaSeconds();
+    const FVector2D Axis = AssistAim(FHouseControlSettings::Get().ApplyToStick(Value.Get<FVector2D>()) * (FHouseControlSettings::StickDegreesPerSecond * DeltaSeconds), DeltaSeconds);
     AddControllerYawInput(Axis.X);
     AddControllerPitchInput(Axis.Y);
 }
@@ -415,6 +725,7 @@ void AHouseCharacter::SetVoiceSpace(EHouseVoice Space)
 
 void AHouseCharacter::OnRep_VoiceSpace()
 {
+    Voice->ApplySpace(VoiceSpace);
     if (Talker)
     {
         Talker->Configure(GetRootComponent(), VoiceSpace);
@@ -494,80 +805,57 @@ void AHouseCharacter::UpdateVoiceBob(const float DeltaSeconds)
     float Target = 0.f;
     if (Talker)
     {
+        if (APlayerState* State = GetPlayerState(); State && !bHeldForIntro && UVOIPStatics::GetVOIPTalkerForPlayer(State->GetUniqueId()) != Talker)
+        {
+            // A cutscene double has just handed the microphone back.
+            Talker->RegisterWithPlayerState(State);
+        }
         if (Talker->IsBabyVoice() != WantsBabyVoice())
         {
             Talker->SetBabyVoice(WantsBabyVoice());
         }
-        Target = Talker->UpdateLevel(*this);
+        Target = Talker->UpdateLevel(GetPlayerState(), IsPlayedHere());
     }
-    // Snap open on a shout, settle a little slower between words.
-    VoiceLevel = FMath::FInterpTo(VoiceLevel, Target, DeltaSeconds, Target > VoiceLevel ? 22.f : 11.f);
-    if (VoiceLevel < 0.005f)
+    Voice->Update();
+    HeadBob.Update(Target, Voice->GetLevel(), DeltaSeconds);
+}
+
+void AHouseCharacter::SetVoiceTransmitting(const bool bTalking)
+{
+    if (!HasAuthority())
     {
-        VoiceLevel = 0.f;
-        VoiceBobPhase = 0.f;
         return;
     }
-    VoiceBobPhase = FMath::Fmod(VoiceBobPhase + DeltaSeconds * (11.f + 9.f * VoiceLevel), UE_TWO_PI * 2.f);
+    bVoiceTransmitting = bTalking;
+    if (bTalking && Voice->IsSpeakingCasually()) { MulticastHushBark(); }
+}
+
+void AHouseCharacter::MulticastHushBark_Implementation()
+{
+    if (Voice->IsSpeakingCasually()) { Voice->Silence(0.1f); }
+}
+
+void AHouseCharacter::Bark(const EHouseVoiceEvent Event)
+{
+    const FHouseVoiceLine* Line = Voice->GetBank() ? Voice->GetBank()->Find(Event) : nullptr;
+    if (!HasAuthority() || !Line || (bVoiceTransmitting && !Line->bPlayerPressed && Line->Priority != EHouseVoicePriority::High))
+    {
+        return;
+    }
+    MulticastBark(Event, static_cast<uint8>(FMath::RandHelper(256)));
+}
+
+void AHouseCharacter::MulticastBark_Implementation(const EHouseVoiceEvent Event, const uint8 Seed)
+{
+    Voice->Speak(Event, Seed);
 }
 
 void AHouseCharacter::ApplyVoiceHeadBob()
 {
-    USkeletalMeshComponent* Body = GetVisibleBody();
-    const USkeletalMesh* Asset = Body ? Body->GetSkeletalMeshAsset() : nullptr;
-    if (VoiceLevel <= 0.f || !Asset || Body->IsSimulatingPhysics())
+    if (USkeletalMeshComponent* Body = GetVisibleBody())
     {
-        return;
+        HeadBob.Apply(*Body, GetActorRightVector(), GetActorForwardVector());
     }
-    if (HeadBobMesh.Get() != Asset)
-    {
-        HeadBobMesh = Asset;
-        const FReferenceSkeleton& Skeleton = Asset->GetRefSkeleton();
-        const auto Gather = [&Skeleton](const TCHAR* Root, TArray<int32>& OutBones)
-        {
-            OutBones.Reset();
-            const int32 RootIndex = Skeleton.FindBoneIndex(Root);
-            for (int32 Index = FMath::Max(0, RootIndex); RootIndex != INDEX_NONE && Index < Skeleton.GetNum(); ++Index)
-            {
-                // Parents always come first, so one pass finds every descendant.
-                if (Index == RootIndex || OutBones.Contains(Skeleton.GetParentIndex(Index)))
-                {
-                    OutBones.Add(Index);
-                }
-            }
-        };
-        Gather(TEXT("head"), HeadBones);
-        Gather(TEXT("jaw"), JawBones);
-    }
-    // The pose was just written and nothing has read it yet: sockets, attached parts and the renderer all update after this.
-    TArray<FTransform>& Pose = const_cast<TArray<FTransform>&>(Body->GetComponentSpaceTransforms());
-    if (HeadBones.IsEmpty() || !Pose.IsValidIndex(HeadBones.Last()) || (!JawBones.IsEmpty() && !Pose.IsValidIndex(JawBones.Last())))
-    {
-        return;
-    }
-    const FTransform& ToWorld = Body->GetComponentTransform();
-    const FVector Right = ToWorld.InverseTransformVectorNoScale(GetActorRightVector()).GetSafeNormal();
-    const FVector Forward = ToWorld.InverseTransformVectorNoScale(GetActorForwardVector()).GetSafeNormal();
-    const auto Swing = [&Pose](const TArray<int32>& Bones, const FQuat& Turn, const double Swell)
-    {
-        const FVector Pivot = Pose[Bones[0]].GetTranslation();
-        for (const int32 Bone : Bones)
-        {
-            FTransform& Transform = Pose[Bone];
-            Transform.SetTranslation(Pivot + Turn.RotateVector(Transform.GetTranslation() - Pivot) * Swell);
-            Transform.SetRotation((Turn * Transform.GetRotation()).GetNormalized());
-            Transform.SetScale3D(Transform.GetScale3D() * Swell);
-        }
-    };
-    const float Flap = 0.5f + 0.5f * FMath::Sin(VoiceBobPhase * 2.f);
-    if (!JawBones.IsEmpty())
-    {
-        Swing(JawBones, FQuat(Right, FMath::DegreesToRadians(HouseVoiceTuning::JawDegrees * VoiceLevel * (0.35f + 0.65f * Flap))), 1.0);
-    }
-    const float Back = HouseVoiceTuning::HeadBackDegrees * VoiceLevel * (0.45f + 0.55f * Flap);
-    const float Wag = HouseVoiceTuning::HeadWagDegrees * VoiceLevel * FMath::Sin(VoiceBobPhase);
-    Swing(HeadBones, FQuat(Forward, FMath::DegreesToRadians(Wag)) * FQuat(Right, FMath::DegreesToRadians(-Back)),
-        1.0 + HouseVoiceTuning::HeadSwell * VoiceLevel * Flap);
 }
 
 void AHouseCharacter::UpdateFootsteps(float DeltaSeconds)
@@ -636,9 +924,9 @@ EHouseStepSurface AHouseCharacter::FindStepSurface(FVector& OutFoot) const
     {
         OutFoot = Hit.ImpactPoint;
     }
-    if (UHouseWorldRegistry::IsOnCarpet(World, OutFoot))
+    if (const TOptional<EHouseStepSurface> Area = UHouseWorldRegistry::FindAreaSurface(World, OutFoot))
     {
-        return EHouseStepSurface::Carpet;
+        return *Area;
     }
     if (!bHit)
     {
@@ -650,9 +938,18 @@ EHouseStepSurface AHouseCharacter::FindStepSurface(FVector& OutFoot) const
         if (HasStepTag(*Floor, TEXT("Tile"))) { return EHouseStepSurface::Tile; }
         if (HasStepTag(*Floor, TEXT("Carpet"))) { return EHouseStepSurface::Carpet; }
         if (HasStepTag(*Floor, TEXT("Wood"))) { return EHouseStepSurface::Wood; }
+        if (HasStepTag(*Floor, TEXT("Grass"))) { return EHouseStepSurface::Grass; }
+        if (HasStepTag(*Floor, TEXT("Concrete"))) { return EHouseStepSurface::Concrete; }
     }
     // Untagged floors: the physical material, then the render material's name.
     FString Name = Hit.PhysMaterial.IsValid() ? Hit.PhysMaterial->GetName() : FString();
+    static const TPair<const TCHAR*, EHouseStepSurface> Physical[] = {{TEXT("PM_Wood"), EHouseStepSurface::Wood}, {TEXT("PM_Carpet"), EHouseStepSurface::Carpet},
+        {TEXT("PM_Tile"), EHouseStepSurface::Tile}, {TEXT("PM_Stairs"), EHouseStepSurface::Stairs}, {TEXT("PM_Grass"), EHouseStepSurface::Grass},
+        {TEXT("PM_Concrete"), EHouseStepSurface::Concrete}, {TEXT("PM_Water"), EHouseStepSurface::Water}};
+    for (const TPair<const TCHAR*, EHouseStepSurface>& Each : Physical)
+    {
+        if (Name == Each.Key) { return Each.Value; }
+    }
     if (const UPrimitiveComponent* Component = Hit.GetComponent())
     {
         if (const UMaterialInterface* Material = Component->GetMaterial(0))
@@ -678,18 +975,19 @@ USoundBase* AHouseCharacter::GetStepSound(const EHouseStepSurface Surface) const
     case EHouseStepSurface::Carpet: return StepCarpetSound ? StepCarpetSound.Get() : StepWoodSound.Get();
     case EHouseStepSurface::Tile: return StepTileSound ? StepTileSound.Get() : StepWoodSound.Get();
     case EHouseStepSurface::Stairs: return StepStairsSound ? StepStairsSound.Get() : StepWoodSound.Get();
+    case EHouseStepSurface::Grass: return StepGrassSound ? StepGrassSound.Get() : StepWoodSound.Get();
+    case EHouseStepSurface::Concrete: return StepConcreteSound ? StepConcreteSound.Get() : StepWoodSound.Get();
+    case EHouseStepSurface::Water: return StepWaterSound ? StepWaterSound.Get() : StepWoodSound.Get();
     default: return StepWoodSound.Get();
     }
 }
 
 void AHouseCharacter::PlayFootstep(const float Volume, const float Pitch)
 {
-    if (GetNetMode() == NM_DedicatedServer)
-    {
-        return;
-    }
     FVector Foot;
-    USoundBase* Sound = GetStepSound(FindStepSurface(Foot));
+    const EHouseStepSurface Surface = FindStepSurface(Foot);
+    LandFoot(Foot, Surface);
+    USoundBase* Sound = GetNetMode() == NM_DedicatedServer ? nullptr : GetStepSound(Surface);
     if (!Sound)
     {
         return;
@@ -718,5 +1016,6 @@ void AHouseCharacter::PlayFootstep(const float Volume, const float Pitch)
         Settings.OcclusionInterpolationTime = 0.1f;
     }
     UGameplayStatics::PlaySoundAtLocation(this, Sound, Foot, Volume, Pitch, 0.f, StepAttenuation);
+    if (bHeavySteps && !bIsCrouched) { FHouseSoundCues::Report(*this, EHouseSoundCue::Footstep, Foot, Volume, StepAttenuation); }
 }
 

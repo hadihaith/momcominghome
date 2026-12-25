@@ -6,6 +6,12 @@
 class USoundBase;
 class UStaticMeshComponent;
 
+namespace HouseProps
+{
+    /** "Mom's fancy lamp" becomes "a fancy lamp". */
+    FString WithArticle(const FString& PropName);
+}
+
 UCLASS()
 class AHouseProp : public AActor
 {
@@ -26,6 +32,8 @@ public:
     bool Sabotage(const FVector& Direction);
     bool ApplySlipperImpact(const FVector& Impulse, const FVector& ImpactPoint);
     void ResetProp();
+    /** Where the level put it, however far it has been thrown since. */
+    const FTransform& GetCleanTransform() const { return CleanTransform; }
     virtual void Tick(float DeltaSeconds) override;
 
 protected:
@@ -33,6 +41,8 @@ protected:
     virtual void EndPlay(EEndPlayReason::Type Reason) override;
 
 private:
+    void StartTumbling();
+
     UFUNCTION(NetMulticast, Unreliable)
     void MulticastPlayYeetSound();
     FTransform CleanTransform;

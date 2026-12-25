@@ -1,10 +1,13 @@
 from pathlib import Path
+import math
 import sys
 
 import unreal as ue
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from house_furniture_layout import CAMERA_FOV, CAMERA_LOCATION, CAMERA_TARGET, apply as apply_furniture_layout
+from house_grounding import settle
+from optimize_house_performance import split_trim
 
 MAP = "/Game/House/L_House"
 SURFACES = "/Game/House/Materials/Surfaces"
@@ -67,6 +70,60 @@ fibers *= 1.0 - saturate(max(footprint.x, footprint.y) * 0.48);
 float2 chevron = frac(float2(uv.x + abs(frac(uv.y / 210.0) - 0.5) * 72.0, uv.y) / float2(160.0, 105.0));
 float motif = smoothstep(0.39, 0.47, abs(chevron.x - 0.5));
 return Tint.rgb * (0.87 + 0.055 * fibers + 0.12 * Pattern * motif);
+"""
+
+GRASS_PATTERN = """
+float2 uv = Position.xy;
+float mown = 0.055 * Pattern * smoothstep(-0.25, 0.25, sin(uv.x * 0.0262));
+float patches = 0.06 * sin(dot(uv, float2(0.0071, 0.0049))) * cos(dot(uv, float2(-0.0043, 0.0089)));
+float blades = sin(dot(uv, float2(1.13, 0.71))) * cos(dot(uv, float2(-0.83, 1.37)));
+blades *= 0.16 * (1.0 - saturate(length(fwidth(uv)) * 0.45));
+return Tint.rgb * (0.93 + mown + patches + blades);
+"""
+
+CONCRETE_PATTERN = """
+float wallU = abs(Normal.x) > abs(Normal.y) ? Position.y : Position.x;
+float2 uv = abs(Normal.z) > 0.5 ? Position.xy : float2(wallU, Position.z);
+float stains = sin(dot(uv, float2(0.011, 0.007))) * sin(dot(uv, float2(-0.006, 0.013)));
+float grit = sin(dot(uv, float2(1.91, 1.27))) * cos(dot(uv, float2(1.33, -2.11)));
+grit *= 0.05 * (1.0 - saturate(length(fwidth(uv)) * 0.6));
+// Pattern 1 draws the blocks of a basement wall; 0 is a poured slab.
+float course = floor(uv.y / 40.0);
+float2 cell = float2(uv.x / 80.0 + 0.5 * fmod(abs(course), 2.0), uv.y / 40.0);
+float2 edge = min(frac(cell), 1.0 - frac(cell)) * float2(80, 40);
+float mortar = smoothstep(1.0, max(2.6, length(fwidth(uv))), min(edge.x, edge.y));
+return Tint.rgb * (0.95 + 0.06 * stains + grit) * lerp(1.0, lerp(0.62, 1.0, mortar), Pattern);
+"""
+
+SIDING_PATTERN = """
+float lap = frac(Position.z / 26.0);
+float line_width = max(0.07, fwidth(Position.z) / 26.0);
+float shadow = smoothstep(0.0, line_width, lap);
+float2 uv = float2(Position.x + Position.y, Position.z);
+return Tint.rgb * (0.90 + 0.10 * lap + 0.02 * sin(uv.x * 0.013)) * lerp(0.55, 1.0, shadow);
+"""
+
+SHINGLE_PATTERN = """
+// Courses follow the slope of the roof. On a flat one they run along X.
+bool level = Normal.z > 0.97;
+float along = level || abs(Normal.y) > abs(Normal.x) ? Position.x : Position.y;
+float up = level ? Position.y / 27.0 : Position.z / 12.0;
+float row = floor(up);
+float tab = along / 38.0 + 0.37 * row;
+float2 print_ = float2(fwidth(along) / 38.0, fwidth(up));
+float shade = frac(sin(dot(float2(floor(tab), row), float2(12.9898, 78.233))) * 43758.5453);
+float lap = smoothstep(0.0, max(0.16, print_.y), frac(up));
+float slit = smoothstep(0.0, max(0.035, print_.x), min(frac(tab), 1.0 - frac(tab)));
+float detail = 1.0 - saturate(max(print_.x, print_.y) * 1.5 - 0.25);
+return Tint.rgb * lerp(0.86, (0.80 + 0.34 * shade) * lerp(0.45, 1.0, lap) * lerp(0.6, 1.0, slit), detail);
+"""
+
+LEAF_PATTERN = """
+float3 p = Position;
+float clumps = sin(p.x * 0.11 + p.z * 0.07) * sin(p.y * 0.13 - p.z * 0.05) * cos(p.z * 0.12 + p.x * 0.03);
+float leaves = sin(p.x * 0.73 + p.y * 0.31) * sin(p.y * 0.67 - p.z * 0.41) * cos(p.z * 0.81 + p.x * 0.23);
+leaves *= 1.0 - saturate(length(fwidth(p)) * 0.16);
+return Tint.rgb * (0.80 + 0.16 * saturate(Normal.z) + 0.16 * clumps + 0.30 * leaves);
 """
 
 ROUGHNESS_DETAIL = """
@@ -136,6 +193,9 @@ def make_material(assets, tools, name, code, roughness):
     if not edit.connect_material_property(detail, "", ue.MaterialProperty.MP_BASE_COLOR):
         raise RuntimeError(f"Could not connect Base Color on {path}")
     add_roughness_detail(material, roughness)
+    # A packaged game cannot add these flags: it would draw the grey default material instead.
+    for usage in ("INSTANCED_STATIC_MESHES", "STATIC_LIGHTING", "NANITE"):
+        edit.set_base_material_usage(material, getattr(ue.MaterialUsage, f"MATUSAGE_{usage}"), True)
     edit.recompile_material(material)
     return material
 
@@ -192,12 +252,42 @@ def apply_surfaces(assets, tools, mesh_actors):
             component.modify()
             component.set_material(0, finishes[key])
             updated += 1
-        elif key in replacement_names:
+        # upgrade_house_art.py has put its own finish on the walls and floors of a finished house.
+        elif key in replacement_names or key.startswith("MI_PBR_"):
             updated += 1
     if updated < 15:
         raise RuntimeError(f"Only {updated} house surfaces were identified")
     ue.log(f"House presentation: assigned {updated} wall, floor and carton finishes")
     return [wall, wood, tile, carton, *finishes.values()]
+
+
+def outdoor_finishes(assets, tools):
+    """Lawn, slabs, clapboard and leaves for build_yard_and_basement.py. They end up on instanced meshes too."""
+    parents = {
+        "grass": make_material(assets, tools, "M_HouseGrass", GRASS_PATTERN, 0.94),
+        "concrete": make_material(assets, tools, "M_HouseConcrete", CONCRETE_PATTERN, 0.86),
+        "siding": make_material(assets, tools, "M_HouseSiding", SIDING_PATTERN, 0.72),
+        "leaves": make_material(assets, tools, "M_HouseLeaves", LEAF_PATTERN, 0.90),
+        "shingles": make_material(assets, tools, "M_HouseShingles", SHINGLE_PATTERN, 0.90),
+    }
+    specs = {
+        "lawn": ("grass", "MI_Lawn", (0.135, 0.265, 0.045), 1.0),
+        "meadow": ("grass", "MI_NeighbourLawn", (0.115, 0.215, 0.045), 0.0),
+        "patio": ("concrete", "MI_PatioSlab", (0.40, 0.375, 0.335), 0.0),
+        "garage": ("concrete", "MI_GarageSlab", (0.17, 0.168, 0.165), 0.0),
+        "cellar": ("concrete", "MI_CellarFloor", (0.135, 0.122, 0.11), 0.0),
+        "block": ("concrete", "MI_CellarBlock", (0.25, 0.228, 0.195), 1.0),
+        "drywall": ("concrete", "MI_GarageWall", (0.42, 0.385, 0.32), 0.0),
+        "siding": ("siding", "MI_CreamSiding", (0.56, 0.49, 0.36), 0.0),
+        "shingle": ("shingles", "MI_RoofShingle", (0.20, 0.115, 0.095), 0.0),
+        "hedge": ("leaves", "MI_HedgeLeaves", (0.075, 0.185, 0.030), 0.0),
+        "tree": ("leaves", "MI_TreeLeaves", (0.135, 0.235, 0.035), 0.0),
+    }
+    finishes = {key: make_finish(assets, tools, parents[spec[0]], *spec[1:]) for key, spec in specs.items()}
+    for asset in (*parents.values(), *finishes.values()):
+        if not assets.save_loaded_asset(asset, only_if_is_dirty=False):
+            raise RuntimeError(f"Could not save {asset.get_path_name()}")
+    return finishes
 
 
 def static_couch_collision(assets, actor):
@@ -253,34 +343,51 @@ def get_or_spawn(actors, by_label, cls, label, location, rotation):
     return actor
 
 
-def tune_lighting(actors, by_label):
-    sun = get_or_spawn(actors, by_label, ue.DirectionalLight, "Warm overhead light", ue.Vector(0, 0, 680),
-                       ue.Rotator(pitch=-34.0, yaw=17.0))
+# Half past five. The sun shines in through the front windows and the west one, and past the house into most of the yard.
+SUN = {"pitch": -16.0, "yaw": 60.0}
+
+
+def stage_dusk(actors, by_label):
+    """The evening outside: a low sun, the shade under it, and haze in the distance. build_neighbourhood.py hangs up the sky itself."""
+    sun = get_or_spawn(actors, by_label, ue.DirectionalLight, "Warm overhead light", ue.Vector(0, 0, 680), ue.Rotator(**SUN))
     main_light = sun.get_component_by_class(ue.DirectionalLightComponent)
     main_light.modify()
     main_light.set_mobility(ue.ComponentMobility.MOVABLE)
-    main_light.set_intensity(3.8)
+    main_light.set_intensity(11.0)
     main_light.set_light_color(ue.LinearColor(1.0, 1.0, 1.0, 1.0))
     main_light.set_editor_property("use_temperature", True)
-    main_light.set_temperature(5550.0)
-    main_light.set_editor_property("light_source_angle", 4.4)
+    main_light.set_temperature(3900.0)
+    main_light.set_editor_property("light_source_angle", 2.0)
     main_light.set_editor_property("atmosphere_sun_light", True)
     main_light.set_editor_property("indirect_lighting_intensity", 1.24)
 
+    # A finished cubemap instead of a capture of the sky, so that it costs next to nothing.
     sky = get_or_spawn(actors, by_label, ue.SkyLight, "Cool daylight skylight", ue.Vector(), ue.Rotator())
     sky_light = sky.get_component_by_class(ue.SkyLightComponent)
     sky_light.modify()
     sky_light.set_mobility(ue.ComponentMobility.MOVABLE)
     sky_light.set_editor_property("source_type", ue.SkyLightSourceType.SLS_SPECIFIED_CUBEMAP)
-    daylight = ue.load_asset("/Engine/MapTemplates/Sky/DaylightAmbientCubemap")
-    sky_light.set_cubemap(daylight)
-    sky_light.set_intensity(1.05)
-    sky_light.set_light_color(ue.LinearColor(0.76, 0.87, 1.0, 1.0))
+    sky_light.set_editor_property("real_time_capture", False)
+    sky_light.set_cubemap(ue.load_asset("/Engine/MapTemplates/Sky/DaylightAmbientCubemap"))
     sky_light.set_editor_property("cast_shadows", False)
-    sky_atmosphere = get_or_spawn(actors, by_label, ue.SkyAtmosphere, "Afternoon sky", ue.Vector(), ue.Rotator())
-    atmosphere = sky_atmosphere.get_component_by_class(ue.SkyAtmosphereComponent)
+
+    atmosphere = get_or_spawn(actors, by_label, ue.SkyAtmosphere, "Afternoon sky", ue.Vector(), ue.Rotator()).get_component_by_class(ue.SkyAtmosphereComponent)
     atmosphere.modify()
-    atmosphere.set_editor_property("sky_luminance_factor", ue.LinearColor(1.5, 1.65, 1.9, 1.0))
+    atmosphere.set_editor_property("sky_luminance_factor", ue.LinearColor(1.5, 1.25, 1.2, 1.0))
+    # Air makes everything far away blue, which is wrong at this hour. The haze does it in lavender.
+    atmosphere.set_editor_property("aerial_pespective_view_distance_scale", 0.0)
+
+    haze = get_or_spawn(actors, by_label, ue.ExponentialHeightFog, "House afternoon haze", ue.Vector(), ue.Rotator()).get_component_by_class(ue.ExponentialHeightFogComponent)
+    haze.modify()
+    for name, value in (("fog_density", 0.020), ("fog_height_falloff", 0.06), ("start_distance", 4500.0), ("fog_max_opacity", 0.72), ("fog_cutoff_distance", 300000.0),
+                        ("fog_inscattering_luminance", ue.LinearColor(0.60, 0.40, 0.42, 1.0)), ("enable_volumetric_fog", False),
+                        ("sky_atmosphere_ambient_contribution_color_scale", ue.LinearColor(0.0, 0.0, 0.0, 1.0))):
+        haze.set_editor_property(name, value)
+    return sky
+
+
+def tune_lighting(actors, by_label):
+    sky = stage_dusk(actors, by_label)
 
     def practical(cls, component_type, name, loc, target, lumens, reach, kelvin, shadows=False, max_draw=0.0):
         point = ue.Vector(*loc)
@@ -304,15 +411,14 @@ def tune_lighting(actors, by_label):
     for name, loc, lumens, reach, kelvin, max_draw in (
         ("Living room fill", (-940, 190, 575), 3700, 1040, 3850, 0.0),
         ("Kitchen fill", (900, 210, 610), 3200, 1080, 4500, 0.0),
-        ("Hallway fill", (100, 1740, 490), 2250, 920, 3600, 0.0),
-        ("Hallway west sconce fill", (-1220, 1740, 373), 2350, 1000, 4450, 0.0),
-        ("Hallway east sconce fill", (1320, 1735, 397), 2150, 940, 4250, 0.0),
+        ("Hallway fill", (100, 1740, 490), 1000, 920, 4200, 0.0),
+        ("Hallway west sconce fill", (-1220, 1740, 373), 700, 1000, 4300, 0.0),
+        ("Hallway east sconce fill", (1320, 1735, 397), 700, 940, 4300, 0.0),
         ("Kids room fill", (-1240, 2970, 500), 2950, 1040, 4050, 3200.0),
         ("Bathroom fill", (10, 3220, 520), 2450, 900, 4350, 3200.0),
         ("Master room fill", (1260, 3180, 505), 2900, 1100, 3700, 3200.0),
         ("Living floor lamp glow", (-1790, 660, 301), 720, 440, 2850, 2400.0),
-        ("Living foreground fill", (-660, -400, 275), 560, 720, 6400, 3000.0),
-        ("Living sofa fill", (-795, 680, 360), 1850, 980, 6200, 3200.0),
+        ("Living sofa fill", (-795, 680, 360), 1500, 980, 4600, 3200.0),
         ("Master bedside glow", (1770, 4150, 244), 390, 400, 2750, 2200.0),
     ):
         point = practical(ue.PointLight, ue.PointLightComponent, name, loc, None, lumens, reach, kelvin, False, max_draw)
@@ -320,28 +426,34 @@ def tune_lighting(actors, by_label):
         point.set_editor_property("use_inverse_squared_falloff", True)
 
     for name, loc, target, lumens, reach, kelvin, width, height, shadows, max_draw in (
-        ("Living window wash", (-1932, -520, 408), (-930, -425, 12), 3800, 1280, 5550, 280, 160, True, 0.0),
+        ("Living window wash", (-1872, -520, 408), (-930, -425, 12), 520, 1280, 4900, 280, 160, True, 0.0),
         ("Kitchen worktop glow", (1360, 435, 235), (1280, 325, 152), 620, 390, 3650, 235, 26, False, 2400.0),
-        ("Television backwash", (-847, 1363, 210), (-847, 1420, 224), 38, 280, 7900, 215, 82, False, 2000.0),
+        ("Television backwash", (-847, 1406, 210), (-847, 1463, 224), 38, 280, 7900, 215, 82, False, 2000.0),
     ):
         rect = practical(ue.RectLight, ue.RectLightComponent, name, loc, target, lumens, reach, kelvin, shadows, max_draw)
         rect.set_editor_property("source_width", width)
         rect.set_editor_property("source_height", height)
+        # The window wash is what the sky adds to the sun. Nobody should see it mirrored in the floor.
+        rect.set_editor_property("specular_scale", 0.0 if shadows else 1.0)
 
     spot = practical(ue.SpotLight, ue.SpotLightComponent, "Playpen warm accent", (-1350, 120, 505),
                      (-1730, 405, 105), 1150, 740, 3150, False, 2800.0)
     spot.set_inner_cone_angle(22.0)
     spot.set_outer_cone_angle(44.0)
 
-    fog = get_or_spawn(actors, by_label, ue.ExponentialHeightFog, "House afternoon haze", ue.Vector(), ue.Rotator())
-    haze = fog.get_component_by_class(ue.ExponentialHeightFogComponent)
-    haze.modify()
-    haze.set_editor_property("fog_density", 0.006)
-    haze.set_editor_property("start_distance", 850.0)
-    haze.set_editor_property("fog_max_opacity", 0.13)
-    haze.set_editor_property("fog_inscattering_luminance", ue.LinearColor(0.42, 0.52, 0.68, 1.0))
-    haze.set_editor_property("enable_volumetric_fog", False)
+    tune_grade(actors, {**by_label, "Cool daylight skylight": sky})
 
+
+def tune_grade(actors, by_label):
+    """Exposure and the colour of the shade. The shade is warm: a blue one turned the cream walls teal."""
+    daylight = ue.load_asset("/Engine/MapTemplates/Sky/DaylightAmbientCubemap")
+    sky_light = by_label["Cool daylight skylight"].get_component_by_class(ue.SkyLightComponent)
+    sky_light.modify()
+    sky_light.set_intensity(1.2)
+    sky_light.set_light_color(ue.LinearColor(1.0, 0.86, 0.69, 1.0))
+    # Without Lumen this is all that reaches the underside of a lintel, a beam or the eaves.
+    sky_light.set_editor_property("lower_hemisphere_is_black", True)
+    sky_light.set_editor_property("lower_hemisphere_color", ue.LinearColor(0.45, 0.39, 0.29, 1.0))
     grade = get_or_spawn(actors, by_label, ue.PostProcessVolume, "House Exposure and Contrast", ue.Vector(), ue.Rotator())
     grade.set_editor_property("unbound", True)
     settings = grade.get_editor_property("settings")
@@ -350,16 +462,42 @@ def tune_lighting(actors, by_label):
     override(settings, auto_exposure_method=ue.AutoExposureMethod.AEM_HISTOGRAM,
              auto_exposure_min_brightness=-0.15, auto_exposure_max_brightness=0.95,
              auto_exposure_bias=0.40, auto_exposure_low_percent=55.0, auto_exposure_high_percent=82.0,
-             auto_exposure_speed_up=2.4, auto_exposure_speed_down=1.4,
+             auto_exposure_speed_up=9.0, auto_exposure_speed_down=9.0,
              lumen_scene_view_distance=8500.0,
              indirect_lighting_intensity=1.12, lumen_diffuse_color_boost=1.12, lumen_skylight_leaking=0.14,
-             lumen_skylight_leaking_tint=ue.LinearColor(0.74, 0.85, 1.0, 1.0),
-             ambient_cubemap_intensity=0.27, ambient_cubemap_tint=ue.LinearColor(0.80, 0.89, 1.0, 1.0),
+             lumen_skylight_leaking_tint=ue.LinearColor(1.0, 0.93, 0.84, 1.0),
+             ambient_cubemap_intensity=0.62, ambient_cubemap_tint=ue.LinearColor(1.0, 0.86, 0.70, 1.0),
              color_saturation=ue.Vector4(1.035, 1.025, 1.01, 1.0),
              bloom_intensity=0.18, lens_flare_intensity=0.0, vignette_intensity=0.045,
              ambient_occlusion_intensity=0.32, motion_blur_amount=0.0)
     settings.set_editor_property("ambient_cubemap", daylight)
     grade.set_editor_property("settings", settings)
+
+
+def tune_zone_moods(actors, by_label):
+    """The yard, garage and basement get a look of their own from one box each, so none needs another shadowed light."""
+    for label, low, high, look in (
+        ("Backyard golden hour", (2060, -1500, -20), (5420, 1430, 2200), dict(
+            white_temp=7050.0, auto_exposure_bias=0.62, color_saturation=ue.Vector4(1.12, 1.09, 1.04, 1.0),
+            color_contrast=ue.Vector4(1.04, 1.04, 1.04, 1.0), color_gain=ue.Vector4(1.05, 1.0, 0.93, 1.0),
+            color_offset_shadows=ue.Vector4(0.004, 0.001, 0.004, 0.0), bloom_intensity=0.30,
+            ambient_cubemap_intensity=1.25, ambient_cubemap_tint=ue.LinearColor(1.0, 0.90, 0.76, 1.0))),
+        ("Garage light", (2060, 1540, 0), (4340, 3640, 645), dict(
+            white_temp=6700.0, ambient_cubemap_intensity=0.55, ambient_cubemap_tint=ue.LinearColor(1.0, 0.92, 0.80, 1.0))),
+        ("Basement gloom", (640, 1480, -700), (3680, 3680, -80), dict(
+            white_temp=6900.0, auto_exposure_bias=-0.45, color_saturation=ue.Vector4(1.02, 1.0, 0.98, 1.0),
+            color_contrast=ue.Vector4(1.07, 1.07, 1.07, 1.0), color_gain=ue.Vector4(1.04, 0.99, 0.92, 1.0),
+            ambient_cubemap_intensity=0.10, ambient_cubemap_tint=ue.LinearColor(1.0, 0.80, 0.55, 1.0), lumen_skylight_leaking=0.0, vignette_intensity=0.22)),
+    ):
+        center = ue.Vector(*((a + b) / 2 for a, b in zip(low, high)))
+        volume = get_or_spawn(actors, by_label, ue.HouseMoodVolume, label, center, ue.Rotator())
+        volume.get_editor_property("box").set_editor_property("box_extent", ue.Vector(*((b - a) / 2 for a, b in zip(low, high))))
+        grade = volume.get_editor_property("grade")
+        settings = grade.get_editor_property("settings")
+        if "ambient_cubemap_intensity" in look:
+            settings.set_editor_property("ambient_cubemap", ue.load_asset("/Engine/MapTemplates/Sky/DaylightAmbientCubemap"))
+        override(settings, **look)
+        grade.set_editor_property("settings", settings)
 
 
 def tune_menu_camera(actors, by_label):
@@ -383,6 +521,19 @@ def tune_menu_camera(actors, by_label):
              color_offset_shadows=ue.Vector4(0.006, 0.0, 0.011, 0.0),
              bloom_intensity=0.32, lens_flare_intensity=0.0, motion_blur_amount=0.0)
     component.set_editor_property("post_process_settings", settings)
+
+
+def lean_guitar(decorative_mesh, mesh):
+    """Stands the kids' guitar against the west wall. The mesh lies on its back with the neck along -Y."""
+    length, wall_x, center_y, lean = 150.0, -1940.0, 4245.0, math.radians(12.0)
+    bounds = mesh.get_bounding_box()
+    scale = length / (bounds.max.y - bounds.min.y)
+    to_body = ue.Vector(math.sin(lean), 0.0, -math.cos(lean))
+    to_strings = ue.Vector(math.cos(lean), 0.0, math.sin(lean))
+    guitar = decorative_mesh("Kids guitar corner", mesh, ue.Vector(wall_x, center_y, 0.0),
+                             ue.MathLibrary.make_rot_from_yz(to_body, to_strings), ue.Vector(scale, scale, scale))
+    center, extent = guitar.get_actor_bounds(False)
+    guitar.add_actor_world_offset(ue.Vector(wall_x - (center.x - extent.x), center_y - center.y, extent.z - center.z), False, True)
 
 
 def dress_house(actors, by_label, assets, tools):
@@ -411,10 +562,7 @@ def dress_house(actors, by_label, assets, tools):
         return item
 
     cube = require_asset("/Engine/BasicShapes/Cube")
-    trim = require_asset("/Game/House/Materials/Surfaces/MI_WarmPlaster")
     wood = require_asset("/Game/House/Materials/Surfaces/MI_HoneyOak")
-    cold = require_asset("/Game/House/Materials/Surfaces/MI_BlueWallpaper")
-    ink = require_asset("/Game/House/Materials/M_Ink")
     textile = make_material(assets, tools, "M_HouseTextile", WEAVE_PATTERN, 0.91)
     rug = make_finish(assets, tools, textile, "MI_LivingWovenRug", (0.31, 0.087, 0.109), 1.0)
     mat = make_finish(assets, tools, textile, "MI_KitchenWovenMat", (0.095, 0.24, 0.23), 0.8)
@@ -443,38 +591,17 @@ def dress_house(actors, by_label, assets, tools):
     def trim_box(label, location, size, material):
         return decorative_mesh(label, cube, ue.Vector(*location), ue.Rotator(), ue.Vector(*size) / 100.0, material)
 
-    for side, x, inward, center_y in (("Living", -1938, 1, -520), ("Kitchen", 1948, -1, -460)):
-        trim_box(f"{side} window | surround", (x, center_y, 404), (9, 430, 257), trim)
-        px = x + inward * 6
-        trim_box(f"{side} window | blue glass", (px, center_y, 404), (5, 392, 217), cold)
-        for rise in (-1, 1):
-            trim_box(f"{side} window | mullion {rise}", (px + inward * 4, center_y + rise * 65, 404), (8, 10, 218), wood)
-        trim_box(f"{side} window | sash", (px + inward * 4, center_y, 390), (8, 392, 10), wood)
-        trim_box(f"{side} window | sill", (px + inward * 9, center_y, 281), (36, 454, 13), wood)
-
     for name, loc, size in (
-        ("Living baseboard west", (-1932, 0, 17), (17, 2815, 34)),
-        ("Kitchen baseboard east", (1942, 0, 17), (17, 2815, 34)),
-        ("Living baseboard rear", (-1210, 1425, 17), (1370, 17, 34)),
-        ("Kitchen baseboard rear", (1300, 1425, 17), (1140, 17, 34)),
-        ("Hall pictures shelf", (-1280, 1988, 274), (780, 40, 14)),
         ("Counter lamp valance", (1380, 520, 622), (338, 28, 25)),
     ):
         trim_box(name, loc, size, wood)
 
-    for name, loc in (("Living hall switch", (-472, 1425, 244)), ("Kitchen hall switch", (728, 1425, 244)),
-                      ("Kids room switch", (-1496, 1995, 244)), ("Master room switch", (1549, 1995, 244))):
-        trim_box(name + " | plate", loc, (24, 8, 37), trim)
-        trim_box(name + " | rocker", (loc[0], loc[1] - 6, loc[2]), (12, 5, 17), ink)
-
     cute = "/Game/Cute_Furniture_Free/Static_Meshes"
     for label, path, xy, bottom, height, yaw in (
         ("Kitchen recipe sheet", "Decorations/SM_Paper_02", (1095, 260), 451, 8, 19),
-        ("Kitchen wall cabinet", "Kitchen/SM_Kitchen_D_06", (1636, 534), 602, 178, -90),
         ("Kids half-built airplane", "Decorations/SM_Toy_02", (-820, 2678), 212, 47, -32),
-        ("Kids toy-bin surprise", "Decorations/SM_Toy_03", (-1786, 3380), 92, 41, 4),
+        ("Kids toy-bin surprise", "Decorations/SM_Toy_03", (-1722, 3400), 0, 41, 4),
         ("Kids homework pages", "Decorations/SM_Paper_02", (-765, 2815), 212, 7, 158),
-        ("Kids guitar corner", "Decorations/SM_Guitar_01", (-1890, 4045), 0, 162, 90),
         ("Master reading book", "Decorations/SM_Book_08", (1150, 2650), 165, 31, 37),
     ):
         mesh = require_asset(f"{cute}/{path}")
@@ -483,8 +610,9 @@ def dress_house(actors, by_label, assets, tools):
             (bounds.min.x, bounds.min.y, bounds.min.z), (bounds.max.x, bounds.max.y, bounds.max.z),
             xy, bottom, height, yaw)
         decorative_mesh(label, mesh, *placement)
+    lean_guitar(decorative_mesh, require_asset(f"{cute}/Decorations/SM_Guitar_01"))
 
-    ue.log("House presentation: woven rugs, upholstery, window trim, switches and reused room props")
+    ue.log("House presentation: woven rugs, upholstery, window trim and reused room props")
     return [textile, rug, mat, upholstery]
 
 
@@ -495,6 +623,7 @@ def main(camera_only=False):
     tools = ue.AssetToolsHelpers.get_asset_tools()
     if not levels.load_level(MAP):
         raise RuntimeError(f"Could not open {MAP}")
+    split_trim(actors)
     level_actors = actors.get_all_level_actors()
     by_label = {actor.get_actor_label(): actor for actor in level_actors}
     if camera_only:
@@ -515,12 +644,18 @@ def main(camera_only=False):
         if label in by_label:
             new_assets.append(static_couch_collision(assets, by_label[label]))
     tune_lighting(actors, by_label)
+    tune_zone_moods(actors, by_label)
     tune_menu_camera(actors, by_label)
     new_assets.extend(dress_house(actors, by_label, assets, tools))
     apply_furniture_layout(actors, assets)
+    settle(actors.get_all_level_actors())
+    from enclose_house import close_house
+    from furnish_rooms import furnish
     for asset in new_assets:
         if not assets.save_loaded_asset(asset, only_if_is_dirty=False):
             raise RuntimeError(f"Could not save {asset.get_path_name()}")
+    close_house()
+    furnish()
     if not levels.save_current_level():
         raise RuntimeError(f"Could not save {MAP}")
     ue.log("House presentation: saved map, couch collision and material assets")

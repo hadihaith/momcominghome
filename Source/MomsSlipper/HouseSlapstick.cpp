@@ -1,13 +1,16 @@
 #include "HouseSlapstick.h"
+#include "HouseAchievements.h"
+#include "GameFramework/PlayerState.h"
 #include "Components/AudioComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/TargetPoint.h"
 #include "EngineUtils.h"
-#include "HouseGameMode.h"
 #include "HouseHider.h"
+#include "HouseHighlightCapture.h"
 #include "HousePlayerState.h"
+#include "HouseRulesConfig.h"
 #include "HouseSeeker.h"
 #include "HouseSpot.h"
 #include "Kismet/GameplayStatics.h"
@@ -15,8 +18,6 @@
 #include "Sound/SoundBase.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
-
-using namespace HouseSlapstickTuning;
 
 namespace
 {
@@ -44,15 +45,17 @@ void HouseSlapstick::ClearRound(UWorld& World)
 
 void HouseSlapstick::SpawnRound(UWorld& World)
 {
+    using namespace HouseSlapstickTuning;
     ClearRound(World);
     int32 Index = FMath::RandRange(0, 1);
-    for (const ATargetPoint* Point : HouseMischief::PickPoints(World, SnackPointTag, MinSnacks, MaxSnacks))
+    const FHouseRulesConfig& Rules = HouseRules::Get(&World);
+    for (const ATargetPoint* Point : HouseMischief::PickPoints(World, SnackPointTag, Rules.ScaleCandy(MinSnacks), Rules.ScaleCandy(MaxSnacks)))
     {
         const FTransform At(FRotator(0.f, FMath::FRandRange(0.f, 360.f), 0.f), Point->GetActorLocation());
         if (AHouseSnack* Snack = World.SpawnActorDeferred<AHouseSnack>(AHouseSnack::StaticClass(), At, nullptr, nullptr,
             ESpawnActorCollisionHandlingMethod::AlwaysSpawn))
         {
-            Snack->Kind = Index++ % 2 ? EHouseSnackKind::SodaCan : EHouseSnackKind::CandyBar;
+            Snack->Kind = (Index++ % 2) ? EHouseSnackKind::SodaCan : EHouseSnackKind::CandyBar;
             Snack->FinishSpawning(At);
         }
     }
@@ -79,6 +82,8 @@ AHouseSnack::AHouseSnack()
     Glow->SetIntensity(90.f);
     Glow->SetAttenuationRadius(190.f);
     Glow->SetCastShadows(false);
+    Glow->MaxDrawDistance = HouseLamps::DrawDistance;
+    Glow->MaxDistanceFadeRange = HouseLamps::FadeRange;
 }
 
 void AHouseSnack::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -145,6 +150,8 @@ bool AHouseSnack::UseByKid(AHouseHider& Kid)
 
 AHouseDecoy::AHouseDecoy()
 {
+    // Pop moves it out of the furniture, where every player should see the feathers.
+    SetReplicateMovement(true);
     Dummy = CreateDefaultSubobject<USceneComponent>(TEXT("Dummy"));
     Dummy->SetupAttachment(GetRootComponent());
     HitBox = CreateDefaultSubobject<UBoxComponent>(TEXT("HitBox"));
@@ -171,6 +178,7 @@ void AHouseDecoy::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
 
 void AHouseDecoy::BeginPlay()
 {
+    using namespace HouseSlapstickTuning;
     Super::BeginPlay();
     if (bPopped)
     {
@@ -232,6 +240,7 @@ void AHouseDecoy::BuildLook()
 
 void AHouseDecoy::Tick(const float DeltaSeconds)
 {
+    using namespace HouseSlapstickTuning;
     Super::Tick(DeltaSeconds);
     if (GetNetMode() == NM_DedicatedServer)
     {
@@ -321,6 +330,7 @@ AHouseDecoy* AHouseDecoy::Place(AHouseHider& Kid, AHouseSpot* Spot)
         Decoy->bPlaced = true;
         const AHousePlayerState* Player = Kid.GetPlayerState<AHousePlayerState>();
         Decoy->ColorIndex = Player ? Player->ColorIndex : HouseKidColors::None;
+        Decoy->Prankster = Kid.GetPlayerState();
         Decoy->Spot = Spot;
         Decoy->FinishSpawning(At);
         if (Spot)
@@ -333,6 +343,7 @@ AHouseDecoy* AHouseDecoy::Place(AHouseHider& Kid, AHouseSpot* Spot)
 
 void AHouseDecoy::RustleSpot()
 {
+    using namespace HouseSlapstickTuning;
     if (AHouseSpot* Home = Spot.Get(); Home && !bPopped)
     {
         // The same restless shuffle a real kid makes, so the spot is worth a look.
@@ -343,6 +354,7 @@ void AHouseDecoy::RustleSpot()
 
 bool AHouseDecoy::Pop(AHouseSeeker* Mom)
 {
+    using namespace HouseSlapstickTuning;
     if (!HasAuthority() || !bPlaced || bPopped)
     {
         return false;
@@ -363,10 +375,10 @@ bool AHouseDecoy::Pop(AHouseSeeker* Mom)
     if (Mom)
     {
         Mom->ClientBamboozled(GetActorLocation() + FVector(0, 0, 80));
-    }
-    if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
-    {
-        Mode->PostEvent(TEXT("BAMBOOZLED! MOM JUST BUSTED A PILLOW."));
+        HouseAchievements::Award(Prankster.Get(), EHouseAchievement::Bamboozler);
+        // Mom's face through the feathers.
+        UHouseHighlightCaptureSubsystem::Report(GetWorld(), EHouseHighlight::Bamboozle, Mom, nullptr, GetActorLocation() + FVector(0.0, 0.0, 60.0),
+            (GetActorLocation() - Mom->GetActorLocation()).RotateAngleAxis(40.0, FVector::UpVector));
     }
     return true;
 }
@@ -374,7 +386,7 @@ bool AHouseDecoy::Pop(AHouseSeeker* Mom)
 void AHouseDecoy::OnRep_Popped()
 {
     // Late joiners do not need to hear an old horn.
-    if (bPopped && !bBurst && HasActorBegunPlay() && HouseMischief::ServerNow(GetWorld()) - PoppedAt < 2.0)
+    if (bPopped && !bBurst && HasActorBegunPlay() && HouseMischief::IsFresh(GetWorld(), PoppedAt))
     {
         Burst();
     }
@@ -427,6 +439,7 @@ void UHouseSugarFx::SyncLoop(AHouseHider& Kid, TObjectPtr<UAudioComponent>& Loop
 
 int32 UHouseSugarFx::CountSparkles() const
 {
+    using namespace HouseSlapstickTuning;
     int32 Live = 0;
     for (const FSparkle& State : SparkleStates) { Live += State.Age < SparkleSeconds ? 1 : 0; }
     return Live;
@@ -434,6 +447,7 @@ int32 UHouseSugarFx::CountSparkles() const
 
 void UHouseSugarFx::Update(AHouseHider& Kid, const float DeltaSeconds)
 {
+    using namespace HouseSlapstickTuning;
     if (Kid.GetNetMode() == NM_DedicatedServer)
     {
         return;

@@ -9,6 +9,7 @@
 #include "HouseHider.h"
 #include "HouseMischief.h"
 #include "HouseSeeker.h"
+#include "HouseTestWorld.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -27,9 +28,7 @@ bool FHouseMischiefTest::RunTest(const FString& Parameters)
     GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     ON_SCOPE_EXIT
     {
-        World->EndPlay(EEndPlayReason::RemovedFromWorld);
-        World->DestroyWorld(false);
-        GEngine->DestroyWorldContext(World);
+        HouseTestWorld::Destroy(*World);
     };
     AHouseGameState* State = World->SpawnActor<AHouseGameState>();
     World->SetGameState(State);
@@ -128,7 +127,7 @@ bool FHouseMischiefTest::RunTest(const FString& Parameters)
         FMath::IsNearlyEqual(Mom->GetCharacterMovement()->MaxWalkSpeed, MomSpeed * 0.55f, 1.f));
     TestTrue(TEXT("Mom fumbles the slipper"), Mom->IsLegoFumbling(Now()) && !Mom->IsSlipperReady(Now()));
     TestNotNull(TEXT("Mom has her hop animation"), Mom->LegoHopAnim.Get());
-    TestNotNull(TEXT("Mom has her OWWW"), Mom->LegoOwSound.Get());
+    TestEqual(TEXT("Mom shouts her OWWW"), Mom->GetVoice()->GetSpeaking(), EHouseVoiceEvent::Mom_LegoStep);
     Advance(1.1);
     TestTrue(TEXT("The slipper is back after a second, while she still limps"),
         Mom->IsLegoHopping(Now()) && !Mom->IsLegoFumbling(Now()) && Mom->IsSlipperReady(Now()));

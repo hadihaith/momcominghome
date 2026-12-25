@@ -11,6 +11,7 @@
 #include "HouseSeeker.h"
 #include "HouseSlapstick.h"
 #include "HouseSpot.h"
+#include "HouseTestWorld.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -29,9 +30,7 @@ bool FHouseSlapstickTest::RunTest(const FString& Parameters)
     GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     ON_SCOPE_EXIT
     {
-        World->EndPlay(EEndPlayReason::RemovedFromWorld);
-        World->DestroyWorld(false);
-        GEngine->DestroyWorldContext(World);
+        HouseTestWorld::Destroy(*World);
     };
     AActor* House = World->SpawnActor<AActor>();
     House->SetRootComponent(NewObject<USceneComponent>(House));
@@ -45,7 +44,8 @@ bool FHouseSlapstickTest::RunTest(const FString& Parameters)
         Box->SetCollisionProfileName(TEXT("BlockAll"));
         Box->RegisterComponent();
     };
-    Solid({0, 0, -20}, {3000, 3000, 20});
+    // Wide enough that nobody tumbles off the edge of the world.
+    Solid({0, 0, -20}, {6000, 6000, 20});
     // An upper floor 200 up, and a ramp running down from its edge at X 1000 to the floor at X 1550.
     Solid({600, 2000, 190}, {400, 300, 10});
     const double Pitch = FMath::RadiansToDegrees(FMath::Atan2(200.0, 550.0));
@@ -104,7 +104,7 @@ bool FHouseSlapstickTest::RunTest(const FString& Parameters)
     AHouseSnack* Bar = World->SpawnActor<AHouseSnack>(FVector(90, 0, 70), FRotator::ZeroRotator);
     AHouseSnack* FarBar = World->SpawnActor<AHouseSnack>(FVector(900, 0, 0), FRotator::ZeroRotator);
     Advance(0.05);
-    TestTrue(TEXT("E offers EAT CANDY"), Kid->FindNearbyMischief() == Bar && FString(Bar->GetKidPrompt()) == TEXT("EAT CANDY"));
+    TestTrue(TEXT("E offers it"), Kid->FindNearbyMischief() == Bar && FString(Bar->GetKidPrompt()) == TEXT("Eat"));
     TestFalse(TEXT("The stash is secret: no marker on screen"), Bar->ShowsWaypoint());
     TestFalse(TEXT("The server refuses a snack out of reach"), Kid->UseMischief(FarBar));
     TestTrue(TEXT("The kid eats it, and it is gone"), Kid->UseMischief(Bar) && !IsValid(Bar));
@@ -191,7 +191,8 @@ bool FHouseSlapstickTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("The spot works again afterwards"), Spot->CanEnter(*Kid));
     }
 
-    // Tumbles.
+    // Tumbles. A kid can roll a long way, so nothing may be left standing for Mom to look around.
+    Spot->Destroy();
     const struct { const TCHAR* Name; FVector Feet; FVector Way; double MinFall; } Bonks[] = {
         {TEXT("Flat floor"), FVector(-900, 0, 0), FVector(1, 0, 0), -25.0},
         {TEXT("Top of the stairs, hit towards them"), FVector(900, 2000, 200), FVector(1, 0, 0), 60.0},

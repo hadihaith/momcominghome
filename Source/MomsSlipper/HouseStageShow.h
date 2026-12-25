@@ -26,6 +26,16 @@ namespace HouseStageShow
     inline constexpr FWindow Tosses[] = {{0.9, 1.9}, {6.5, 7.6}, {11.2, 12.4}};
     /** When the puff leaves, in the toot animation. */
     inline constexpr float TootAt = 0.5f;
+    /** Mom slapping the slipper into her palm: how long one slap takes, and when in it the sole lands. */
+    inline constexpr double SlapEvery = 0.55;
+    inline constexpr double SlapAt = 0.40;
+
+    /** 1 with the slipper down on her palm, 0 with it back over her shoulder. */
+    inline double GetSlap(const double Time)
+    {
+        const double Beat = FMath::Fmod(Time, SlapEvery);
+        return FMath::SmoothStep(SlapAt - 0.13, SlapAt, Beat) * (1.0 - FMath::SmoothStep(SlapAt + 0.05, SlapEvery, Beat));
+    }
 
     /** True from Lead seconds before any window until Tail seconds after it. */
     template <int32 Num>

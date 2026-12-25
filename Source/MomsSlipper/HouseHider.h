@@ -1,14 +1,20 @@
 #pragma once
 
 #include "HouseCharacter.h"
+#include "HouseCharacterMovement.h"
+#include "HouseFootprints.h"
 #include "Engine/NetSerialization.h"
 #include "HouseHider.generated.h"
 
 class AHouseLegoBucket;
+class AHouseLaundryChute;
 class AHouseProp;
 class AHouseSpot;
 class AHouseSeeker;
+class UHouseDisguiseComponent;
+class UHouseTummyComponent;
 class UHouseSugarFx;
+class UHouseBonkStars;
 class UAnimMontage;
 class UAnimSequence;
 class UAudioComponent;
@@ -31,6 +37,25 @@ enum class EHouseHidePhase : uint8
 };
 
 USTRUCT()
+struct FHousePose
+{
+    GENERATED_BODY()
+
+    static constexpr uint8 FirstLasting = 5;
+
+    /** 0 for none, 1 to 4 for a quick one, from FirstLasting for one that lasts until the kid moves. */
+    UPROPERTY()
+    uint8 Index = 0;
+
+    UPROPERTY()
+    uint8 Sequence = 0;
+
+    /** Server time. */
+    UPROPERTY()
+    double StartedAt = 0.0;
+};
+
+USTRUCT()
 struct FHouseBabyMotion
 {
     GENERATED_BODY()
@@ -49,6 +74,23 @@ struct FHouseBabyMotion
 
     UPROPERTY()
     EHouseBabyMotion Kind = EHouseBabyMotion::None;
+};
+
+/** A ride down the laundry chute. Every machine works out where the kid is from the server's clock. */
+USTRUCT()
+struct FHouseChuteRide
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    TObjectPtr<AHouseLaundryChute> Chute;
+
+    UPROPERTY()
+    double StartedAt = 0.0;
+
+    /** Where the last ride ended. */
+    UPROPERTY()
+    FVector_NetQuantize10 Exit = FVector_NetQuantize10(FVector::ZeroVector);
 };
 
 USTRUCT()
@@ -87,6 +129,7 @@ struct FHouseRollMotion
     FVector_NetQuantizeNormal Direction = FVector_NetQuantizeNormal(FVector::ForwardVector);
 
     UPROPERTY()
+    /** Server time. */
     double StartedAt = -10.0;
 
     UPROPERTY()
@@ -130,16 +173,6 @@ struct FHouseFartEvent
     double ServerTime = 0.0;
 };
 
-struct FHouseMantlePlan
-{
-    FVector Floor = FVector::ZeroVector;
-    FRotator Facing = FRotator::ZeroRotator;
-    TWeakObjectPtr<UPrimitiveComponent> Obstacle;
-    EHouseMantleTier Tier = EHouseMantleTier::None;
-    bool bEndCrouched = false;
-    float CarrySpeed = 0.f;
-};
-
 UCLASS(Blueprintable)
 class AHouseHider : public AHouseCharacter
 {
@@ -150,6 +183,9 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "Parkour")
     void ToggleRagdoll();
+
+    /** A gamepad's D-pad: a note for the Lullaby Lock or an answer to a sneeze, 1 to 3, or 0 for backing out. False when neither is on. */
+    bool AnswerCue(uint8 Cue);
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Parkour")
     TObjectPtr<UMotionWarpingComponent> MotionWarping;
@@ -203,6 +239,9 @@ public:
     TObjectPtr<UAnimSequence> SabotageKickAnim;
 
     UPROPERTY(EditDefaultsOnly, Category = "Animation")
+    TObjectPtr<UAnimSequence> TossAnim;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Animation")
     TObjectPtr<UAnimSequence> DodgeRollAnim;
 
     UPROPERTY(EditDefaultsOnly, Category = "Animation")
@@ -229,10 +268,6 @@ public:
     UPROPERTY(EditDefaultsOnly, Category = "Audio")
     TObjectPtr<USoundBase> MantleSound;
 
-    /** Randomized crying cue that loops while Mom carries this baby. */
-    UPROPERTY(EditDefaultsOnly, Category = "Audio")
-    TObjectPtr<USoundBase> CrySound;
-
     /** Fart variations. The server picks one so every client hears the same sound. */
     UPROPERTY(EditDefaultsOnly, Category = "Audio")
     TArray<TObjectPtr<USoundBase>> FartVariants;
@@ -248,14 +283,19 @@ public:
     UPROPERTY(ReplicatedUsing = OnRep_HasLegos, BlueprintReadOnly, Category = "Mischief")
     bool bHasLegos = false;
 
-    double SneezeVisibleUntil = 0;
     AHouseSpot* FindNearbySpot() const;
+    /** Free, close enough and in plain sight. The server passes some slack for the distance covered while a request travels. */
+    bool CanReachSpot(const AHouseSpot& Spot, float Slack, double& OutDistanceSq) const;
     AHouseProp* FindNearbyProp() const;
     /** The Lego bucket or ready appliance E would use right now, or null when a hiding spot is closer. */
     AActor* FindNearbyMischief() const;
     /** Server: takes a Lego bucket or switches on an appliance. */
     bool UseMischief(AActor* Target);
     void SetHasLegos(bool bHas);
+
+    /** Server: sends this kid down the laundry chute. Nothing can reach them on the way. */
+    bool RideChute(AHouseLaundryChute& Chute);
+    bool IsRidingChute() const { return ChuteRide.Chute != nullptr; }
 
     /** Sugar Rush or a successful phone prank. */
     UPROPERTY(ReplicatedUsing = OnRep_SpeedBoost)
@@ -268,7 +308,24 @@ public:
     /** Seconds left of the slump that follows every Sugar Rush. */
     float GetSugarCrashRemaining() const;
     const UHouseSugarFx* GetSugarFx() const { return SugarFx; }
+    /** The slipper has just hit this kid going Way: the hit-stop, the squash, the stars and the knock to their camera. On every machine. */
+    void PlayBonk(const FVector& Way);
+    /** Toy Prop Hunt. Always there; only that mode lets it do anything. */
+    UHouseDisguiseComponent* GetDisguise() const { return Disguise; }
+    /** Midnight Snack Run, likewise. */
+    UHouseTummyComponent* GetTummy() const { return Tummy; }
+    virtual float GetRushLean() const override { return IsSugarRushing() ? HouseFeel::SugarRushLean : 0.f; }
+    /** While the kids scramble and during the hunt. */
+    bool IsInPlay() const;
+    /** Server: reaches out for something, on every machine. */
+    void ReachOut() { MulticastPlayActionAnim(4); }
     bool IsFreeOnFoot() const { return AllowsProceduralMeshPhysics() && Detention == EHouseDetention::Free; }
+
+    /** Server: this kid has stepped in something, and leaves tracks for a while. */
+    void CoatSoles(EHouseSpillKind Kind);
+    /** Server time runs this long until the soles are clean. */
+    float GetCoatedSeconds() const;
+    const FHouseSoles& GetSoles() const { return Soles; }
 
     /** True while this kid carries a decoy plushie. Set through SetHasDecoy. */
     UPROPERTY(ReplicatedUsing = OnRep_HasDecoy, BlueprintReadOnly, Category = "Slapstick")
@@ -279,6 +336,8 @@ public:
     /** Server: tucks the decoy into a spot, or stands it on the floor ahead when there is none. */
     bool PlaceDecoyAuthority(AHouseSpot* Spot);
 
+    /** Server: a bot presses R after a flop, and is on its feet as soon as a player could be. */
+    void GetUp();
     /** Bonked and still rolling. */
     bool IsTumbling() const { return bRagdoll && !Tumble.bSettled; }
     /** Cosmetic, per machine: how strongly the clothes glow in the dark, 0 to 1. */
@@ -290,20 +349,35 @@ public:
     /** Server: empties the bucket at the kid's feet. */
     bool DropLegosAuthority();
     bool IsHiding() const { return HideSpot != nullptr && HideMotion.Phase != EHouseHidePhase::Exiting && HideMotion.Phase != EHouseHidePhase::None; }
-    void HandleHideInteractRequest(AHouseSpot* Spot);
+    /** Server. PressedAt is the server's time on the kid's own screen, 0 for now: the kid is hidden when they saw themselves hidden. */
+    bool HandleHideInteractRequest(AHouseSpot* Spot, double PressedAt = 0.0);
+    /** Server: straight into bed from wherever they are. */
+    bool TuckInto(AHouseSpot& Bed);
+    /** The head everybody sees. The adult skeleton that drives the baby is twice as tall. */
+    FVector GetBabyHead() const;
     bool FlushFromSpot(AHouseSpot& Spot, bool bFromSlipper);
-    void SetVoiceTransmitting(bool bTalking);
+    virtual void SetVoiceTransmitting(bool bTalking) override;
+    virtual bool WantsBabyVoice() const override;
     void SyncHiddenVisibility();
     bool KnockDown(const FVector* KnockbackImpulse = nullptr);
     bool PickUp(AHouseSeeker& Mom);
-    bool EnterCage(const FVector& WorldFloor, const FTransform& CageTransform);
+    /** bIgnorePawns: on top of whoever is in there already. They push each other apart from there. */
+    bool EnterCage(const FVector& WorldFloor, const FTransform& CageTransform, bool bIgnorePawns = false);
     bool LeaveCage(const FVector& WorldFloor, bool bIgnorePawns = false);
     void RecoverFromBonk();
     bool CanSolveCage() const;
     bool HasJailbreakGrace() const;
     bool HasDodgeRollInvulnerability() const;
+    /** Whether a roll that has reached this machine since was already out of reach at that server time. */
+    bool WasOutOfReachAt(double ServerTime) const;
+    /** Server: this roll began too late to count. */
+    void ForfeitDodge() { RollElapsed = HouseMovementTuning::DodgeRollDuration; }
     float GetJailbreakGraceRemaining() const;
     float GetDodgeRollCooldownRemaining() const;
+    /** How long each takes under the house rules. */
+    float GetDodgeRollCooldown() const;
+    float GetFartCooldown() const;
+    float GetCryCooldown() const;
     float GetRagdollCooldownRemaining() const;
     bool CanMantleNow() const;
     bool CanFartNow() const;
@@ -311,10 +385,31 @@ public:
     /** A carried kid can cry on demand (LMB) to draw everyone's attention; nobody else can. */
     bool CanCryNow() const;
     float GetCryCooldownRemaining() const;
+    /** From inside the playpen (LMB): something squeaky, over the rails. */
+    bool CanTossToy() const;
+    float GetToyCooldown() const;
+    float GetToyCooldownRemaining() const;
+    /** Server. ThrownAt is the time on the kid's screen, 0 for now. */
+    bool TossToyAuthority(const FVector& Way, uint8 TossId = 0, double ThrownAt = 0.0);
     /** True while a cry burst is playing on this machine (sound and tears). */
     bool IsCrying() const { return bCryActive; }
+    /** Server: the rest of a kid's keys, each by its own rules. For ServerX requests and for bots. */
+    void TriggerFartAuthority();
+    /** Starts a cry burst if the kid is carried and off cooldown. Returns whether it started. */
+    bool TriggerCryAuthority();
+    bool DodgeRollAuthority(const FVector& Direction);
+    void AnswerSneezeAuthority(uint8 Key);
+    void SabotageAuthority(AHouseProp* Prop);
     void PlayLockPress();
     void ClearDust();
+    /** Climbs whatever is in front, if anything can be: the server's own body, or the player's own machine. */
+    bool TryMantle();
+    virtual void ReceiveMoveAction(const FHouseMoveAction& Wanted) override;
+    virtual void PredictInteract(AActor& Target) override;
+    virtual void RollBackInteract() override;
+    virtual bool HandleInteractRequest(AActor* Target, double PressedAt) override;
+    /** On this kid's own machine: on the way into a spot that the server has yet to grant. */
+    bool IsAwaitingSpot() const;
     virtual bool CanCrouch() const override;
     virtual bool CanEmote() const override;
 
@@ -346,7 +441,7 @@ protected:
     virtual void Tick(float DeltaSeconds) override;
     virtual void EndPlay(EEndPlayReason::Type Reason) override;
     virtual void Destroyed() override;
-    virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+    virtual void BindKeys(UInputComponent& Input) override;
     virtual void JumpPressed(const FInputActionValue& Value) override;
     virtual void JumpReleased(const FInputActionValue& Value) override;
     virtual void OnJumped_Implementation() override;
@@ -354,19 +449,22 @@ protected:
     virtual void Landed(const FHitResult& Hit) override;
     virtual void OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode) override;
     virtual bool AllowsMovementInput() const override;
-    virtual bool WantsBabyVoice() const override;
-    virtual bool AllowsProceduralMeshPhysics() const override { return !bRagdoll && !HideSpot && HideMotion.Phase == EHouseHidePhase::None && !bMantling && !bDodgeRolling && Detention != EHouseDetention::Carried; }
+    virtual void Move(const FInputActionValue& Value) override;
+    virtual bool AllowsProceduralMeshPhysics() const override { return !bRagdoll && !HideSpot && HideMotion.Phase == EHouseHidePhase::None && !bMantling && !bDodgeRolling && !IsRidingChute() && Detention != EHouseDetention::Carried; }
+    virtual void PrepareReturn(const FVector& Center) override;
     virtual void RefreshSkin() override;
     virtual void SetBodyVisible(bool bVisible) override;
+    virtual bool ShowsCrouch() const override { return !bDodgeRolling && Super::ShowsCrouch(); }
 
 private:
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
     friend class FHouseSlipperTest;
     friend class FHouseMovementTest;
     friend class FHousePlaypenTest;
+    friend struct FHouseSteamTestAccess;
 #endif
-    bool IsInPlay() const;
     void Interact();
+    void ReleaseInteract();
     void Sabotage();
     void DropLegos();
     bool CanUseMischief(const AActor& Target, float Slack, double& OutDistanceSq) const;
@@ -379,30 +477,42 @@ private:
     void Emote3();
     void Emote4();
     void Emote5();
-    void CancelRescue();
-    void GamepadRescueNote1();
-    void GamepadRescueNote2();
-    void GamepadRescueNote3();
-    void SubmitGamepadRescue(uint8 Note);
+    /** A note for the Lullaby Lock, or 0 to back away from it. False when the kid is not at the lock. */
+    bool AnswerLock(uint8 Note);
+    void PadInteract();
+    void PadFaint();
+    /** Rolls at once. Kept down, the kid stays low afterwards. */
+    void PadRoll();
+    void PadRollReleased();
+    FTimerHandle PadCrouchTimer;
     void DodgeRoll();
     void Fart();
+    /** LMB: a snack in the hand is eaten for as long as it is held, and a carried kid cries. */
     void Cry();
+    void StopEating();
+    void TossToy();
     void RefreshCarryCollision();
     void UpdateCrying(float DeltaSeconds);
     void UpdateFartVisuals(float DeltaSeconds);
     void UpdateStinkCloud();
+    /** Server: "Zoomies!", a sugar rush that outran Mom. */
+    void UpdateSugarEscape();
     void SpawnFartPuffs(const FHouseFartEvent& Event);
     FVector GetFartOrigin(EHouseFartContext Context, FVector& OutDirection) const;
-    void StartCrouch();
-    void StopCrouch();
-    void UpdateCrouchAnimation();
     void UpdateLocomotionPlayRate(float DeltaSeconds);
+    void ResetLocomotionPlayRate();
     virtual bool GetStepProfile(float Speed2D, FHouseStepProfile& OutProfile) const override;
     bool CanCoyoteJump() const;
     bool CanCancelDodgeRoll() const;
     FVector ResolveDodgeRollDirection(const FVector* OverrideDirection = nullptr) const;
     bool StartDodgeRoll(const FVector* OverrideDirection = nullptr, bool bAllowLandingBufferGrace = false);
-    void BeginDodgeRollMotion(const FVector& RollDir, double StartTime);
+    /** StartedAt is the server's time. MoveTime as in FHouseMoveAction. */
+    void BeginDodgeRollMotion(const FVector& RollDir, double StartedAt, float MoveTime = -1.f);
+    /** Server: tells everybody else. */
+    void AnnounceDodgeRoll(const FVector& RollDir, double StartedAt);
+    bool CanStartDodgeRoll(double At, double CooldownSlack) const;
+    /** Server: the player's own word on where a ledge is, as long as it is there and they are at it. */
+    bool IsMantlePlausible(const FHouseMantlePlan& Plan) const;
     void UpdateActiveDodgeRoll(float DeltaSeconds);
     void EndDodgeRoll(bool bCanceled);
     void SpawnDustPuff(const FVector& WorldLocation, const FVector& DriftVelocity);
@@ -411,13 +521,16 @@ private:
     bool FindRagdollRecoveryLocation(FVector& OutLocation) const;
     void UpdateRagdoll(float DeltaSeconds);
     bool FindMantle(FHouseMantlePlan& OutPlan) const;
-    void BeginMantle(const FHouseMantlePlan& Plan);
+    void BeginMantle(const FHouseMantlePlan& Plan, float MoveTime = -1.f);
     void UpdateActiveMantle(float DeltaSeconds);
     void FinishMantle(bool bCanceled = false);
     void UpdateDust(float DeltaSeconds);
     void UpdateHidingTells(float DeltaSeconds);
     bool CanStandAt(const FVector& Location, bool bIgnorePawns = false) const;
-    bool FindHidingExit(const AHouseSpot& Spot, FVector& OutLocation, bool bAllowPawnOverlapFallback = false) const;
+    /** Room to stand in front of that spot, or the nearest there is when something big has been shoved in front of it. */
+    bool FindHidingExit(const AHouseSpot& Spot, FVector& OutLocation) const;
+    /** Server: the spot has already let them in. */
+    void EnterSpot(AHouseSpot& Spot, double EnteredAt);
     void CompleteHideEnter();
     void CompleteHideExit();
     void UpdateHideAnimation();
@@ -430,6 +543,7 @@ private:
 
     UFUNCTION()
     void OnRep_Detention();
+    void ApplyDetention();
 
     UFUNCTION()
     void OnRep_JailbreakGrace();
@@ -438,13 +552,7 @@ private:
     void ServerToggleRagdoll();
 
     UFUNCTION(Server, Reliable)
-    void ServerInteract(AHouseSpot* Spot);
-
-    UFUNCTION(Server, Reliable)
     void ServerSabotage(AHouseProp* Prop);
-
-    UFUNCTION(Server, Reliable)
-    void ServerUseMischief(AActor* Target);
 
     UFUNCTION(Server, Reliable)
     void ServerDropLegos();
@@ -489,6 +597,21 @@ private:
     UPROPERTY(VisibleAnywhere, Category = "Slapstick")
     TObjectPtr<UHouseSugarFx> SugarFx;
 
+    UPROPERTY(VisibleAnywhere, Category = "Slapstick")
+    TObjectPtr<UHouseBonkStars> BonkStars;
+
+    FHouseHitStop HitStop;
+    /** How every part of the ragdoll was moving when the hit-stop caught it. */
+    TArray<TPair<FVector, FVector>> HeldMotion;
+    void HoldRagdoll();
+    void ReleaseRagdoll();
+
+    UPROPERTY(VisibleAnywhere, Category = "Disguise")
+    TObjectPtr<UHouseDisguiseComponent> Disguise;
+
+    UPROPERTY(VisibleAnywhere, Category = "Bedtime")
+    TObjectPtr<UHouseTummyComponent> Tummy;
+
     UPROPERTY(Transient)
     TObjectPtr<USceneComponent> DecoyPack;
 
@@ -514,9 +637,7 @@ private:
     UFUNCTION(Server, Reliable)
     void ServerSneezeResponse(uint8 Key);
 
-    UFUNCTION(Server, Reliable)
-    void ServerTryMantle();
-
+    /** Everybody else sees it too. */
     UFUNCTION(NetMulticast, Reliable)
     void MulticastMantle(FVector_NetQuantize Floor, FRotator Facing, UPrimitiveComponent* Obstacle, uint8 TierByte, bool bEndCrouched, float CarrySpeed);
 
@@ -526,11 +647,14 @@ private:
     UFUNCTION(Server, Reliable)
     void ServerPlayEmote(uint8 EmoteIndex);
 
-    UFUNCTION(NetMulticast, Unreliable)
-    void MulticastPlayEmote(uint8 EmoteIndex);
+    UFUNCTION()
+    void OnRep_Pose();
 
-    UFUNCTION(Server, Reliable)
-    void ServerDodgeRoll();
+    void ApplyPose();
+
+    /** The server could not go along with a roll or a mantle this player has already begun. */
+    UFUNCTION(Client, Reliable)
+    void ClientRefuseMoveAction(uint8 Id, double RollReadyAt);
 
     UFUNCTION(Server, Reliable)
     void ServerTriggerFart();
@@ -538,24 +662,47 @@ private:
     UFUNCTION(Server, Reliable)
     void ServerCry();
 
+    UFUNCTION(Server, Reliable)
+    void ServerTossToy(FVector_NetQuantizeNormal Way, uint8 TossId, double ThrownAt);
+
+    /** By the server's clock, on the server and on the kid's own machine, each for itself. */
+    double ToyReadyAt = 0.0;
+    uint8 ToyTosses = 0;
+    /** 0 is no toss at all. */
+    uint8 NextTossId() const { return ToyTosses == 255 ? 1 : ToyTosses + 1; }
+
     UFUNCTION()
     void OnRep_CryBurst();
 
     UFUNCTION()
     void OnRep_FartEvent();
 
-    void TriggerFartAuthority();
-    /** Server: starts a cry burst if the kid is carried and off cooldown. Returns whether it started. */
-    bool TriggerCryAuthority();
-
-    UFUNCTION(Server, Reliable)
-    void ServerDodgeRollDirected(FVector_NetQuantizeNormal RollDirection);
-
     UFUNCTION(NetMulticast, Reliable)
     void MulticastStopDodgeRoll();
 
     UFUNCTION(NetMulticast, Unreliable)
     void MulticastPlayActionAnim(uint8 ActionType);
+    void PlayActionAnim(uint8 ActionType);
+    /** The reach this machine has shown ahead of the server, and when. */
+    virtual void LandFoot(const FVector& Foot, EHouseStepSurface Surface) override;
+    /** Server: soles dry faster on a rug. */
+    void WipeSoles();
+
+    UFUNCTION()
+    void OnRep_Soles();
+
+    UPROPERTY(ReplicatedUsing = OnRep_Soles)
+    FHouseSoles Soles;
+
+    UPROPERTY()
+    TObjectPtr<USoundBase> SplatSound;
+
+    double NextSplatAt = 0.0;
+    double NextSoleWipeAt = 0.0;
+    bool bLeftFoot = false;
+
+    uint8 PredictedAction = 0;
+    double PredictedActionAt = -10.0;
 
     UFUNCTION()
     void OnRep_RollMotion();
@@ -569,11 +716,25 @@ private:
     UFUNCTION()
     void OnRep_HideMotion();
 
+    UFUNCTION()
+    void OnRep_ChuteRide();
+
+    void UpdateChuteRide();
+    void FinishChuteRide();
+
+    /** A hidden kid pressing the movement keys: leaves give them away. */
+    UFUNCTION(Server, Unreliable)
+    void ServerWiggleInSpot();
+
     UPROPERTY(Replicated)
     FVector_NetQuantize RagdollAnchor;
 
     UPROPERTY(Replicated)
     FVector_NetQuantize10 RagdollImpulse;
+
+    /** Lying about playing dead lasts, so it is state: somebody who joins sees it too. */
+    UPROPERTY(ReplicatedUsing = OnRep_Pose)
+    FHousePose EmotePose;
 
     UPROPERTY(ReplicatedUsing = OnRep_RollMotion)
     FHouseRollMotion RollMotion;
@@ -587,17 +748,18 @@ private:
     UPROPERTY(ReplicatedUsing = OnRep_HideMotion)
     FHouseHideMotion HideMotion;
 
+    UPROPERTY(ReplicatedUsing = OnRep_ChuteRide)
+    FHouseChuteRide ChuteRide;
+
+    FTimerHandle ChuteRideTimer;
+    bool bInChute = false;
+    double NextWiggleAt = 0.0;
+
     UPROPERTY(ReplicatedUsing = OnRep_FartEvent)
     FHouseFartEvent FartEvent;
 
     UPROPERTY(Transient)
-    TObjectPtr<UAudioComponent> CryAudio;
-
-    UPROPERTY(Transient)
     TObjectPtr<UAudioComponent> FartAudio;
-
-    UPROPERTY(Transient)
-    TObjectPtr<USoundAttenuation> CryAttenuation;
 
     UPROPERTY(Transient)
     TObjectPtr<USoundAttenuation> FartAttenuation;
@@ -633,6 +795,7 @@ private:
     {
         ECollisionResponse Camera = ECR_Block;
         ECollisionResponse Visibility = ECR_Block;
+        ECollisionResponse Pawn = ECR_Block;
     };
     TMap<TWeakObjectPtr<UPrimitiveComponent>, FSavedCarryResponses> CarryCollisionBackup;
     bool bCarryCollisionApplied = false;
@@ -647,6 +810,9 @@ private:
     FVector StinkCloudOrigin = FVector::ZeroVector;
     double StinkCloudUntil = 0.0;
     bool bStinkCloudSpent = true;
+    /** Server: Mom came close during this sugar rush. */
+    bool bSugarChased = false;
+    bool bWasSugarRushing = false;
 
     UPROPERTY(Transient)
     TObjectPtr<UAnimMontage> HidePoseMontage;
@@ -668,17 +834,6 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UAnimMontage> CarryPose;
-
-    UPROPERTY()
-    TObjectPtr<UAnimSequence> CrouchIdle;
-
-    UPROPERTY()
-    TObjectPtr<UAnimSequence> CrouchWalk;
-
-    UPROPERTY(Transient)
-    TObjectPtr<UAnimMontage> CrouchPose;
-
-    bool bCrouchWalking = false;
 
     UPROPERTY()
     TArray<TObjectPtr<UStaticMeshComponent>> BonkSparkles;
@@ -711,8 +866,10 @@ private:
     TOptional<FVector> LastGroundedLocation;
     double RagdollUntil = 0;
     double RagdollWobbleUntil = 0;
+    /** Server time. */
     double DodgeRollUntil = 0;
-    double DodgeRollStartedAt = -10.0;
+    /** Server: the last one a remote player reported. */
+    FHouseMoveAction ReceivedAction;
     double BufferedDodgeTime = -1.0;
     FVector BufferedDodgeDirection = FVector::ZeroVector;
     FVector ActiveRollDirection = FVector::ForwardVector;
@@ -724,9 +881,6 @@ private:
     double BufferedJumpUntil = -1.0;
     bool bJumpedSinceGrounded = false;
     bool bJumpKeyHeld = false;
-    bool bCrouchKeyHeld = false;
-    double LocalJailbreakGraceUntil = -1.0;
-    double LocalDodgeRollUntil = -1.0;
     double LocalRagdollCooldownUntil = -1.0;
     float LocomotionRate = 1.f;
     int32 AppliedSkinIndex = INDEX_NONE;
@@ -734,6 +888,9 @@ private:
     bool bMantling = false;
     bool bApplyRagdoll = false;
     bool bHardLandingPending = false;
+    /** Asked for in the air, and due now that the move that landed is over. */
+    bool bRollDue = false;
+    bool bJumpDue = false;
     FTimerHandle MantleTimer;
     FTimerHandle DodgeRollTimer;
     FTimerHandle KnockdownTimer;

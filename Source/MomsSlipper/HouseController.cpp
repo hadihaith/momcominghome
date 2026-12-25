@@ -1,5 +1,11 @@
 #include "HouseController.h"
+#include "HouseBindings.h"
+#include "HouseCharacter.h"
+#include "HouseCookieHeist.h"
+#include "HouseMischief.h"
+#include "HouseAchievements.h"
 #include "HouseChaosEvents.h"
+#include "HouseControlSettings.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "EngineUtils.h"
@@ -7,46 +13,155 @@
 #include "HouseGameInstance.h"
 #include "HouseGameMode.h"
 #include "HouseGameState.h"
+#include "HouseMatchRules.h"
+#include "HouseNannyMonitor.h"
+#include "HouseModeration.h"
+#include "HouseMomGuard.h"
+#include "HouseInputDevice.h"
+#include "HouseToast.h"
+#include "InputKeyEventArgs.h"
 #include "HouseHider.h"
 #include "HouseHUD.h"
 #include "HouseLobbyWidget.h"
 #include "HousePlayerState.h"
+#include "HouseRulesConfig.h"
 #include "HouseSeeker.h"
 #include "HouseSocialSettings.h"
+#include "HouseSpectatorCam.h"
 #include "HouseSpot.h"
 #include "HouseTypes.h"
+#include "HouseCutscene.h"
+#include "HouseIntroCutsceneDirector.h"
+#include "HouseIntroStage.h"
+#include "HouseVictoryCutsceneDirector.h"
 #include "InputCoreTypes.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
 
+namespace
+{
+    /** Enough answers to have caught a quick one. */
+    constexpr int32 ClockSettledAnswers = 6;
+    constexpr double ClockStallSeconds = 0.25;
+}
+
 AHouseController::AHouseController()
 {
     bAutoManageActiveCameraTarget = false;
+    SpectatorCam = CreateDefaultSubobject<UHouseSpectatorCamComponent>(TEXT("SpectatorCam"));
 }
 
 void AHouseController::SetupInputComponent()
 {
     Super::SetupInputComponent();
-    InputComponent->BindKey(EKeys::V, IE_Pressed, this, &ThisClass::StartVoice);
-    InputComponent->BindKey(EKeys::V, IE_Released, this, &ThisClass::StopVoice);
-    InputComponent->BindKey(EKeys::Four, IE_Pressed, this, &ThisClass::EmoteKey4);
-    InputComponent->BindKey(EKeys::Five, IE_Pressed, this, &ThisClass::EmoteKey5);
-    InputComponent->BindKey(EKeys::Six, IE_Pressed, this, &ThisClass::EmoteKey6);
-    InputComponent->BindKey(EKeys::Seven, IE_Pressed, this, &ThisClass::EmoteKey7);
+    FHouseBindings::Get().OnChanged.RemoveAll(this);
+    FHouseBindings::Get().OnChanged.AddUObject(this, &ThisClass::BindKeys);
+    BindKeys();
+}
+
+void AHouseController::BindKeys()
+{
+    if (!InputComponent)
+    {
+        return;
+    }
+    InputComponent->KeyBindings.Reset();
+    const FHouseBindings& Keys = FHouseBindings::Get();
+    Keys.Bind(*InputComponent, EHouseAction::Talk, IE_Pressed, this, &ThisClass::StartVoice);
+    Keys.Bind(*InputComponent, EHouseAction::Talk, IE_Released, this, &ThisClass::StopVoice);
+    Keys.Bind(*InputComponent, EHouseAction::Laugh, IE_Pressed, this, &ThisClass::EmoteLaugh, false);
+    Keys.Bind(*InputComponent, EHouseAction::Flop, IE_Pressed, this, &ThisClass::EmoteFlop, false);
+    Keys.Bind(*InputComponent, EHouseAction::Dance, IE_Pressed, this, &ThisClass::EmoteDance, false);
+    Keys.Bind(*InputComponent, EHouseAction::Spin, IE_Pressed, this, &ThisClass::EmoteSpin, false);
+    // The D-pad answers a sneeze or the Lullaby Lock before it plays an emote.
+    InputComponent->BindKey(EKeys::Gamepad_DPad_Up, IE_Pressed, this, &ThisClass::PadUp);
+    InputComponent->BindKey(EKeys::Gamepad_DPad_Up, IE_Released, this, &ThisClass::PadUpReleased);
+    InputComponent->BindKey(EKeys::Gamepad_DPad_Right, IE_Pressed, this, &ThisClass::PadRight);
+    InputComponent->BindKey(EKeys::Gamepad_DPad_Down, IE_Pressed, this, &ThisClass::PadDown);
+    InputComponent->BindKey(EKeys::Gamepad_DPad_Left, IE_Pressed, this, &ThisClass::PadLeft);
+    for (const FKey& Key : {Keys.GetKey(EHouseAction::SkipScene), FHouseBindings::GetInfo(EHouseAction::SkipScene).Pad})
+    {
+        // The body may use the same keys, so they are only overheard here.
+        InputComponent->BindKey(Key, IE_Pressed, this, &ThisClass::SkipCutscene).bConsumeInput = false;
+    }
+    // Ahead of every body's own keys, and heard while House Boot Camp is paused.
+    for (const FKey& Key : {Keys.GetKey(EHouseAction::Menu), FHouseBindings::GetInfo(EHouseAction::Menu).Pad})
+    {
+        InputComponent->BindKey(Key, IE_Pressed, this, &ThisClass::MenuKey).bExecuteWhenPaused = true;
+    }
+}
+
+void AHouseController::SkipCutscene()
+{
+    if (UHouseCutsceneDirector* Director = UHouseCutsceneDirector::FindPlaying(GetWorld()))
+    {
+        Director->NoteSkipAsked();
+        ServerSkipCutscene();
+    }
+}
+
+void AHouseController::ServerSkipCutscene_Implementation()
+{
+    if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>()) { Mode->RequestSkipCutscene(this); }
+}
+
+void AHouseController::MenuKey()
+{
+    AHouseHUD* Hud = GetHUD<AHouseHUD>();
+    if (!Hud)
+    {
+        return;
+    }
+    if (Hud->IsPauseOpen())
+    {
+        Hud->HandlePauseKey();
+    }
+    else if (AHouseHider* Kid = GetPawn<AHouseHider>(); Kid && AHouseCage::FindActiveFor(*Kid))
+    {
+        // Backing away from the Lullaby Lock comes first; the menu waits for the next press.
+        CancelRescue();
+    }
+    else
+    {
+        Hud->OpenPause();
+    }
 }
 
 EHouseEmote AHouseController::EmoteForKey(const FKey& Key)
 {
-    return Key == EKeys::Four ? EHouseEmote::PointAndLaugh
-        : Key == EKeys::Five ? EHouseEmote::FloorFlop
-        : Key == EKeys::Six ? EHouseEmote::VictoryDance
-        : Key == EKeys::Seven ? EHouseEmote::SpinTPose : EHouseEmote::None;
+    constexpr EHouseAction Actions[] = {EHouseAction::Laugh, EHouseAction::Flop, EHouseAction::Dance, EHouseAction::Spin};
+    constexpr EHouseEmote Emotes[] = {EHouseEmote::PointAndLaugh, EHouseEmote::FloorFlop, EHouseEmote::VictoryDance, EHouseEmote::SpinTPose};
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Actions); ++Index)
+    {
+        if (!Key.IsGamepadKey() && FHouseBindings::Get().Matches(Actions[Index], Key)) { return Emotes[Index]; }
+    }
+    return EHouseEmote::None;
 }
 
-void AHouseController::EmoteKey4() { EmoteKey(EHouseEmote::PointAndLaugh); }
-void AHouseController::EmoteKey5() { EmoteKey(EHouseEmote::FloorFlop); }
-void AHouseController::EmoteKey6() { EmoteKey(EHouseEmote::VictoryDance); }
-void AHouseController::EmoteKey7() { EmoteKey(EHouseEmote::SpinTPose); }
+void AHouseController::EmoteLaugh() { EmoteKey(EHouseEmote::PointAndLaugh); }
+void AHouseController::EmoteFlop() { EmoteKey(EHouseEmote::FloorFlop); }
+void AHouseController::EmoteDance() { EmoteKey(EHouseEmote::VictoryDance); }
+void AHouseController::EmoteSpin() { EmoteKey(EHouseEmote::SpinTPose); }
+void AHouseController::PadUp()
+{
+    if (const AHouseSeeker* Mom = GetPawn<AHouseSeeker>()) { Mom->GetMonitor().PadPress(); }
+    else { PadKey(2, EHouseEmote::PointAndLaugh); }
+}
+
+void AHouseController::PadUpReleased()
+{
+    const AHouseSeeker* Mom = GetPawn<AHouseSeeker>();
+    if (Mom && Mom->GetMonitor().PadRelease()) { EmoteKey(EHouseEmote::PointAndLaugh); }
+}
+void AHouseController::PadRight() { PadKey(3, EHouseEmote::FloorFlop); }
+void AHouseController::PadDown() { PadKey(0, EHouseEmote::VictoryDance); }
+void AHouseController::PadLeft() { PadKey(1, EHouseEmote::SpinTPose); }
+
+void AHouseController::PadKey(const uint8 Cue, const EHouseEmote Emote)
+{
+    AHouseHider* Kid = GetPawn<AHouseHider>();
+    if (!Kid || !Kid->AnswerCue(Cue)) { EmoteKey(Emote); }
+}
 
 void AHouseController::EmoteKey(const EHouseEmote Emote)
 {
@@ -67,6 +182,7 @@ void AHouseController::RequestEmote(const EHouseEmote Emote)
 
 void AHouseController::ServerPlayEmote_Implementation(const EHouseEmote Emote)
 {
+    UHouseMomGuard::NoteInput(this);
     AHousePlayerState* State = GetPlayerState<AHousePlayerState>();
     const AHouseGameState* Game = GetWorld()->GetGameState<AHouseGameState>();
     if (!State || !Game || Emote == EHouseEmote::None || Emote > EHouseEmote::Toot ||
@@ -105,8 +221,216 @@ void AHouseController::LobbyToggleChaosEvents()
     }
 }
 
+void AHouseController::LobbyCycleIntro()
+{
+    AHouseGameState* Game = GetWorld()->GetGameState<AHouseGameState>();
+    constexpr int32 Settings = static_cast<int32>(EHouseIntro::Off) + 1;
+    if (Game && IsLocalController() && Game->SetIntro(static_cast<EHouseIntro>((static_cast<int32>(Game->Intro) + 1) % Settings)))
+    {
+        FHouseSocialSettings::Get().Intro = Game->Intro;
+        FHouseSocialSettings::Get().Save();
+    }
+}
+
+void AHouseController::LobbyAddBot()
+{
+    if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>()) { Mode->RequestAddBot(this); }
+}
+
+void AHouseController::LobbyRemoveBot()
+{
+    if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>()) { Mode->RequestRemoveBot(this); }
+}
+
+void AHouseController::LobbyKickBot(const int32 PlayerId)
+{
+    if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>()) { Mode->RequestKickBot(this, PlayerId); }
+}
+
+void AHouseController::LobbyRemove(const int32 PlayerId, const bool bBan)
+{
+    if (const AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>()) { Mode->GetModerator().RequestRemove(this, PlayerId, bBan); }
+}
+
+void AHouseController::LobbyCallVote(const int32 PlayerId) { ServerCallVote(PlayerId); }
+
+void AHouseController::ServerCallVote_Implementation(const int32 PlayerId)
+{
+    if (const AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>()) { Mode->GetModerator().RequestVote(*this, PlayerId); }
+}
+
+void AHouseController::ServerCastVote_Implementation(const int32 VoteNumber, const bool bYes)
+{
+    if (const AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>()) { Mode->GetModerator().CastVote(*this, VoteNumber, bYes); }
+}
+
+bool AHouseController::CanAnswerVote() const
+{
+    const AHouseGameState* Game = GetWorld()->GetGameState<AHouseGameState>();
+    const int32 Me = PlayerState ? PlayerState->GetPlayerId() : 0;
+    return Game && PlayerState && Game->KickVote.IsOpen() && Game->KickVote.Number != AnsweredVote && Game->KickVote.TargetId != Me && Game->KickVote.StarterId != Me;
+}
+
+bool AHouseController::AnswerVote(const FKey& Key)
+{
+    const bool bYes = FHouseBindings::Get().Matches(EHouseAction::VoteYes, Key);
+    if (!(bYes || FHouseBindings::Get().Matches(EHouseAction::VoteNo, Key)) || !CanAnswerVote())
+    {
+        return false;
+    }
+    AnsweredVote = GetWorld()->GetGameState<AHouseGameState>()->KickVote.Number;
+    ServerCastVote(AnsweredVote, bYes);
+    if (AHouseHUD* Hud = GetHUD<AHouseHUD>()) { Hud->PlayUiClick(); }
+    return true;
+}
+
+void AHouseController::ClientVoteRefused_Implementation(const int32 SecondsLeft)
+{
+    if (UHouseToastSubsystem* Toasts = UHouseToastSubsystem::Get(this))
+    {
+        Toasts->ShowNotice(TEXT("You called a vote just now."), FString::Printf(TEXT("You can call another in %d seconds."), SecondsLeft));
+    }
+}
+
+void AHouseController::SendHome(const EHouseSentHome Why)
+{
+    bSentHome = true;
+    ClientSentHome(Why);
+}
+
+void AHouseController::ClientSentHome_Implementation(const EHouseSentHome Why)
+{
+    if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>()) { Instance->SentHome(Why); }
+}
+
+bool AHouseController::InputKey(const FInputKeyEventArgs& Args)
+{
+    if (Args.Event == IE_Pressed && !Args.Key.IsAnalog() && AnswerVote(Args.Key))
+    {
+        return true;
+    }
+    NoteInput(Args);
+    return Super::InputKey(Args);
+}
+
+void AHouseController::NoteInput(const FInputKeyEventArgs& Args)
+{
+    const AHousePlayerState* Me = GetPlayerState<AHousePlayerState>();
+    if (!Me || !(Me->bAutoPilot || Me->AutoPilotAt > 0.0))
+    {
+        return;
+    }
+    bool bMeant = Args.Event == IE_Pressed;
+    if (Args.Key.IsGamepadKey() && Args.Key.IsAnalog())
+    {
+        bMeant = FMath::Abs(Args.AmountDepressed) >= FHouseInputDevice::StickThreshold;
+    }
+    else if (Args.Key.IsAnalog())
+    {
+        // A desk that shakes moves the mouse a little as well.
+        constexpr float Travel = 4.f;
+        const double Now = FPlatformTime::Seconds();
+        if (Now - MouseSince > FHouseInputDevice::MouseWindow)
+        {
+            MouseSince = Now;
+            MouseMoved = 0.f;
+        }
+        MouseMoved += FMath::Abs(Args.AmountDepressed);
+        bMeant = MouseMoved >= Travel;
+    }
+    if (bMeant) { WakeUp(); }
+}
+
+void AHouseController::WakeUp()
+{
+    if (const double Now = FPlatformTime::Seconds(); Now >= NextWakeUpAt)
+    {
+        NextWakeUpAt = Now + 0.2;
+        ServerWakeUp();
+    }
+}
+
+void AHouseController::ServerWakeUp_Implementation() { UHouseMomGuard::NoteInput(this); }
+
+APawn* AHouseController::GetBody() const
+{
+    APawn* Mine = GetPawn();
+    return Mine ? Mine : LentBody.Get();
+}
+
+void AHouseController::SetPawn(APawn* InPawn)
+{
+    // On a guest's machine the pawn is already gone by the time this hears of it.
+    AHouseSeeker* Before = LastMom.Get();
+    LastMom = Cast<AHouseSeeker>(InPawn);
+    Super::SetPawn(InPawn);
+    if (Before && !InPawn && !Before->IsActorBeingDestroyed() && IsLocalController())
+    {
+        // AI has taken over. The view goes on from here rather than from wherever this player last watched somebody.
+        Before->ChangeHands();
+        LentBody = Before;
+        BlendedTargetViewRotation = TargetViewRotation = GetControlRotation();
+    }
+    else if (InPawn)
+    {
+        // Back again, looking where she looks. The server has its own way of knowing.
+        if (InPawn == LentBody && !HasAuthority()) { SetControlRotation(FRotator(BlendedTargetViewRotation.Pitch, BlendedTargetViewRotation.Yaw, 0.0)); }
+        LentBody.Reset();
+    }
+}
+
+void AHouseController::LobbyCycleBotSkill()
+{
+    AHouseGameState* Game = GetWorld()->GetGameState<AHouseGameState>();
+    constexpr int32 Skills = static_cast<int32>(EHouseBotSkill::Menace) + 1;
+    if (Game && IsLocalController() && Game->SetBotSkill(static_cast<EHouseBotSkill>((static_cast<int32>(Game->BotSkill) + 1) % Skills)))
+    {
+        FHouseSocialSettings::Get().BotSkill = Game->BotSkill;
+        FHouseSocialSettings::Get().Save();
+    }
+}
+
+void AHouseController::LobbyChangeRoles(const int32 Step)
+{
+    const AHouseGameState* Game = GetWorld()->GetGameState<AHouseGameState>();
+    AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>();
+    if (Game && Mode)
+    {
+        // Picking Mom by hand is done in the roster, and any step leaves it behind.
+        constexpr int32 Settings = static_cast<int32>(EHouseRolePreference::HandPicked);
+        const int32 Now = Game->Roles == EHouseRolePreference::HandPicked ? (Step > 0 ? Settings - 1 : 0) : static_cast<int32>(Game->Roles);
+        Mode->RequestSetRoles(this, static_cast<EHouseRolePreference>((Now + Step + Settings) % Settings));
+    }
+}
+
+void AHouseController::LobbyChangeMatchMode(const int32 Step)
+{
+    AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>();
+    if (Mode && IsLocalController())
+    {
+        const int32 Next = static_cast<int32>(HouseMatch::GetMode(GetWorld())) + Step;
+        Mode->RequestSetMatchMode(this, static_cast<EHouseMatchMode>((Next % HouseMatch::ModeCount + HouseMatch::ModeCount) % HouseMatch::ModeCount));
+    }
+}
+
+void AHouseController::LobbyChangeHouseRule(const EHouseRule Rule, const int32 Step)
+{
+    FHouseRulesConfig Wanted = HouseRules::Get(GetWorld());
+    Wanted.Step(Rule, Step);
+    LobbyApplyHouseRules(Wanted);
+}
+
+void AHouseController::LobbyApplyHouseRules(const FHouseRulesConfig& Wanted)
+{
+    if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>(); Mode && IsLocalController())
+    {
+        Mode->RequestSetHouseRules(this, Wanted);
+    }
+}
+
 void AHouseController::EndPlay(const EEndPlayReason::Type Reason)
 {
+    FHouseBindings::Get().OnChanged.RemoveAll(this);
     if (IsValid(LobbyCamera))
     {
         LobbyCamera->Destroy();
@@ -115,15 +439,68 @@ void AHouseController::EndPlay(const EEndPlayReason::Type Reason)
     {
         PeekCamera->Destroy();
     }
-    if (IsValid(VictoryCamera))
-    {
-        VictoryCamera->Destroy();
-    }
-    if (UWorld* World = GetWorld())
+    // Only this machine's own player: somebody else leaving must not cut the host's round-end slow motion short.
+    if (UWorld* World = GetWorld(); World && IsLocalController())
     {
         UGameplayStatics::SetGlobalTimeDilation(World, 1.0f);
     }
     Super::EndPlay(Reason);
+}
+
+void AHouseController::UpdateServerClock(AHouseGameState& State)
+{
+    const double Now = GetWorld()->GetRealTimeSeconds();
+    // The slow motion at the end of a round reaches each machine at its own moment, so the clocks part a little.
+    const bool bBent = !FMath::IsNearlyEqual(GetWorldSettings()->GetEffectiveTimeDilation(), 1.f);
+    const bool bStalled = LastClockTickAt > 0.0 && Now - LastClockTickAt > ClockStallSeconds;
+    LastClockTickAt = Now;
+    if (bBent != bClockBent)
+    {
+        bClockBent = bBent;
+        State.GetClock().Restart();
+        NextTimeQuestionAt = 0.0;
+    }
+    if (bStalled || Now >= NextTimeQuestionAt)
+    {
+        NextTimeQuestionAt = Now + (State.GetClock().Num() < ClockSettledAnswers ? 0.15 : 1.0);
+        ServerAskTime(Now);
+    }
+}
+
+void AHouseController::ServerAskTime_Implementation(const double Sent)
+{
+    ClientTellTime(Sent, GetWorld()->GetTimeSeconds());
+}
+
+void AHouseController::ClientTellTime_Implementation(const double Sent, const double ServerTime)
+{
+    if (AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>(); State && !HasAuthority())
+    {
+        State->GetClock().AddAnswer(Sent, GetWorld()->GetRealTimeSeconds(), GetWorld()->GetTimeSeconds(), ServerTime);
+    }
+}
+
+bool AHouseController::IsStageReady(const AHouseGameState& State) const
+{
+    const UHouseIntroCutsceneDirector* Intro = UHouseIntroCutsceneDirector::Get(GetWorld());
+    if (!State.GetClock().IsSet() || !PlayerState || !Intro || !Intro->GetStage())
+    {
+        return false;
+    }
+    for (const FHousePlayerSummary& Each : State.Round.RosterSummary)
+    {
+        const TObjectPtr<APlayerState>* Member = State.PlayerArray.FindByPredicate([&Each](const APlayerState* Who) { return Who && Who->GetPlayerId() == Each.PlayerId; });
+        if (Each.Role == EHouseRole::Hider && Member && !(*Member)->GetPawn())
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+void AHouseController::ServerReportClientStageReady_Implementation(const int32 RoundNumber)
+{
+    if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>()) { Mode->NotifyStageReady(*this, RoundNumber); }
 }
 
 void AHouseController::PlayerTick(float DeltaSeconds)
@@ -133,10 +510,19 @@ void AHouseController::PlayerTick(float DeltaSeconds)
     {
         return;
     }
-    const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
+    AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
     if (!State)
     {
         return;
+    }
+    if (!HasAuthority())
+    {
+        UpdateServerClock(*State);
+        if (State->Round.bStageHeld && StageReportedFor != State->Round.RoundNumber && IsStageReady(*State))
+        {
+            StageReportedFor = State->Round.RoundNumber;
+            ServerReportClientStageReady(StageReportedFor);
+        }
     }
     if ((!GlanceCamera || !SpectatorCamera || !BlackoutCamera || !LobbyCameraAnchor) &&
         GetWorld()->GetRealTimeSeconds() >= NextCameraSearch)
@@ -163,21 +549,30 @@ void AHouseController::PlayerTick(float DeltaSeconds)
         }
     }
 
-    AActor* Target = GetPawn();
-    bool bExitingPeek = false;
-    const bool bResultsPhase = (State->Round.Phase == EHousePhase::Results);
-    if (bResultsPhase)
+    const AHousePlayerState* Me = GetPlayerState<AHousePlayerState>();
+    if (Me && (Me->AutoPilotAt > 0.0 || Me->bAutoPilot))
     {
-        if (ResultsPhaseEnteredRealTime < 0.0)
-        {
-            ResultsPhaseEnteredRealTime = GetWorld()->GetRealTimeSeconds();
-        }
-    }
-    else
-    {
-        ResultsPhaseEnteredRealTime = -1.0;
+        // The menus take the keys for themselves, and somebody in a menu is not away.
+        const AHouseHUD* Hud = GetHUD<AHouseHUD>();
+        if (Hud && Hud->IsPauseOpen() && FPlatformTime::Seconds() - FHouseInputDevice::Get().GetLastUsedAt() < 0.25) { WakeUp(); }
     }
 
+    AActor* Target = GetBody();
+    bool bExitingPeek = false;
+    const bool bResultsPhase = (State->Round.Phase == EHousePhase::Results);
+    if (IsInCutscene())
+    {
+        bTalkedOverCutscene |= HouseKeys::IsDown(*this, EHouseAction::Talk);
+    }
+    else if (bTalkedOverCutscene)
+    {
+        bTalkedOverCutscene = false;
+        // After the intro a kid carries on in their own voice. Without a body there is nobody to take the microphone.
+        if (!Target) { StopVoice(); }
+    }
+    UHouseIntroCutsceneDirector* Intro = UHouseIntroCutsceneDirector::Get(GetWorld());
+
+    if (AActor* Followed = SpectatorCam->Update(DeltaSeconds)) { Target = Followed; }
     const AHouseHider* HiderPawn = Cast<AHouseHider>(Target);
     if (!bResultsPhase && HiderPawn && HiderPawn->IsHiding() && IsValid(HiderPawn->HideSpot))
     {
@@ -196,18 +591,19 @@ void AHouseController::PlayerTick(float DeltaSeconds)
             bWasPeeking = false;
             ActivePeekSpot.Reset();
         }
-        if (bResultsPhase && (GetWorld()->GetRealTimeSeconds() - ResultsPhaseEnteredRealTime) >= HouseRoundEndTiming::ClimaxTotalSeconds)
+        if (AActor* Cutscene = bResultsPhase ? UHouseVictoryCutsceneDirector::GetCamera(GetWorld()) : Intro ? Intro->GetCamera() : nullptr)
         {
-            UpdateVictoryCamera(DeltaSeconds, State->Round.bMomWon);
-            if (VictoryCamera)
-            {
-                Target = VictoryCamera.Get();
-            }
+            Target = Cutscene;
         }
-        else if (!Target)
+        else if (!Target && State->Round.Phase == EHousePhase::IntroCutscene)
         {
-            const AHousePlayerState* RoleState = GetPlayerState<AHousePlayerState>();
-            const bool bMom = RoleState && RoleState->HouseRole == EHouseRole::Seeker;
+            // The body is still on its way over the network: hold the last shot, if there is one.
+            Target = Intro ? Intro->GetStage() : nullptr;
+            if (!Target) { Target = BlackoutCamera; }
+        }
+        else if (!Target && !bResultsPhase)
+        {
+            const bool bMom = Me && Me->HouseRole == EHouseRole::Seeker;
             if (State->Round.Phase == EHousePhase::Lobby)
             {
                 UpdateLobbyCamera(DeltaSeconds);
@@ -217,7 +613,8 @@ void AHouseController::PlayerTick(float DeltaSeconds)
             {
                 Target = GlanceCamera;
             }
-            else if (State->Round.Phase == EHousePhase::Glance || State->Round.Phase == EHousePhase::Chaos)
+            else if (UHouseSpectatorCamComponent::GetKind(Me) != EHouseSpectator::Waiting &&
+                (State->Round.Phase == EHousePhase::Glance || State->Round.Phase == EHousePhase::Chaos))
             {
                 Target = BlackoutCamera;
             }
@@ -235,9 +632,9 @@ void AHouseController::PlayerTick(float DeltaSeconds)
         {
             SetViewTargetWithBlend(Target, 0.7f, VTBlend_Cubic);
         }
-        else if (Target == VictoryCamera)
+        else if (Intro && GetViewTarget() && GetViewTarget() == Intro->GetStage())
         {
-            SetViewTargetWithBlend(Target, HouseRoundEndTiming::CameraBlendSeconds, VTBlend_Cubic);
+            SetViewTargetWithBlend(Target, HouseIntro::BlendSeconds, VTBlend_Cubic);
         }
         else if (Target == PeekCamera)
         {
@@ -252,6 +649,29 @@ void AHouseController::PlayerTick(float DeltaSeconds)
             SetViewTarget(Target);
         }
     }
+    LiftLid(GlanceCamera && RequestedViewTarget.Get() == GlanceCamera);
+    if (const bool bFar = Intro && Intro->IsOnPorch() && Intro->GetTime() >= HouseIntro::End && BlackoutCamera; bFar != bOutOfEarshot)
+    {
+        bOutOfEarshot = bFar;
+        if (bFar) { SetAudioListenerOverride(BlackoutCamera->GetRootComponent(), FVector::ZeroVector, FRotator::ZeroRotator); }
+        else { ClearAudioListenerOverride(); }
+    }
+}
+
+void AHouseController::LiftLid(const bool bLift)
+{
+    if (bLidLifted == bLift) { return; }
+    bLidLifted = bLift;
+    for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+    {
+        if (It->ActorHasTag(TEXT("HouseLid"))) { It->SetActorHiddenInGame(bLift); }
+    }
+}
+
+bool AHouseController::IsInCutscene() const
+{
+    const AHouseGameState* State = GetWorld()->GetGameState<AHouseGameState>();
+    return State && (State->Round.Phase == EHousePhase::Results || State->Round.Phase == EHousePhase::IntroCutscene);
 }
 
 void AHouseController::UpdatePeekCamera(float DeltaSeconds, AHouseSpot& Spot)
@@ -325,6 +745,11 @@ void AHouseController::UpdateLobbyCamera(float DeltaSeconds)
     {
     case EHouseLobbyView::Browser: TargetOffset = FVector(29, -26, 4); TargetYaw = -.45f; break;
     case EHouseLobbyView::Connected: TargetOffset = FVector(47, 18, 0); TargetYaw = .35f; break;
+    case EHouseLobbyView::Match:
+    case EHouseLobbyView::Rules:
+    case EHouseLobbyView::Invite:
+    case EHouseLobbyView::Clips:
+    case EHouseLobbyView::Guide:
     case EHouseLobbyView::Options: TargetOffset = FVector(77, -16, 7); TargetYaw = -.70f; break;
     default: break;
     }
@@ -364,7 +789,6 @@ void AHouseController::UpdateLobbyCamera(float DeltaSeconds)
         AppliedLobbyCameraAnchor = LobbyCameraAnchor;
         UCameraComponent* Camera = LobbyCamera->GetCameraComponent();
         const UCameraComponent* Anchor = LobbyCameraAnchor ? LobbyCameraAnchor->GetCameraComponent() : nullptr;
-        Camera->SetFieldOfView(Anchor ? Anchor->FieldOfView : 64.f);
         Camera->bConstrainAspectRatio = false;
         Camera->bOverrideAspectRatioAxisConstraint = true;
         Camera->SetAspectRatioAxisConstraint(AspectRatio_MaintainXFOV);
@@ -381,94 +805,8 @@ void AHouseController::UpdateLobbyCamera(float DeltaSeconds)
             FMath::Max(100.f, AnchorFocus - static_cast<float>(LobbyCameraOffset.X));
     }
 
+    LobbyCamera->GetCameraComponent()->SetFieldOfView(HouseCutscene::Widen(*World, LobbyCameraAnchor ? LobbyCameraAnchor->GetCameraComponent()->FieldOfView : 64.f));
     LobbyCamera->SetActorLocationAndRotation(CamLoc, CamRot);
-}
-
-void AHouseController::UpdateVictoryCamera(float DeltaSeconds, bool bMomWon)
-{
-    UWorld* World = GetWorld();
-    if (!World)
-    {
-        return;
-    }
-
-    const double Time = World->GetRealTimeSeconds();
-    FVector CamLoc;
-    FRotator CamRot;
-    float TargetFov = 55.f;
-    float FocalDist = 420.f;
-
-    if (bMomWon)
-    {
-        const AHouseCage* Cage = AHouseCage::FindAny(World);
-        const FTransform Anchor = Cage ? Cage->GetActorTransform() : FTransform(FVector(-1050.0, 320.0, 0.0));
-        const FVector BasePos = Anchor.TransformPosition(FVector(490.0, 230.0, 134.0));
-        const FVector LookTarget = Anchor.TransformPosition(FVector(100.0, 90.0, 118.0));
-        const FRotator Aim = (LookTarget - BasePos).Rotation();
-        CamLoc = BasePos + Aim.RotateVector(FVector(
-            FMath::Sin(Time * 0.42) * 5.0,
-            FMath::Cos(Time * 0.36) * 8.0,
-            FMath::Sin(Time * 0.51) * 3.5));
-        CamRot = (LookTarget - CamLoc).Rotation() + FRotator(FMath::Sin(Time * 0.38) * 0.25, FMath::Cos(Time * 0.31) * 0.30, 0.0);
-        TargetFov = 60.f;
-        FocalDist = static_cast<float>(FVector::Distance(CamLoc, Anchor.TransformPosition(FVector(235.0, 25.0, 115.0))));
-    }
-    else
-    {
-        // Framed for AHouseHUD::UpdateVictoryDiorama, so it does not follow the lobby camera.
-        const FVector BaseLoc(-465.0, -1070.0, 249.0);
-        const FRotator BaseRot = (FVector(-576.0, 750.0, 65.0) - BaseLoc).Rotation();
-        const FVector CloserPos = BaseLoc + BaseRot.RotateVector(FVector(240.0, -35.0, -35.0));
-        const FVector LookTarget(-720.0, 560.0, 122.0);
-        CamLoc = CloserPos + BaseRot.RotateVector(FVector(
-            FMath::Cos(Time * 0.38) * 6.0,
-            FMath::Sin(Time * 0.33) * 10.0,
-            FMath::Sin(Time * 0.44) * 4.0));
-        CamRot = (LookTarget - CamLoc).Rotation() + FRotator(FMath::Sin(Time * 0.35) * 0.28, FMath::Cos(Time * 0.29) * 0.34, 0.0);
-        TargetFov = 58.f;
-        FocalDist = static_cast<float>(FVector::Distance(CamLoc, FVector(-990.0, 510.0, 125.0)));
-    }
-
-    bool bNewCamera = false;
-    if (!VictoryCamera)
-    {
-        FActorSpawnParameters Params;
-        Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-        Params.ObjectFlags |= RF_Transient;
-        Params.Owner = this;
-        VictoryCamera = World->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), CamLoc, CamRot, Params);
-        bNewCamera = VictoryCamera != nullptr;
-    }
-    if (!VictoryCamera)
-    {
-        return;
-    }
-
-    if (bNewCamera || AppliedVictoryCameraAnchor.Get() != LobbyCameraAnchor)
-    {
-        AppliedVictoryCameraAnchor = LobbyCameraAnchor;
-        UCameraComponent* Camera = VictoryCamera->GetCameraComponent();
-        Camera->bConstrainAspectRatio = false;
-        Camera->bOverrideAspectRatioAxisConstraint = true;
-        Camera->SetAspectRatioAxisConstraint(AspectRatio_MaintainXFOV);
-        if (LobbyCameraAnchor && LobbyCameraAnchor->GetCameraComponent())
-        {
-            Camera->PostProcessSettings = LobbyCameraAnchor->GetCameraComponent()->PostProcessSettings;
-            Camera->PostProcessBlendWeight = LobbyCameraAnchor->GetCameraComponent()->PostProcessBlendWeight;
-        }
-    }
-
-    if (UCameraComponent* Camera = VictoryCamera->GetCameraComponent())
-    {
-        Camera->SetFieldOfView(TargetFov);
-        Camera->PostProcessBlendWeight = 1.0f;
-        Camera->PostProcessSettings.bOverride_DepthOfFieldFstop = true;
-        Camera->PostProcessSettings.DepthOfFieldFstop = 2.0f;
-        Camera->PostProcessSettings.bOverride_DepthOfFieldFocalDistance = true;
-        Camera->PostProcessSettings.DepthOfFieldFocalDistance = FMath::Max(120.f, FocalDist);
-    }
-
-    VictoryCamera->SetActorLocationAndRotation(CamLoc, CamRot);
 }
 
 void AHouseController::LobbyStartRound()
@@ -480,6 +818,8 @@ void AHouseController::LobbyAssignMom(int32 TargetPlayerId)
 {
     ServerAssignMom(TargetPlayerId);
 }
+
+void AHouseController::LobbySetReady(const bool bReady) { ServerSetReady(bReady); }
 
 void AHouseController::LobbyHost()
 {
@@ -538,7 +878,20 @@ void AHouseController::LobbySelect(int32 Index)
 
 void AHouseController::LobbyQuit()
 {
+    if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
+    {
+        Instance->QuitToDesktop();
+        return;
+    }
     UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+}
+
+void AHouseController::ClientNotifyHostClosingSession_Implementation()
+{
+    if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
+    {
+        Instance->HostClosedSession();
+    }
 }
 
 void AHouseController::ResultsPlayAgain()
@@ -546,7 +899,7 @@ void AHouseController::ResultsPlayAgain()
     ServerPlayAgain();
 }
 
-void AHouseController::ResultsReturnToLobby()
+void AHouseController::ReturnPartyToLobby()
 {
     ServerReturnToLobby();
 }
@@ -574,6 +927,17 @@ void AHouseController::ServerAssignMom_Implementation(int32 TargetPlayerId)
     if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
     {
         Mode->RequestSetMom(this, TargetPlayerId);
+    }
+}
+
+void AHouseController::ServerSetReady_Implementation(const bool bReady)
+{
+    const AHouseGameState* Game = GetWorld()->GetGameState<AHouseGameState>();
+    AHousePlayerState* Me = GetPlayerState<AHousePlayerState>();
+    if (Me && Game && Game->Round.Phase == EHousePhase::Lobby)
+    {
+        Me->bReady = bReady;
+        Me->ForceNetUpdate();
     }
 }
 
@@ -609,18 +973,78 @@ void AHouseController::ServerToggleAutoReturn_Implementation()
     }
 }
 
-void AHouseController::RequestStartRescue()
+void AHouseController::RequestInteract(AActor* Target)
+{
+    AHouseCharacter* Body = Cast<AHouseCharacter>(GetPawn());
+    if (!IsLocalController() || !Body || (Target && GetPendingInteract() == Target))
+    {
+        return;
+    }
+    if (!HasAuthority() && Target)
+    {
+        PendingInteract = Target;
+        PendingInteractAt = GetWorld()->GetTimeSeconds();
+        Body->PredictInteract(*Target);
+    }
+    ServerRequestInteract(Target, HouseMischief::ServerNow(GetWorld()));
+}
+
+AActor* AHouseController::GetPendingInteract() const
+{
+    constexpr double AnswerSeconds = 0.6;
+    return GetWorld()->GetTimeSeconds() - PendingInteractAt < AnswerSeconds ? PendingInteract.Get() : nullptr;
+}
+
+void AHouseController::ServerRequestInteract_Implementation(AActor* Target, const double PressedAt)
+{
+    UHouseMomGuard::NoteInput(this);
+    AHouseCharacter* Body = Cast<AHouseCharacter>(GetPawn());
+    const double Now = HouseMischief::ServerNow(GetWorld());
+    const double Grace = Body ? Body->GetGraceSeconds() : 0.0;
+    if (!Body || !Body->HandleInteractRequest(Target, FMath::Clamp(PressedAt, Now - Grace, Now)))
+    {
+        ClientRejectInteract(Target);
+    }
+}
+
+void AHouseController::ClientRejectInteract_Implementation(AActor* Target)
+{
+    if (HasAuthority() || !PendingInteract.IsValid() || PendingInteract.Get() != Target)
+    {
+        return;
+    }
+    PendingInteract.Reset();
+    if (AHouseCharacter* Body = Cast<AHouseCharacter>(GetPawn()))
+    {
+        Body->RollBackInteract();
+    }
+}
+
+void AHouseController::ReleaseInteract()
 {
     if (IsLocalController())
     {
-        ServerRequestStartRescue();
+        if (Cast<AHouseHeldPickup>(PendingInteract.Get())) { ForgetPendingInteract(); }
+        ServerReleaseInteract();
     }
+}
+
+void AHouseController::ServerReleaseInteract_Implementation()
+{
+    if (const AHouseHider* Kid = Cast<AHouseHider>(GetPawn())) { AHouseHeldPickup::LetGo(*Kid); }
+}
+
+void AHouseController::RequestStartRescue()
+{
+    if (const AHouseHider* Kid = Cast<AHouseHider>(GetPawn())) { RequestInteract(AHouseCage::FindReachable(*Kid)); }
 }
 
 void AHouseController::SubmitRescueInput(uint8 Note)
 {
     if (IsLocalController())
     {
+        const AHouseHider* Kid = Cast<AHouseHider>(GetPawn());
+        if (AHouseCage* Cage = Kid ? AHouseCage::FindActiveFor(*Kid) : nullptr) { Cage->PredictNote(*Kid, Note); }
         ServerSubmitRescueInput(Note);
     }
 }
@@ -630,17 +1054,6 @@ void AHouseController::CancelRescue()
     if (IsLocalController())
     {
         ServerCancelRescue();
-    }
-}
-
-void AHouseController::ServerRequestStartRescue_Implementation()
-{
-    if (AHouseHider* Kid = Cast<AHouseHider>(GetPawn()))
-    {
-        if (AHouseCage* Cage = AHouseCage::FindReachable(*Kid))
-        {
-            Cage->StartPuzzle(*Kid);
-        }
     }
 }
 
@@ -671,50 +1084,59 @@ void AHouseController::ServerCancelRescue_Implementation()
     }
 }
 
-void AHouseController::RequestHideInteract(AHouseSpot* Spot)
-{
-    if (IsLocalController())
-    {
-        ServerRequestHideInteract(Spot);
-    }
-}
-
-void AHouseController::RequestMomCheckSpot(AHouseSpot* Spot)
-{
-    if (IsLocalController())
-    {
-        ServerRequestMomCheckSpot(Spot);
-    }
-}
-
-void AHouseController::ServerRequestHideInteract_Implementation(AHouseSpot* Spot)
-{
-    if (AHouseHider* Kid = Cast<AHouseHider>(GetPawn()))
-    {
-        Kid->HandleHideInteractRequest(Spot);
-    }
-}
-
-void AHouseController::ServerRequestMomCheckSpot_Implementation(AHouseSpot* Spot)
-{
-    if (AHouseSeeker* Mom = Cast<AHouseSeeker>(GetPawn()))
-    {
-        Mom->HandleCheckSpotRequest(Spot);
-    }
-}
-
 void AHouseController::ServerSetVoiceTalking_Implementation(bool bTalking)
 {
-    if (AHouseHider* Kid = Cast<AHouseHider>(GetPawn()))
+    if (AHouseCharacter* Body = Cast<AHouseCharacter>(GetPawn()))
     {
-        Kid->SetVoiceTransmitting(bTalking);
+        Body->SetVoiceTransmitting(bTalking);
+    }
+}
+
+// The pieces are wiped as soon as they are put together, so these hand over the received copy itself.
+void AHouseController::ServerSendVoiceClip_Implementation(const FHouseClipChunk& Chunk)
+{
+    // What was still on its way from somebody sent home would undo the wipe.
+    if (bSentHome) { return; }
+    if (UHouseVoiceClips* Clips = UHouseVoiceClips::Get(GetWorld())) { Clips->ServerReceive(*this, const_cast<FHouseClipChunk&>(Chunk)); }
+}
+
+void AHouseController::ClientSendVoiceClip_Implementation(const FHouseClipChunk& Chunk)
+{
+    if (UHouseVoiceClips* Clips = UHouseVoiceClips::Get(GetWorld())) { Clips->ClientReceive(const_cast<FHouseClipChunk&>(Chunk)); }
+}
+
+void AHouseController::ServerClearVoiceClip_Implementation(const EHouseVoiceEvent Slot)
+{
+    if (UHouseVoiceClips* Clips = UHouseVoiceClips::Get(GetWorld())) { Clips->ServerClear(*this, Slot); }
+}
+
+void AHouseController::ClientClearVoiceClip_Implementation(const int32 PlayerId, const EHouseVoiceEvent Slot)
+{
+    if (UHouseVoiceClips* Clips = UHouseVoiceClips::Get(GetWorld())) { Clips->ClientClear(PlayerId, Slot); }
+}
+
+void AHouseController::ClientVoiceClipRefused_Implementation(const EHouseVoiceEvent Slot)
+{
+    if (UHouseVoiceClips* Clips = UHouseVoiceClips::Get(GetWorld())) { Clips->ClientRefused(Slot); }
+}
+
+void AHouseController::ClientUnlockAchievement_Implementation(const uint8 Achievement)
+{
+    UHouseAchievementSubsystem* Achievements = UHouseAchievementSubsystem::Get(this);
+    if (Achievements && Achievement < HouseAchievements::Count)
+    {
+        Achievements->Unlock(static_cast<EHouseAchievement>(Achievement));
     }
 }
 
 void AHouseController::StartVoice()
 {
-    if (GetPawn())
+    // The microphone records one thing at a time.
+    const UHouseVoiceClips* Clips = UHouseVoiceClips::Get(GetWorld());
+    // In a cutscene the voice comes from the player's double.
+    if ((GetPawn() || IsInCutscene()) && !(Clips && Clips->IsRecording()))
     {
+        bTalkedOverCutscene = IsInCutscene();
         StartTalking();
         ServerSetVoiceTalking(true);
     }
@@ -722,6 +1144,7 @@ void AHouseController::StartVoice()
 
 void AHouseController::StopVoice()
 {
+    bTalkedOverCutscene = false;
     StopTalking();
     if (GetPawn())
     {

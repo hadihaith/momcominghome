@@ -5,8 +5,6 @@
 #include "Widgets/SCompoundWidget.h"
 
 class AHouseHUD;
-class SBorder;
-struct FSlateRoundedBoxBrush;
 
 class SHouseLullabyLockWidget : public SCompoundWidget
 {
@@ -18,27 +16,35 @@ public:
     void Construct(const FArguments& InArgs);
     virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
 
+    /** From the bottom of the screen to the top of whatever is showing. */
+    float GetBottomUsed() const { return Mode == EDisplayMode::Solver ? 296.f : Mode == EDisplayMode::Detained ? 104.f : 0.f; }
+
 private:
     enum class EDisplayMode : uint8
     {
         Hidden,
-        Prompt,
         Solver,
-        Detained,
-        Grace
+        Detained
     };
+
+    /** Everything the status line depends on. */
+    struct FStatusKey
+    {
+        EDisplayMode Mode = EDisplayMode::Hidden;
+        EPlaypenLockState State = EPlaypenLockState::Idle;
+        int32 Countdown = 0;
+
+        bool operator==(const FStatusKey&) const = default;
+    };
+    void UpdateStatusLine();
 
     TWeakObjectPtr<AHouseHUD> OwnerHUD;
     EDisplayMode Mode = EDisplayMode::Hidden;
     FHouseLockVisual Visual;
     TArray<uint8> Sequence;
-    int32 PrisonerCount = 0;
-    FString RescuerName;
-    float GraceRemaining = 0.f;
+    FStatusKey StatusKey;
+    FText StatusLine;
     bool bKeyOneDown = false;
     bool bKeyTwoDown = false;
     bool bKeyThreeDown = false;
-    bool bKeyEDown = false;
-    bool bKeyEscDown = false;
-    bool bKeyVDown = false;
 };

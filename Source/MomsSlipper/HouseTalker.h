@@ -25,7 +25,7 @@ public:
      * Voice packets already carry the speaker's microphone amplitude, so this costs no extra bandwidth.
      * Call once per frame.
      */
-    float UpdateLevel(const APawn& Speaker);
+    float UpdateLevel(const APlayerState* Speaker, bool bLocal);
 
     virtual void OnTalkingBegin(UAudioComponent* AudioComponent) override;
     virtual void OnTalkingEnd() override;
@@ -37,7 +37,7 @@ public:
 
 private:
     void ApplySpace(UAudioComponent* Audio);
-    float ReadAmplitude(const APawn& Speaker, double Now);
+    float ReadAmplitude(const APlayerState* Speaker, bool bLocal, double Now);
 
     UPROPERTY(Transient)
     TObjectPtr<USoundEffectSourcePresetChain> VoiceChain;

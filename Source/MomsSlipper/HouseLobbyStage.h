@@ -1,7 +1,6 @@
 #pragma once
 
-#include "Animation/AnimInstance.h"
-#include "HouseMischief.h"
+#include "HouseStageBase.h"
 #include "HouseStageShow.h"
 #include "HouseLobbyStage.generated.h"
 
@@ -9,43 +8,7 @@ class AHouseHider;
 class AHouseSeeker;
 class APlayerState;
 class UAnimSequence;
-class USkeletalMesh;
 class USoundBase;
-
-/** Crossfades from one sequence to the next, so the cast never snaps between acts. */
-UCLASS(Transient, NotBlueprintable)
-class UHouseStageAnim : public UAnimInstance
-{
-    GENERATED_BODY()
-
-public:
-    struct FTrack
-    {
-        TWeakObjectPtr<UAnimSequence> Anim;
-        double Time = 0.0;
-        bool bLoop = true;
-    };
-
-    void Play(UAnimSequence* Anim, bool bLoop, float BlendSeconds = 0.16f, double StartTime = 0.0);
-    /** Locks the current sequence to an outside clock. */
-    void SetTime(const double Time) { To.Time = Time; }
-    UAnimSequence* GetPlaying() const { return To.Anim.Get(); }
-    double GetTime() const { return To.Time; }
-    /** A one-shot has reached its last frame. */
-    bool IsFinished() const;
-
-    virtual void NativeUpdateAnimation(float DeltaSeconds) override;
-
-protected:
-    virtual FAnimInstanceProxy* CreateAnimInstanceProxy() override;
-
-private:
-    friend struct FHouseStageAnimProxy;
-    FTrack From;
-    FTrack To;
-    float Blend = 1.f;
-    float BlendRate = 0.f;
-};
 
 /**
  * The living room behind the menus, on this machine only. The title plays a looping cartoon: Mom waits for the kids to
@@ -53,7 +16,7 @@ private:
  * in the house instead, in their own colours, acting out the emote keys. AHouseHUD opens it and destroys it.
  */
 UCLASS(NotBlueprintable)
-class AHouseLobbyStage : public AHouseMischiefActor
+class AHouseLobbyStage : public AHouseStageBase
 {
     GENERATED_BODY()
 
@@ -123,17 +86,6 @@ private:
         bool bStartled = false;
     };
 
-    /** One puff of gas or scrap of confetti from a pool. */
-    struct FBit
-    {
-        TWeakObjectPtr<UStaticMeshComponent> Part;
-        FVector Velocity = FVector::ZeroVector;
-        FVector Size = FVector::OneVector;
-        FRotator Spin = FRotator::ZeroRotator;
-        float Age = 0.f;
-        float Life = 0.f;
-    };
-
     FMember& AddMember(bool bMom, int32 Color, const FVector& Place, UAnimSequence* Idle);
     void RemoveMember(int32 Index);
     void PlaceMember(FMember& Member) const;
@@ -147,37 +99,13 @@ private:
     void UpdateCupboard(float DeltaSeconds);
     void UpdateSlipper();
     void UpdateShade(float DeltaSeconds);
-    void UpdateBits(float DeltaSeconds);
 
     void BuildProps();
     void BuildCupboard();
-    void BuildSlipper();
     void BuildShade();
     void BuildLights();
-    USceneComponent* AddMark(USceneComponent& Parent, const FVector& Place, const FRotator& Rotation = FRotator::ZeroRotator, float Size = 1.f);
-    void Puff(const FVector& From, const FVector& Along, const FLinearColor& Color, float Scale);
-    void Confetti(const FVector& From, int32 Count, float Power);
-    void PlayCue(USoundBase* Sound, float Volume, float Pitch = 1.f) const;
     /** A spot at Height above the floor that the lobby camera sees at Across (0 left, 1 right) and Depth. */
     FVector OnScreen(float Across, float Depth, float Height) const;
-
-    UPROPERTY()
-    TObjectPtr<const AHouseSeeker> MomRole;
-
-    UPROPERTY()
-    TObjectPtr<const AHouseHider> KidRole;
-
-    UPROPERTY()
-    TObjectPtr<USkeletalMesh> MomMesh;
-
-    UPROPERTY()
-    TObjectPtr<USkeletalMesh> KidMesh;
-
-    UPROPERTY()
-    TObjectPtr<UAnimSequence> IdleAnim;
-
-    UPROPERTY()
-    TObjectPtr<UAnimSequence> MomWaitAnim;
 
     UPROPERTY()
     TObjectPtr<UAnimSequence> PeekAnim;
@@ -219,14 +147,9 @@ private:
     TObjectPtr<USceneComponent> Eyes;
 
     UPROPERTY(Transient)
-    TObjectPtr<USceneComponent> Slipper;
-
-    UPROPERTY(Transient)
     TObjectPtr<USceneComponent> Shade;
 
     TArray<FMember> Troupe;
-    TArray<FBit> Puffs;
-    TArray<FBit> Scraps;
     FTransform View;
     float ViewWidth = 1.4f;
     /** Seconds into the loop, and seconds since the stage opened. */
@@ -242,8 +165,6 @@ private:
     int32 TossIndex = INDEX_NONE;
     int32 PeekIndex = INDEX_NONE;
     int32 DoorIndex = INDEX_NONE;
-    int32 NextPuff = 0;
-    int32 NextScrap = 0;
     bool bDoorGagDone = true;
     bool bLamp = false;
     bool bParty = false;

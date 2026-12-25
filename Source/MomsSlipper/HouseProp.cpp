@@ -6,18 +6,38 @@
 #include "Sound/SoundBase.h"
 #include "UObject/ConstructorHelpers.h"
 
+FString HouseProps::WithArticle(const FString& PropName)
+{
+    FString Name = PropName.ToLower();
+    for (const TCHAR* Owner : {TEXT("the "), TEXT("mom's "), TEXT("kid's ")})
+    {
+        Name.RemoveFromStart(Owner);
+    }
+    if (Name.IsEmpty())
+    {
+        return TEXT("furniture");
+    }
+    int32 Vowel = INDEX_NONE;
+    const bool bVowel = FStringView(TEXT("aeiou")).FindChar(Name[0], Vowel);
+    return (bVowel ? TEXT("an ") : TEXT("a ")) + Name;
+}
+
 AHouseProp::AHouseProp()
 {
     PrimaryActorTick.bCanEverTick = true;
     PrimaryActorTick.bStartWithTickEnabled = false;
     bReplicates = true;
     SetReplicateMovement(true);
+    // By default this rounds to 1 cm and 1.4 degrees, enough for a player brushing past to be put back by the server.
+    GetReplicatedMovement_Mutable().LocationQuantizationLevel = EVectorQuantization::RoundTwoDecimals;
+    GetReplicatedMovement_Mutable().RotationQuantizationLevel = ERotatorQuantization::ShortComponents;
     SetNetDormancy(DORM_DormantAll);
     SetNetUpdateFrequency(15.f);
     SetMinNetUpdateFrequency(2.f);
     Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Furniture"));
     SetRootComponent(Mesh);
     Mesh->SetCollisionProfileName(TEXT("PhysicsActor"));
+    Mesh->SetCanEverAffectNavigation(false);
     Mesh->SetLinearDamping(0.35f);
     Mesh->SetAngularDamping(0.6f);
 
@@ -43,17 +63,23 @@ void AHouseProp::EndPlay(EEndPlayReason::Type Reason)
     Super::EndPlay(Reason);
 }
 
+void AHouseProp::StartTumbling()
+{
+    bSabotaged = true;
+    PhysicsActiveSeconds = 0.f;
+    // Awake for the whole flight. A dormant prop stops sending its movement, and each client would land it somewhere else.
+    SetNetDormancy(DORM_Awake);
+    SetActorTickEnabled(true);
+    Mesh->SetSimulatePhysics(true);
+}
+
 bool AHouseProp::Sabotage(const FVector& Direction)
 {
     if (!HasAuthority() || bSabotaged)
     {
         return false;
     }
-    bSabotaged = true;
-    FlushNetDormancy();
-    PhysicsActiveSeconds = 0.f;
-    SetActorTickEnabled(true);
-    Mesh->SetSimulatePhysics(true);
+    StartTumbling();
     Mesh->AddImpulse(Direction * 420.f + FVector(0, 0, 260), NAME_None, true);
     Mesh->AddAngularImpulseInDegrees(FVector(280, 380, 220), NAME_None, true);
     MulticastPlayYeetSound();
@@ -67,11 +93,7 @@ bool AHouseProp::ApplySlipperImpact(const FVector& Impulse, const FVector& Impac
     {
         return false;
     }
-    FlushNetDormancy();
-    bSabotaged = true;
-    PhysicsActiveSeconds = 0.f;
-    SetActorTickEnabled(true);
-    Mesh->SetSimulatePhysics(true);
+    StartTumbling();
     Mesh->WakeAllRigidBodies();
     Mesh->AddImpulse(Impulse, NAME_None, true);
     Mesh->AddAngularImpulseInDegrees(FVector(240.f, 340.f, 200.f), NAME_None, true);
@@ -97,6 +119,7 @@ void AHouseProp::Tick(float DeltaSeconds)
         Mesh->SetSimulatePhysics(false);
         SetActorTickEnabled(false);
         ForceNetUpdate();
+        SetNetDormancy(DORM_DormantAll);
     }
 }
 
@@ -114,12 +137,13 @@ void AHouseProp::ResetProp()
     {
         return;
     }
-    FlushNetDormancy();
     bSabotaged = false;
     PhysicsActiveSeconds = 0.f;
     SetActorTickEnabled(false);
     Mesh->PutRigidBodyToSleep();
     Mesh->SetSimulatePhysics(false);
     SetActorTransform(CleanTransform, false, nullptr, ETeleportType::TeleportPhysics);
+    SetNetDormancy(DORM_DormantAll);
+    FlushNetDormancy();
     ForceNetUpdate();
 }

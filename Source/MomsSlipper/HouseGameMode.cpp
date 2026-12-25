@@ -1,4 +1,10 @@
 #include "HouseGameMode.h"
+#include "Algo/Rotate.h"
+#include "GameFramework/GameSession.h"
+#include "HouseAIController.h"
+#include "HouseAchievements.h"
+#include "HouseBots.h"
+#include "HouseCutscene.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerStart.h"
@@ -7,14 +13,20 @@
 #include "HouseGameInstance.h"
 #include "HouseGameState.h"
 #include "HouseHider.h"
+#include "HouseHighlightCapture.h"
 #include "HouseHUD.h"
 #include "HouseChaosEvents.h"
+#include "HouseMatchRules.h"
 #include "HouseMischief.h"
+#include "HouseModeration.h"
+#include "HouseMomGuard.h"
 #include "HousePlayerState.h"
 #include "HouseProp.h"
 #include "HouseSeeker.h"
 #include "HouseSlipper.h"
 #include "HouseSpot.h"
+#include "HouseVoiceClips.h"
+#include "HouseTattletale.h"
 #include "Kismet/GameplayStatics.h"
 
 AHouseGameMode::AHouseGameMode()
@@ -29,6 +41,9 @@ AHouseGameMode::AHouseGameMode()
 
     HiderClass = AHouseHider::StaticClass();
     SeekerClass = AHouseSeeker::StaticClass();
+    TattletaleClass = AHouseTattletale::StaticClass();
+    Moderator = CreateDefaultSubobject<UHouseModerator>(TEXT("Moderator"));
+    MomGuard = CreateDefaultSubobject<UHouseMomGuard>(TEXT("MomGuard"));
 }
 
 void AHouseGameMode::EndPlay(const EEndPlayReason::Type Reason)
@@ -69,11 +84,101 @@ void AHouseGameMode::Tick(float DeltaSeconds)
     }
 
     RestoreTimeDilation();
-    if (!bClimaxPawnsDespawned)
+    BeginCutscene();
+}
+
+void AHouseGameMode::BeginCutscene()
+{
+    CleanupGameplayActorsForRoundEnd(true, true);
+    AHouseGameState* State = GetGameState<AHouseGameState>();
+    if (State && State->Round.Phase == EHousePhase::Results)
     {
-        bClimaxPawnsDespawned = true;
-        CleanupGameplayActorsForRoundEnd(true);
+        State->Round.CutsceneStartedAt = State->GetServerWorldTimeSeconds();
+        SetResultsClock(static_cast<float>(HouseVictory::Settle) + ResultsSeconds);
     }
+}
+
+void AHouseGameMode::SetResultsClock(const float Seconds)
+{
+    AHouseGameState* State = GetGameState<AHouseGameState>();
+    if (bAutoReturnPaused)
+    {
+        RemainingAutoReturnSeconds = Seconds;
+    }
+    else
+    {
+        State->Round.PhaseEndServerTime = State->GetServerWorldTimeSeconds() + Seconds;
+        GetWorldTimerManager().SetTimer(PhaseTimer, this, &ThisClass::AdvancePhase, Seconds);
+    }
+    State->ForceNetUpdate();
+}
+
+void AHouseGameMode::RequestSkipCutscene(AHouseController* Requester)
+{
+    const AHouseGameState* State = GetGameState<AHouseGameState>();
+    if (State && Requester && (State->Round.Phase == EHousePhase::IntroCutscene || State->Round.Phase == EHousePhase::Results) &&
+        State->Round.CutsceneStartedAt > 0.0)
+    {
+        SkipVoters.Add(Requester);
+        CountSkipVotes();
+    }
+}
+
+void AHouseGameMode::CountSkipVotes(const AController* Leaving)
+{
+    AHouseGameState* State = GetGameState<AHouseGameState>();
+    const bool bIntro = State->Round.Phase == EHousePhase::IntroCutscene;
+    const double SkipTo = bIntro ? HouseIntro::HandOff : HouseVictory::Settle;
+    const double Now = State->GetServerWorldTimeSeconds();
+    if (State->Round.bCutsceneSkipped || Now - State->Round.CutsceneStartedAt >= SkipTo)
+    {
+        return;
+    }
+    int32 Votes = 0, Watching = 0;
+    bool bHostAsked = false;
+    for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+    {
+        const APlayerController* Player = It->Get();
+        if (!Player || Player == Leaving)
+        {
+            continue;
+        }
+        const bool bAsked = SkipVoters.Contains(Player);
+        ++Watching;
+        Votes += bAsked ? 1 : 0;
+        bHostAsked |= bAsked && Player == Host.Get();
+    }
+    State->Round.SkipVotes = static_cast<uint8>(Votes);
+    if (bHostAsked || Votes >= (bIntro ? HouseIntro::GetVotesNeeded(Watching) : HouseVictory::GetVotesNeeded(Watching)))
+    {
+        State->Round.bCutsceneSkipped = true;
+        State->Round.CutsceneStartedAt = Now - SkipTo;
+        if (bIntro)
+        {
+            GetWorldTimerManager().ClearTimer(StageTimer);
+            State->Round.bStageHeld = false;
+            constexpr double Left = HouseIntro::End - HouseIntro::HandOff;
+            State->Round.PhaseEndServerTime = Now + Left;
+            GetWorldTimerManager().SetTimer(PhaseTimer, this, &ThisClass::AdvancePhase, static_cast<float>(Left));
+        }
+        else
+        {
+            SetResultsClock(ResultsSeconds);
+        }
+    }
+    State->ForceNetUpdate();
+}
+
+void AHouseGameMode::ResetSkipVotes()
+{
+    FHouseRound& Round = GetGameState<AHouseGameState>()->Round;
+    Round.CutsceneStartedAt = 0.0;
+    Round.bStageHeld = false;
+    Round.bCutsceneSkipped = false;
+    Round.SkipVotes = 0;
+    SkipVoters.Reset();
+    StageAwaits.Reset();
+    GetWorldTimerManager().ClearTimer(StageTimer);
 }
 
 void AHouseGameMode::HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer)
@@ -84,9 +189,10 @@ void AHouseGameMode::HandleStartingNewPlayer_Implementation(APlayerController* N
 void AHouseGameMode::PreLogin(const FString& Options, const FString& Address, const FUniqueNetIdRepl& UniqueId, FString& ErrorMessage)
 {
     const UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>();
-    if (Instance && !Instance->CanJoinHostedLobby(Address, Options))
+    const bool bBanned = Instance && Instance->IsBannedFromSession(UniqueId, Address);
+    if (bBanned || (Instance && !Instance->CanJoinHostedLobby(Address, Options)))
     {
-        ErrorMessage = TEXT("This lobby requires a current join code or a Steam invite.");
+        ErrorMessage = bBanned ? HouseBanRefusal : HouseJoinCodeRefusal;
         FGameModeEvents::GameModePreLoginEvent.Broadcast(this, UniqueId, ErrorMessage);
         return;
     }
@@ -104,11 +210,12 @@ void AHouseGameMode::PostLogin(APlayerController* NewPlayer)
         return;
     }
 
-    State->AssignColor();
     const EHousePhase Phase = RoundState->Round.Phase;
-    if (Player->IsLocalController())
+    const bool bHosting = Player->IsLocalController();
+    if (bHosting)
     {
         Host = Player;
+        State->bHost = true;
         if (!SeekerPlayer.IsValid())
         {
             SeekerPlayer = Player;
@@ -117,25 +224,41 @@ void AHouseGameMode::PostLogin(APlayerController* NewPlayer)
     }
     else
     {
-        State->HouseRole = Phase == EHousePhase::Lobby || Phase == EHousePhase::Chaos || Phase == EHousePhase::Hunt
+        State->HouseRole = Phase == EHousePhase::Lobby || Phase == EHousePhase::IntroCutscene || Phase == EHousePhase::Chaos || Phase == EHousePhase::Hunt
             ? EHouseRole::Hider : EHouseRole::Waiting;
         State->bCaught = false;
-        if (State->HouseRole == EHouseRole::Hider && Phase != EHousePhase::Lobby)
-        {
-            SpawnLateJoiner(Player);
-        }
+    }
+    // Not before they count: the bot that goes may have been the last kid still free.
+    MakeRoom(Phase == EHousePhase::Lobby ? HouseBots::FullHouse : HouseBots::MostPlayers);
+    State->AssignColor();
+    if (UHouseVoiceClips* Clips = UHouseVoiceClips::Get(GetWorld())) { Clips->AddListener(*Player); }
+    if (!bHosting && State->HouseRole == EHouseRole::Hider && Phase != EHousePhase::Lobby)
+    {
+        SpawnLateJoiner(Player);
     }
     State->ForceNetUpdate();
     if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
     {
-        Instance->UpdateHostedLobbySlots(RoundState->PlayerArray.Num());
+        Instance->UpdateHostedLobbySlots(HouseBots::CountHumans(GetWorld()));
     }
 }
 
 void AHouseGameMode::Logout(AController* Exiting)
 {
+    MomGuard->NotifyLeaving(Exiting);
+    if (bClosingHouse)
+    {
+        Super::Logout(Exiting);
+        return;
+    }
+    const bool bBot = HouseBots::IsBot(Exiting);
     const AHousePlayerState* ExitState = Exiting ? Exiting->GetPlayerState<AHousePlayerState>() : nullptr;
-    const bool bExitingMom = (Exiting == SeekerPlayer.Get()) || (ExitState && ExitState->HouseRole == EHouseRole::Seeker);
+    const bool bExitingMom = (Exiting == SeekerPlayer.Get()) || (ExitState && ExitState->IsMom());
+    if (ExitState && !bBot)
+    {
+        if (UHouseVoiceClips* Clips = UHouseVoiceClips::Get(GetWorld())) { Clips->Forget(ExitState->GetPlayerId()); }
+        Moderator->NotifyLeaving(*Exiting);
+    }
 
     Super::Logout(Exiting);
     AHouseGameState* State = GetGameState<AHouseGameState>();
@@ -145,24 +268,36 @@ void AHouseGameMode::Logout(AController* Exiting)
     }
     if (UHouseGameInstance* Instance = GetGameInstance<UHouseGameInstance>())
     {
-        const int32 Remaining = State->PlayerArray.Num() - (ExitState && State->PlayerArray.Contains(ExitState) ? 1 : 0);
-        Instance->UpdateHostedLobbySlots(Remaining);
+        Instance->UpdateHostedLobbySlots(HouseBots::CountHumans(GetWorld(), ExitState));
     }
     const EHousePhase Phase = State->Round.Phase;
+    if (const TArray<AHouseAIController*> Bots = GetBots(Exiting); !bBot && !Bots.IsEmpty() && HouseBots::CountHumans(GetWorld(), ExitState) == 0)
+    {
+        // Bots do not play on by themselves.
+        TGuardValue<bool> Closing(bClosingHouse, true);
+        for (AHouseAIController* Bot : Bots) { RemoveBot(*Bot); }
+        SeekerPlayer.Reset();
+        ReturnToLobby(FString(), Exiting);
+        return;
+    }
+    if (StageAwaits.Remove(Exiting) > 0 && StageAwaits.IsEmpty())
+    {
+        OpenStage();
+    }
 
     if (bExitingMom)
     {
         SeekerPlayer.Reset();
         if (Phase == EHousePhase::Lobby)
         {
-            ApplyLobbyRoles(Exiting);
-            if (AHouseController* NewMom = ResolveSeeker(Exiting))
+            ApplyRolePreference(Exiting);
+            if (const AController* NewMom = ResolveSeeker(Exiting))
             {
                 const AHousePlayerState* NewMomState = NewMom->GetPlayerState<AHousePlayerState>();
                 const FString NewMomName = (NewMomState && !NewMomState->GetPlayerName().IsEmpty())
                     ? NewMomState->GetPlayerName()
                     : TEXT("A player");
-                State->Round.Result = FString::Printf(TEXT("Mom left. %s is now Mom!"), *NewMomName);
+                State->Round.Result = TEXT("Mom left. ") + NewMomName + HouseMatch::IsNowMom;
                 State->ForceNetUpdate();
             }
             return;
@@ -170,34 +305,39 @@ void AHouseGameMode::Logout(AController* Exiting)
         if (Phase == EHousePhase::Results)
         {
             ResolveSeeker(Exiting);
+            CountSkipVotes(Exiting);
             return;
         }
-        if (Phase == EHousePhase::Glance || Phase == EHousePhase::Chaos || Phase == EHousePhase::Hunt)
+        if (HouseMatch::IsUnderWay(Phase))
         {
             ReturnToLobby(TEXT("Mom left the house! Pick a new Mom."), Exiting);
             return;
         }
     }
 
-    if (Phase == EHousePhase::Glance || Phase == EHousePhase::Chaos || Phase == EHousePhase::Hunt)
+    if (Phase == EHousePhase::Results || Phase == EHousePhase::IntroCutscene)
     {
+        CountSkipVotes(Exiting);
+    }
+    if (HouseMatch::IsUnderWay(Phase))
+    {
+        if (Phase == EHousePhase::Glance) { AdmitWaiting(); }
         RefreshHiderCount(Exiting);
         if (State->Round.HidersRemaining > 0 || GetWorldTimerManager().IsTimerActive(CageWinTimer))
         {
             return;
         }
-        // Count every kid still connected, caught or not. A round only ends in Mom's favour when
+        // Count every kid still connected: free, caught or turned tattletale. A round only ends in Mom's favour when
         // Mom has actually been hunting and some kid is still around to have lost.
         int32 KidsConnected = 0;
-        for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+        for (const AController* Player : HouseBots::GetPlayers(*GetWorld(), Exiting))
         {
-            const APlayerController* Player = It->Get();
-            const AHousePlayerState* PlayerState = Player && Player != Exiting ? Player->GetPlayerState<AHousePlayerState>() : nullptr;
-            KidsConnected += PlayerState && PlayerState->HouseRole == EHouseRole::Hider ? 1 : 0;
+            const AHousePlayerState* PlayerState = Player->GetPlayerState<AHousePlayerState>();
+            KidsConnected += (PlayerState->HouseRole == EHouseRole::Hider || PlayerState->bTattletale) ? 1 : 0;
         }
         if (Phase == EHousePhase::Hunt && KidsConnected > 0)
         {
-            Finish(TEXT("MOM WINS! Every baby is in the time-out playpen."), true);
+            EndRound(EHouseEnding::AllCaught);
         }
         else
         {
@@ -209,40 +349,186 @@ void AHouseGameMode::Logout(AController* Exiting)
 UClass* AHouseGameMode::GetDefaultPawnClassForController_Implementation(AController* InController)
 {
     const AHousePlayerState* State = InController ? InController->GetPlayerState<AHousePlayerState>() : nullptr;
-    return State && State->HouseRole == EHouseRole::Seeker ? SeekerClass.Get() : HiderClass.Get();
+    if (!State || State->HouseRole != EHouseRole::Seeker)
+    {
+        return HiderClass;
+    }
+    return State->bTattletale ? TattletaleClass.Get() : SeekerClass.Get();
+}
+
+UHouseMatchRules& AHouseGameMode::GetRules()
+{
+    if (!Rules)
+    {
+        Rules = UHouseMatchRules::Create(*this, HouseMatch::GetMode(GetWorld()));
+    }
+    return *Rules;
+}
+
+void AHouseGameMode::RequestSetMatchMode(AHouseController* Requester, const EHouseMatchMode Match)
+{
+    AHouseGameState* State = GetGameState<AHouseGameState>();
+    if (State && Requester && Requester == Host.Get() && static_cast<int32>(Match) < HouseMatch::ModeCount)
+    {
+        State->SetMatchMode(Match);
+    }
+}
+
+void AHouseGameMode::RequestSetHouseRules(AHouseController* Requester, const FHouseRulesConfig& Wanted)
+{
+    AHouseGameState* State = GetGameState<AHouseGameState>();
+    if (State && Requester && Requester == Host.Get())
+    {
+        State->SetHouseRules(Wanted);
+    }
 }
 
 void AHouseGameMode::RequestStart(AHouseController* Requester)
 {
     AHouseGameState* State = GetGameState<AHouseGameState>();
-    if (!Requester || Requester != Host.Get() || State->Round.Phase != EHousePhase::Lobby)
+    if (!State || !Requester || Requester != Host.Get() || State->Round.Phase != EHousePhase::Lobby)
     {
         return;
     }
-    if (GetNumPlayers() < 2)
+    if (HouseBots::GetPlayers(*GetWorld()).Num() < 2)
     {
         State->Round.Result = TEXT("Mom needs at least 1 kid to ground before starting.");
         State->ForceNetUpdate();
         return;
     }
+    StartRound();
+}
 
+void AHouseGameMode::StartRound()
+{
+    AHouseGameState* State = GetGameState<AHouseGameState>();
+    if (State->Roles == EHouseRolePreference::Random)
+    {
+        // Anybody but last round's Mom, as long as that still leaves something to guess.
+        TArray<AController*> Hat(HouseBots::GetPlayers(*GetWorld()));
+        if (Hat.Num() > 2) { Hat.Remove(SeekerPlayer.Get()); }
+        SeekerPlayer = Hat[FMath::RandHelper(Hat.Num())];
+    }
     ApplyLobbyRoles();
     ResetAllPlayerRoundStats();
     State->Round.Result.Reset();
-    State->Round.LastEvent.Reset();
-    State->Round.LastEventUntil = 0;
+    State->ClearNews();
     State->Round.ClimaxBanner.Reset();
+    State->Round.Subtitle.Reset();
+    State->Round.CookiesStolen = State->Round.StolenSnacks = State->Round.TargetSnacks = 0;
     State->Round.Awards.Reset();
-    State->Round.RosterSummary.Reset();
     State->Round.bMomWon = false;
     State->Round.RoundDurationSeconds = 0;
     State->Round.bAutoReturnPaused = false;
     State->Round.bAutoRotateMom = bAutoRotateMom;
     ++State->Round.RoundNumber;
+    if (UHouseHighlightCaptureSubsystem* Fridge = UHouseHighlightCaptureSubsystem::Get(GetWorld())) { Fridge->StartNewRound(); }
     RoundStartedAt = State->GetServerWorldTimeSeconds();
     HuntStartedAt = 0.0;
     RefreshHiderCount();
+    ResetSkipVotes();
+    if (State->Intro != EHouseIntro::Off)
+    {
+        BeginIntro(State->Intro);
+        return;
+    }
+    State->Round.RosterSummary.Reset();
     SetPhase(EHousePhase::Glance, GlanceSeconds);
+}
+
+void AHouseGameMode::BeginIntro(const EHouseIntro Intro)
+{
+    AHouseGameState* State = GetGameState<AHouseGameState>();
+    AdmitWaiting();
+    // The roles and colours travel in the same packet as the phase, so nobody can cast it wrong.
+    State->Round.RosterSummary.Reset();
+    for (const APlayerState* Each : State->PlayerArray)
+    {
+        if (const AHousePlayerState* Member = Cast<AHousePlayerState>(Each)) { State->Round.RosterSummary.Add(Member->Summarize()); }
+    }
+    StageHeldAt = State->GetServerWorldTimeSeconds();
+    State->Round.CutsceneStartedAt = StageHeldAt - HouseIntro::GetStart(Intro);
+    State->Round.bStageHeld = true;
+    SetPhase(EHousePhase::IntroCutscene);
+    SpawnKids();
+    if (State->Round.Phase != EHousePhase::IntroCutscene)
+    {
+        return;
+    }
+    for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+    {
+        if (It->IsValid() && !It->Get()->IsLocalController()) { StageAwaits.Add(It->Get()); }
+    }
+    if (StageAwaits.IsEmpty())
+    {
+        OpenStage();
+    }
+    else
+    {
+        GetWorldTimerManager().SetTimer(StageTimer, this, &ThisClass::OpenStage, HouseIntro::StageWaitSeconds);
+    }
+}
+
+void AHouseGameMode::NotifyStageReady(const AHouseController& Player, const int32 RoundNumber)
+{
+    const FHouseRound& Round = GetGameState<AHouseGameState>()->Round;
+    if (Round.bStageHeld && Round.RoundNumber == RoundNumber && StageAwaits.Remove(&Player) > 0 && StageAwaits.IsEmpty())
+    {
+        OpenStage();
+    }
+}
+
+void AHouseGameMode::OpenStage()
+{
+    AHouseGameState* State = GetGameState<AHouseGameState>();
+    if (!State->Round.bStageHeld)
+    {
+        return;
+    }
+    float Ping = 0.f;
+    for (const APlayerState* Each : State->PlayerArray)
+    {
+        const AController* Player = Each ? Each->GetOwningController() : nullptr;
+        if (Player && !Player->IsLocalController()) { Ping = FMath::Max(Ping, Each->GetPingInMilliseconds()); }
+    }
+    const double Now = State->GetServerWorldTimeSeconds();
+    const double Opens = Now + (Ping > 0.f ? FMath::Clamp(Ping * 0.0005f + 0.05f, 0.05f, 0.25f) : 0.f);
+#if !UE_BUILD_SHIPPING
+    UE_LOG(LogTemp, Display, TEXT("Mom's Coming Home intro opens after %.0f ms, %d machines not ready"), (Now - StageHeldAt) * 1000.0, StageAwaits.Num());
+#endif
+    StageAwaits.Reset();
+    GetWorldTimerManager().ClearTimer(StageTimer);
+    State->Round.bStageHeld = false;
+    State->Round.CutsceneStartedAt = Opens - HouseIntro::GetStart(State->Intro);
+    State->Round.PhaseStartServerTime = Opens;
+    State->Round.PhaseEndServerTime = State->Round.CutsceneStartedAt + HouseIntro::End;
+    GetWorldTimerManager().SetTimer(PhaseTimer, this, &ThisClass::AdvancePhase, static_cast<float>(State->Round.PhaseEndServerTime - Now));
+    State->ForceNetUpdate();
+}
+
+void AHouseGameMode::AdmitWaiting()
+{
+    for (const AController* Player : HouseBots::GetPlayers(*GetWorld()))
+    {
+        AHousePlayerState* PlayerState = Player->GetPlayerState<AHousePlayerState>();
+        if (PlayerState->HouseRole == EHouseRole::Waiting)
+        {
+            PlayerState->HouseRole = EHouseRole::Hider;
+            PlayerState->bCaught = false;
+            PlayerState->ForceNetUpdate();
+        }
+    }
+}
+
+void AHouseGameMode::SpawnKids()
+{
+    AdmitWaiting();
+    SpawnRole(EHouseRole::Hider, TEXT("Kid"));
+    RefreshHiderCount();
+    if (GetGameState<AHouseGameState>()->Round.HidersRemaining == 0)
+    {
+        ReturnToLobby(TEXT("Nobody showed up to do the dishes."));
+    }
 }
 
 void AHouseGameMode::RequestSetMom(AHouseController* Requester, int32 TargetPlayerId)
@@ -253,24 +539,16 @@ void AHouseGameMode::RequestSetMom(AHouseController* Requester, int32 TargetPlay
         return;
     }
 
-    AHouseController* CurrentMom = ResolveSeeker();
+    const AController* CurrentMom = ResolveSeeker();
     if (Requester != Host.Get() && Requester != CurrentMom)
     {
         return;
     }
 
-    AHouseController* Target = nullptr;
-    for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+    AController* Target = nullptr;
+    for (AController* Player : HouseBots::GetPlayers(*GetWorld()))
     {
-        if (AHouseController* Player = Cast<AHouseController>(It->Get()))
-        {
-            const AHousePlayerState* PlayerState = Player->GetPlayerState<AHousePlayerState>();
-            if (PlayerState && PlayerState->GetPlayerId() == TargetPlayerId)
-            {
-                Target = Player;
-                break;
-            }
-        }
+        if (Player->GetPlayerState<AHousePlayerState>()->GetPlayerId() == TargetPlayerId) { Target = Player; }
     }
 
     if (!Target || Target == CurrentMom)
@@ -279,13 +557,14 @@ void AHouseGameMode::RequestSetMom(AHouseController* Requester, int32 TargetPlay
     }
 
     SeekerPlayer = Target;
+    State->Roles = EHouseRolePreference::HandPicked;
     ApplyLobbyRoles();
 
     const AHousePlayerState* TargetState = Target->GetPlayerState<AHousePlayerState>();
     const FString TargetName = (TargetState && !TargetState->GetPlayerName().IsEmpty())
         ? TargetState->GetPlayerName()
         : TEXT("A player");
-    State->Round.Result = FString::Printf(TEXT("%s is now Mom!"), *TargetName);
+    State->Round.Result = TargetName + HouseMatch::IsNowMom;
     State->ForceNetUpdate();
 }
 
@@ -296,17 +575,21 @@ void AHouseGameMode::SetPhase(EHousePhase Phase, float Seconds)
     {
         return;
     }
+    // Whoever is Mom has her back before anything else happens to her.
+    if (Phase != EHousePhase::Hunt) { MomGuard->Stop(); }
     State->Round.Phase = Phase;
-    State->Round.EndsAt = Seconds > 0 ? State->GetServerWorldTimeSeconds() + Seconds : 0;
+    State->Round.PhaseStartServerTime = State->GetServerWorldTimeSeconds();
+    State->Round.PhaseEndServerTime = Seconds > 0 ? State->Round.PhaseStartServerTime + Seconds : 0;
     State->ForceNetUpdate();
     // Every way out of the Hunt comes through here, so this is the one place chaos starts and stops.
     if (Phase == EHousePhase::Hunt) { State->GetChaos()->BeginHunt(); }
     else { State->GetChaos()->EndHunt(); }
-    if (Phase == EHousePhase::Glance || Phase == EHousePhase::Lobby)
+    const bool bOpening = Phase == EHousePhase::IntroCutscene || Phase == EHousePhase::Glance;
+    if (bOpening || Phase == EHousePhase::Lobby)
     {
         RestoreTimeDilation();
     }
-    if (Phase == EHousePhase::Glance)
+    if (bOpening)
     {
         for (TActorIterator<AHouseCage> It(GetWorld()); It; ++It)
         {
@@ -317,6 +600,12 @@ void AHouseGameMode::SetPhase(EHousePhase Phase, float Seconds)
             It->ResetForNewRound();
         }
         HouseMischief::SpawnRound(*GetWorld());
+        Rules = UHouseMatchRules::Create(*this, State->MatchMode);
+        Rules->BeginRound();
+    }
+    else if (Phase == EHousePhase::Hunt)
+    {
+        GetRules().BeginHunt();
     }
     GetWorldTimerManager().ClearTimer(PhaseTimer);
     GetWorldTimerManager().ClearTimer(CageWinTimer);
@@ -331,56 +620,47 @@ void AHouseGameMode::SetPhase(EHousePhase Phase, float Seconds)
 #endif
 }
 
-void AHouseGameMode::PostEvent(const FString& Message, float Duration)
+float AHouseGameMode::GetHuntSeconds() const
 {
-    if (AHouseGameState* State = GetGameState<AHouseGameState>())
-    {
-        State->Round.LastEvent = Message;
-        State->Round.LastEventUntil = State->GetServerWorldTimeSeconds() + Duration;
-        State->ForceNetUpdate();
-    }
+    const FHouseRulesConfig& House = GetGameState<AHouseGameState>()->GetHouseRules();
+    return House.IsChanged(EHouseRule::RoundTime) ? House.RoundSeconds : HuntSeconds;
 }
 
 void AHouseGameMode::AdvancePhase()
 {
     switch (GetGameState<AHouseGameState>()->Round.Phase)
     {
+    case EHousePhase::IntroCutscene:
     case EHousePhase::Glance:
-        SetPhase(EHousePhase::Chaos, ChaosSeconds);
-        for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+        SetPhase(EHousePhase::Chaos, GetRules().GetHeadStart(ChaosSeconds));
+        SpawnKids();
+        if (GetGameState<AHouseGameState>()->Round.Phase == EHousePhase::Chaos)
         {
-            const APlayerController* Player = It->Get();
-            AHousePlayerState* PlayerState = Player ? Player->GetPlayerState<AHousePlayerState>() : nullptr;
-            if (PlayerState && PlayerState->HouseRole == EHouseRole::Waiting)
-            {
-                PlayerState->HouseRole = EHouseRole::Hider;
-                PlayerState->bCaught = false;
-                PlayerState->ForceNetUpdate();
-            }
-        }
-        SpawnRole(EHouseRole::Hider, TEXT("Kid"));
-        RefreshHiderCount();
-        if (GetGameState<AHouseGameState>()->Round.HidersRemaining == 0)
-        {
-            ReturnToLobby(TEXT("Nobody showed up to do the dishes."));
+            for (TActorIterator<AHouseHider> It(GetWorld()); It; ++It) { GetRules().OnKidArrived(**It); }
         }
         break;
     case EHousePhase::Chaos:
         HuntStartedAt = GetGameState<AHouseGameState>()->GetServerWorldTimeSeconds();
-        SetPhase(EHousePhase::Hunt, HuntSeconds);
-        SpawnRole(EHouseRole::Seeker, TEXT("Mom"));
+        SetPhase(EHousePhase::Hunt, GetHuntSeconds());
+        SpawnRole(EHouseRole::Seeker, GetRules().GetMomStart());
         {
-            AHouseController* ActiveMom = ResolveSeeker();
+            const AController* ActiveMom = ResolveSeeker();
             if (!ActiveMom || !ActiveMom->GetPawn())
             {
                 ReturnToLobby(TEXT("Mom got stuck in traffic."));
+            }
+            else if (AHouseCharacter* Mom = Cast<AHouseCharacter>(ActiveMom->GetPawn()))
+            {
+                // A moment later, when every machine knows who she is.
+                FTimerHandle Arrival;
+                GetWorldTimerManager().SetTimer(Arrival, FTimerDelegate::CreateWeakLambda(Mom, [Mom] { Mom->Bark(EHouseVoiceEvent::Mom_Arrives); }), 0.7f, false);
             }
         }
         break;
     case EHousePhase::Hunt:
         if (!GetWorldTimerManager().IsTimerActive(CageWinTimer))
         {
-            Finish(TEXT("KIDS WIN! Mom forgot why she walked into the room."), false);
+            EndRound(EHouseEnding::TimeUp);
         }
         break;
     case EHousePhase::Results:
@@ -391,40 +671,63 @@ void AHouseGameMode::AdvancePhase()
     }
 }
 
-void AHouseGameMode::SpawnRole(EHouseRole SpawnHouseRole, FName StartTag)
+TArray<APlayerStart*> AHouseGameMode::FindStarts(const FName Tag) const
 {
     TArray<APlayerStart*> Starts;
     for (TActorIterator<APlayerStart> It(GetWorld()); It; ++It)
     {
-        if (It->PlayerStartTag == StartTag)
-        {
-            Starts.Add(*It);
-        }
+        if (It->PlayerStartTag == Tag) { Starts.Add(*It); }
     }
     Starts.Sort([](const APlayerStart& A, const APlayerStart& B) { return A.GetName() < B.GetName(); });
+    return Starts;
+}
 
-    int32 Index = 0;
-    for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+void AHouseGameMode::EnterAt(AController& Player, const TArray<APlayerStart*>& Starts)
+{
+    for (const bool bCrowded : {false, true})
     {
-        APlayerController* Player = It->Get();
-        AHousePlayerState* State = Player ? Player->GetPlayerState<AHousePlayerState>() : nullptr;
-        if (!State || State->HouseRole != SpawnHouseRole || State->bCaught)
+        TGuardValue<bool> Squeeze(bSqueezeIn, bCrowded);
+        for (APlayerStart* Start : Starts)
+        {
+            RestartPlayerAtPlayerStart(&Player, Start);
+            if (Player.GetPawn())
+            {
+                return;
+            }
+        }
+    }
+}
+
+APawn* AHouseGameMode::SpawnDefaultPawnAtTransform_Implementation(AController* NewPlayer, const FTransform& SpawnTransform)
+{
+    FActorSpawnParameters Params;
+    Params.Instigator = GetInstigator();
+    Params.ObjectFlags |= RF_Transient;
+    if (bSqueezeIn) { Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn; }
+    return GetWorld()->SpawnActor<APawn>(GetDefaultPawnClassForController(NewPlayer), SpawnTransform, Params);
+}
+
+void AHouseGameMode::SpawnRole(const EHouseRole SpawnHouseRole, const FName StartTag)
+{
+    TArray<APlayerStart*> Starts = FindStarts(StartTag);
+    for (AController* Player : HouseBots::GetPlayers(*GetWorld()))
+    {
+        AHousePlayerState* State = Player->GetPlayerState<AHousePlayerState>();
+        if (State->HouseRole != SpawnHouseRole || State->bCaught)
         {
             continue;
         }
-        if (Starts.IsValidIndex(Index))
-        {
-            RestartPlayerAtPlayerStart(Player, Starts[Index++]);
-        }
+        if (!Player->GetPawn()) { EnterAt(*Player, Starts); }
         if (!Player->GetPawn())
         {
             State->HouseRole = EHouseRole::Waiting;
             State->ForceNetUpdate();
         }
+        if (!Starts.IsEmpty()) { Algo::Rotate(Starts, 1); }
     }
 }
 
-void AHouseGameMode::SpawnLateJoiner(AHouseController* Player)
+void AHouseGameMode::SpawnLateJoiner(AController* Player)
 {
     AHousePlayerState* State = Player ? Player->GetPlayerState<AHousePlayerState>() : nullptr;
     if (!State || State->HouseRole != EHouseRole::Hider)
@@ -432,53 +735,19 @@ void AHouseGameMode::SpawnLateJoiner(AHouseController* Player)
         return;
     }
 
-    TArray<APlayerStart*> Starts;
-    for (TActorIterator<APlayerStart> It(GetWorld()); It; ++It)
+    // Furthest from Mom, or from where she will come in.
+    TArray<APlayerStart*> Starts = FindStarts(TEXT("Kid"));
+    const TActorIterator<AHouseSeeker> Seeker(GetWorld());
+    const TArray<APlayerStart*> FrontDoor = FindStarts(TEXT("Mom"));
+    if (Seeker || !FrontDoor.IsEmpty())
     {
-        if (It->PlayerStartTag == TEXT("Kid"))
+        const FVector Threat = Seeker ? Seeker->GetActorLocation() : FrontDoor[0]->GetActorLocation();
+        Starts.Sort([&Threat](const APlayerStart& A, const APlayerStart& B)
         {
-            Starts.Add(*It);
-        }
-    }
-
-    FVector SeekerLocation = FVector::ZeroVector;
-    bool bHasSeeker = false;
-    for (TActorIterator<AHouseSeeker> It(GetWorld()); It; ++It)
-    {
-        SeekerLocation = It->GetActorLocation();
-        bHasSeeker = true;
-        break;
-    }
-    if (!bHasSeeker)
-    {
-        for (TActorIterator<APlayerStart> It(GetWorld()); It; ++It)
-        {
-            if (It->PlayerStartTag == TEXT("Mom"))
-            {
-                SeekerLocation = It->GetActorLocation();
-                bHasSeeker = true;
-                break;
-            }
-        }
-    }
-
-    if (bHasSeeker)
-    {
-        Starts.Sort([SeekerLocation](const APlayerStart& A, const APlayerStart& B)
-        {
-            return FVector::DistSquared(A.GetActorLocation(), SeekerLocation) >
-                FVector::DistSquared(B.GetActorLocation(), SeekerLocation);
+            return FVector::DistSquared(A.GetActorLocation(), Threat) > FVector::DistSquared(B.GetActorLocation(), Threat);
         });
     }
-    else
-    {
-        Starts.Sort([](const APlayerStart& A, const APlayerStart& B) { return A.GetName() < B.GetName(); });
-    }
-
-    if (!Starts.IsEmpty())
-    {
-        RestartPlayerAtPlayerStart(Player, Starts[0]);
-    }
+    EnterAt(*Player, Starts);
     if (!Player->GetPawn())
     {
         State->HouseRole = EHouseRole::Waiting;
@@ -488,75 +757,76 @@ void AHouseGameMode::SpawnLateJoiner(AHouseController* Player)
 
     State->bCaught = false;
     RefreshHiderCount();
+    if (AHouseHider* Kid = Cast<AHouseHider>(Player->GetPawn()); Kid && Kid->IsInPlay()) { GetRules().OnKidArrived(*Kid); }
 #if !UE_BUILD_SHIPPING
     UE_LOG(LogTemp, Display, TEXT("Mom's Coming Home late join: %s entered as a kid"), *State->GetPlayerName());
 #endif
 }
 
-bool AHouseGameMode::Catch(AHouseHider* Hider, const FVector* KnockbackImpulse)
+void AHouseGameMode::CreditBonk(const AHouseSeeker* Catcher)
+{
+    const AController* Thrower = Catcher ? Catcher->GetController() : ResolveSeeker();
+    AHousePlayerState* Player = Thrower ? Thrower->GetPlayerState<AHousePlayerState>() : nullptr;
+    if (!Player)
+    {
+        return;
+    }
+    ++Player->SlipperBonks;
+    if (Player->FirstBonkSeconds < 0.f)
+    {
+        const double Origin = HuntStartedAt > 0.0 ? HuntStartedAt : RoundStartedAt;
+        Player->FirstBonkSeconds = FMath::Max(0.f, static_cast<float>(GetGameState<AHouseGameState>()->GetServerWorldTimeSeconds() - Origin));
+    }
+    Player->ForceNetUpdate();
+}
+
+void AHouseGameMode::BarkBonk(AHouseHider& Hider, const AHouseSeeker* Catcher) const
+{
+    Hider.Bark(EHouseVoiceEvent::Kid_Bonked);
+    if (Catcher) { const_cast<AHouseSeeker*>(Catcher)->Bark(EHouseVoiceEvent::Mom_SlipperBonk); }
+}
+
+bool AHouseGameMode::Catch(AHouseHider* Hider, const FVector* KnockbackImpulse, const AHouseSeeker* Catcher)
 {
     AHouseGameState* State = GetGameState<AHouseGameState>();
     if (!State || State->Round.Phase != EHousePhase::Hunt || !IsValid(Hider))
     {
         return false;
     }
-    APlayerController* Player = Cast<APlayerController>(Hider->GetController());
+    const AController* Player = Hider->GetController();
     AHousePlayerState* PlayerState = Player ? Player->GetPlayerState<AHousePlayerState>() : nullptr;
     if (!PlayerState || PlayerState->HouseRole != EHouseRole::Hider || !Hider->KnockDown(KnockbackImpulse))
     {
         return false;
     }
+    ++PlayerState->TimesBusted;
 
-    if (AHouseController* MomCtrl = ResolveSeeker())
-    {
-        if (AHousePlayerState* MomPS = MomCtrl->GetPlayerState<AHousePlayerState>())
-        {
-            ++MomPS->SlipperBonks;
-            if (MomPS->FirstBonkSeconds < 0.f)
-            {
-                const double Origin = HuntStartedAt > 0.0 ? HuntStartedAt : RoundStartedAt;
-                MomPS->FirstBonkSeconds = FMath::Max(0.f, static_cast<float>(State->GetServerWorldTimeSeconds() - Origin));
-            }
-            MomPS->ForceNetUpdate();
-        }
-    }
-
-    const FString KidName = PlayerState->GetPlayerName().IsEmpty() ? TEXT("A KID") : PlayerState->GetPlayerName().ToUpper();
-    PostEvent(KidName + TEXT(" IS BONKED! MOM HAS 20 SECONDS TO GET TO THE PLAYPEN."));
+    BarkBonk(*Hider, Catcher);
+    CreditBonk(Catcher);
     return true;
 }
 
-bool AHouseGameMode::CatchFromSpot(AHouseHider* Hider, AHouseSpot& Spot, bool bFromSlipper)
+bool AHouseGameMode::CatchFromSpot(AHouseHider* Hider, AHouseSpot& Spot, bool bFromSlipper, const AHouseSeeker* Catcher)
 {
     AHouseGameState* State = GetGameState<AHouseGameState>();
     if (!State || State->Round.Phase != EHousePhase::Hunt || !IsValid(Hider))
     {
         return false;
     }
-    APlayerController* Player = Cast<APlayerController>(Hider->GetController());
+    const AController* Player = Hider->GetController();
     AHousePlayerState* PlayerState = Player ? Player->GetPlayerState<AHousePlayerState>() : nullptr;
     if (!PlayerState || PlayerState->HouseRole != EHouseRole::Hider || !Hider->FlushFromSpot(Spot, bFromSlipper))
     {
         return false;
     }
+    ++PlayerState->TimesBusted;
+    // Over Mom's shoulder if she stands there, or else from where the kid comes tumbling out to.
+    const FVector ToMom = Catcher ? Catcher->GetActorLocation() - Hider->GetActorLocation() : FVector::ZeroVector;
+    UHouseHighlightCaptureSubsystem::Report(GetWorld(), Spot.GetBustHighlight(), Hider, Catcher, Spot.GetExitLocation(),
+        Catcher && ToMom.Size2D() < HouseHighlightTuning::WidestPair ? FVector(ToMom.RotateAngleAxis(32.0, FVector::UpVector)) : Spot.GetExitLocation() - Spot.GetActorLocation());
 
-    if (AHouseController* MomCtrl = ResolveSeeker())
-    {
-        if (AHousePlayerState* MomPS = MomCtrl->GetPlayerState<AHousePlayerState>())
-        {
-            ++MomPS->SlipperBonks;
-            if (MomPS->FirstBonkSeconds < 0.f)
-            {
-                const double Origin = HuntStartedAt > 0.0 ? HuntStartedAt : RoundStartedAt;
-                MomPS->FirstBonkSeconds = FMath::Max(0.f, static_cast<float>(State->GetServerWorldTimeSeconds() - Origin));
-            }
-            MomPS->ForceNetUpdate();
-        }
-    }
-
-    const FString KidName = PlayerState->GetPlayerName().IsEmpty() ? TEXT("A KID") : PlayerState->GetPlayerName().ToUpper();
-    const FString SpotLabel = Spot.SpotName.IsEmpty() ? TEXT("A HIDING SPOT") : Spot.SpotName.ToUpper();
-    PostEvent(FString::Printf(TEXT("BUSTED! %s WAS HIDING IN %s!"), *KidName, *SpotLabel), 3.2f);
+    BarkBonk(*Hider, Catcher);
+    CreditBonk(Catcher);
     return true;
 }
 
@@ -574,44 +844,88 @@ void AHouseGameMode::UpdateCageScore()
     }
 }
 
+void AHouseGameMode::NotifyKidCaged(AHouseHider& Kid)
+{
+    UpdateCageScore();
+    const AHouseGameState* State = GetGameState<AHouseGameState>();
+    if (State->Round.Phase == EHousePhase::Hunt && State->Round.HidersRemaining > 0)
+    {
+        GetRules().OnKidCaged(Kid);
+    }
+}
+
+void AHouseGameMode::TurnIntoTattletale(AController& Player)
+{
+    AHousePlayerState* State = Player.GetPlayerState<AHousePlayerState>();
+    if (!State)
+    {
+        return;
+    }
+    Despawn(&Player);
+    State->HouseRole = EHouseRole::Seeker;
+    State->bTattletale = true;
+    State->bCaught = false;
+    State->SwitchesSidesAt = 0.0;
+
+    // In through the front door behind Mom. Somebody may be standing there, so the kids' starts come next.
+    TArray<APlayerStart*> Starts = FindStarts(TEXT("Mom"));
+    Starts.Append(FindStarts(TEXT("Kid")));
+    EnterAt(Player, Starts);
+    State->ForceNetUpdate();
+    RefreshHiderCount();
+}
+
 void AHouseGameMode::FinishCageWin()
 {
     const AHouseGameState* State = GetGameState<AHouseGameState>();
     if (State->Round.HidersRemaining == 0)
     {
-        Finish(TEXT("MOM WINS! Every baby is in the time-out playpen."), true);
+        EndRound(EHouseEnding::AllCaught);
     }
-    else if (State->GetServerWorldTimeSeconds() >= State->Round.EndsAt)
+    else if (State->GetServerWorldTimeSeconds() >= State->Round.PhaseEndServerTime)
     {
-        Finish(TEXT("KIDS WIN! Mom forgot why she walked into the room."), false);
+        EndRound(EHouseEnding::TimeUp);
     }
 }
 
 void AHouseGameMode::RefreshHiderCount(const AController* Leaving)
 {
     int32 Remaining = 0;
-    for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+    for (const AController* Player : HouseBots::GetPlayers(*GetWorld(), Leaving))
     {
-        const APlayerController* Player = It->Get();
-        const AHousePlayerState* State = Player && Player != Leaving ? Player->GetPlayerState<AHousePlayerState>() : nullptr;
-        Remaining += State && State->HouseRole == EHouseRole::Hider && !State->bCaught ? 1 : 0;
+        const AHousePlayerState* State = Player->GetPlayerState<AHousePlayerState>();
+        Remaining += State->HouseRole == EHouseRole::Hider && !State->bCaught ? 1 : 0;
     }
     AHouseGameState* State = GetGameState<AHouseGameState>();
     State->Round.HidersRemaining = Remaining;
     State->ForceNetUpdate();
 }
 
-void AHouseGameMode::Despawn(APlayerController* Player)
+void AHouseGameMode::Despawn(AController* Player, const bool bKeepVoice)
 {
     if (APawn* Pawn = Player->GetPawn())
     {
-        Player->ClientEnableNetworkVoice(false);
+        if (APlayerController* Person = Cast<APlayerController>(Player); Person && !bKeepVoice) { Person->ClientEnableNetworkVoice(false); }
         Player->UnPossess();
         Pawn->Destroy();
     }
 }
 
-void AHouseGameMode::Finish(const FString& Result, bool bMomWon)
+void AHouseGameMode::EndRound(const EHouseEnding Ending)
+{
+    Finish(GetRules().Judge(Ending));
+}
+
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
+void AHouseGameMode::Finish(const FString& Result, const bool bMomWon)
+{
+    FHouseVerdict Verdict = GetDefault<UHouseMatchRules>()->Judge(bMomWon ? EHouseEnding::AllCaught : EHouseEnding::TimeUp);
+    Verdict.Result = Result;
+    Finish(Verdict);
+}
+#endif
+
+void AHouseGameMode::Finish(const FHouseVerdict& Verdict)
 {
     AHouseGameState* State = GetGameState<AHouseGameState>();
     if (!State || State->Round.Phase == EHousePhase::Results)
@@ -621,21 +935,23 @@ void AHouseGameMode::Finish(const FString& Result, bool bMomWon)
 
     const double ServerNow = State->GetServerWorldTimeSeconds();
     const double Origin = HuntStartedAt > 0.0 ? HuntStartedAt : RoundStartedAt;
-    State->Round.Result = Result;
-    State->Round.bMomWon = bMomWon;
+    State->Round.Result = Verdict.Result;
+    State->Round.bMomWon = Verdict.bMomWon;
     State->Round.RoundDurationSeconds = Origin > 0.0 ? FMath::Max(1, FMath::RoundToInt(ServerNow - Origin)) : 1;
-    State->Round.ClimaxBanner = bMomWon ? TEXT("ALL CAUGHT!") : TEXT("TIME'S UP!");
+    State->Round.ClimaxBanner = Verdict.Banner;
+    State->Round.Subtitle = Verdict.Subtitle;
     State->Round.ResultsStartedAt = ServerNow;
+    ResetSkipVotes();
     bAutoReturnPaused = false;
     State->Round.bAutoReturnPaused = false;
     State->Round.bAutoRotateMom = bAutoRotateMom;
-    State->Round.LastEvent.Reset();
-    State->Round.LastEventUntil = 0.0;
+    State->ClearNews();
     RemainingAutoReturnSeconds = ResultsSeconds;
-    BuildRoundEndSummary(State->Round, bMomWon);
+    BuildRoundEndSummary(State->Round, Verdict.bMomWon);
+    AwardRoundAchievements(*State, Verdict.bMomWon);
     CleanupGameplayActorsForRoundEnd(false);
 
-    if (bMomWon)
+    if (Verdict.bMomWon)
     {
         ++State->Round.MomWins;
     }
@@ -644,12 +960,51 @@ void AHouseGameMode::Finish(const FString& Result, bool bMomWon)
         ++State->Round.KidsWins;
     }
 
-    SetPhase(EHousePhase::Results, ResultsSeconds);
+    SetPhase(EHousePhase::Results, static_cast<float>(HouseVictory::Settle) + ResultsSeconds);
     bClimaxActive = true;
     SetActorTickEnabled(true);
-    bClimaxPawnsDespawned = false;
     ClimaxStartedRealTime = GetWorld()->GetRealTimeSeconds();
     UGameplayStatics::SetGlobalTimeDilation(this, HouseRoundEndTiming::ClimaxMinDilation);
+}
+
+void AHouseGameMode::AwardRoundAchievements(const AHouseGameState& State, const bool bMomWon) const
+{
+    int32 Jailbreaks = 0;
+    const bool bBots = HouseBots::CountHumans(GetWorld()) < State.PlayerArray.Num();
+    for (const APlayerState* Player : State.PlayerArray)
+    {
+        if (const AHousePlayerState* PS = Cast<AHousePlayerState>(Player)) { Jailbreaks += PS->KidsRescued; }
+    }
+    for (const APlayerState* Player : State.PlayerArray)
+    {
+        const AHousePlayerState* PS = Cast<AHousePlayerState>(Player);
+        // With bots about, or AI at the keys, a round can be won without lifting a finger. That does not count.
+        if (!PS || PS->IsABot() || ((bBots || PS->bWasRelieved) && PS->DistanceWalked < HouseBots::TookPartDistance))
+        {
+            continue;
+        }
+        if (PS->IsMom() && bMomWon && State.Round.HidersRemaining == 0)
+        {
+            HouseAchievements::Award(PS, EHouseAchievement::FirstWinMom);
+            if (State.Round.RoundDurationSeconds < HouseAchievements::FlawlessSeconds && Jailbreaks == 0)
+            {
+                HouseAchievements::Award(PS, EHouseAchievement::FlawlessMom);
+            }
+        }
+        if (PS->HouseRole != EHouseRole::Hider)
+        {
+            continue;
+        }
+        if (!bMomWon)
+        {
+            HouseAchievements::Award(PS, EHouseAchievement::FirstWinKid);
+            if (State.MatchMode == EHouseMatchMode::CookieHeist) { HouseAchievements::Award(PS, EHouseAchievement::CookieHeist); }
+        }
+        if (State.MatchMode == EHouseMatchMode::ToyPropHunt && PS->TimesBusted == 0 && !PS->bCaught)
+        {
+            HouseAchievements::Award(PS, EHouseAchievement::PropSurvivor);
+        }
+    }
 }
 
 void AHouseGameMode::RestoreTimeDilation()
@@ -664,20 +1019,12 @@ void AHouseGameMode::RestoreTimeDilation()
 
 void AHouseGameMode::ResetAllPlayerRoundStats()
 {
-    for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
-    {
-        if (const APlayerController* Player = It->Get())
-        {
-            if (AHousePlayerState* PS = Player->GetPlayerState<AHousePlayerState>())
-            {
-                PS->ResetRoundStats();
-            }
-        }
-    }
+    for (const AController* Player : HouseBots::GetPlayers(*GetWorld())) { Player->GetPlayerState<AHousePlayerState>()->ResetRoundStats(); }
 }
 
-void AHouseGameMode::CleanupGameplayActorsForRoundEnd(bool bDespawnPawns)
+void AHouseGameMode::CleanupGameplayActorsForRoundEnd(const bool bDespawnPawns, const bool bKeepVoice)
 {
+    GetRules().EndRound();
     HouseMischief::ClearRound(*GetWorld());
     for (TActorIterator<AHouseCage> It(GetWorld()); It; ++It)
     {
@@ -693,6 +1040,7 @@ void AHouseGameMode::CleanupGameplayActorsForRoundEnd(bool bDespawnPawns)
         It->StunnedUntil = 0.0;
         It->CheckBusyUntil = 0.0;
         It->LegoHopUntil = 0.0;
+        It->TiptoeUntil = 0.0;
         GetWorldTimerManager().ClearAllTimersForObject(*It);
         if (It->GetCharacterMovement())
         {
@@ -711,17 +1059,11 @@ void AHouseGameMode::CleanupGameplayActorsForRoundEnd(bool bDespawnPawns)
     }
     if (bDespawnPawns)
     {
-        for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
-        {
-            if (APlayerController* Player = It->Get())
-            {
-                Despawn(Player);
-            }
-        }
+        for (AController* Player : HouseBots::GetPlayers(*GetWorld())) { Despawn(Player, bKeepVoice); }
     }
 }
 
-void AHouseGameMode::BuildRoundEndSummary(FHouseRound& OutRound, bool bMomWon) const
+void AHouseGameMode::BuildRoundEndSummary(FHouseRound& OutRound, bool bMomWon)
 {
     OutRound.RosterSummary.Reset();
     OutRound.Awards.Reset();
@@ -750,6 +1092,10 @@ void AHouseGameMode::BuildRoundEndSummary(FHouseRound& OutRound, bool bMomWon) c
             if (A.HouseRole == EHouseRole::Hider) return true;
             if (B.HouseRole == EHouseRole::Hider) return false;
         }
+        if (A.bTattletale != B.bTattletale)
+        {
+            return B.bTattletale;
+        }
         if (A.bCaught != B.bCaught)
         {
             return !A.bCaught;
@@ -761,40 +1107,22 @@ void AHouseGameMode::BuildRoundEndSummary(FHouseRound& OutRound, bool bMomWon) c
         return A.GetPlayerName() < B.GetPlayerName();
     });
 
-    auto SafeName = [](const AHousePlayerState* PS) -> FString
-    {
-        if (!PS || PS->GetPlayerName().IsEmpty())
-        {
-            return PS && PS->HouseRole == EHouseRole::Seeker ? TEXT("Mom") : TEXT("Kid");
-        }
-        return PS->GetPlayerName();
-    };
+    const auto SafeName = [](const AHousePlayerState* PS) { return PS->GetSafeName(); };
 
     const AHousePlayerState* MomPS = nullptr;
     const AHousePlayerState* TopRescuer = nullptr;
     const AHousePlayerState* TopGhost = nullptr;
     const AHousePlayerState* TopChaos = nullptr;
     const AHousePlayerState* TopNostrils = nullptr;
+    const AHousePlayerState* TopPelter = nullptr;
     const AHousePlayerState* TopSurvivor = nullptr;
     float BestGhostScore = 0.f;
 
     for (const AHousePlayerState* PS : Players)
     {
-        FHousePlayerSummary Entry;
-        Entry.PlayerId = PS->GetPlayerId();
-        Entry.PlayerName = SafeName(PS);
-        Entry.ColorIndex = PS->ColorIndex;
-        Entry.Role = PS->HouseRole;
-        Entry.bDetained = PS->bCaught;
-        Entry.SlipperBonks = PS->SlipperBonks;
-        Entry.KidsRescued = PS->KidsRescued;
-        Entry.PropsYeeted = PS->PropsYeeted;
-        Entry.SneezesSuppressed = PS->SneezesSuppressed;
-        Entry.SecondsSurvived = FMath::RoundToInt(PS->TimeSurvivedSeconds);
-        Entry.SecondsHidden = FMath::RoundToInt(PS->TimeHiddenSeconds);
-        OutRound.RosterSummary.Add(MoveTemp(Entry));
+        OutRound.RosterSummary.Add(PS->Summarize());
 
-        if (PS->HouseRole == EHouseRole::Seeker)
+        if (PS->IsMom())
         {
             MomPS = PS;
         }
@@ -819,6 +1147,10 @@ void AHouseGameMode::BuildRoundEndSummary(FHouseRound& OutRound, bool bMomWon) c
             {
                 TopNostrils = PS;
             }
+            if (PS->ToyHits > 0 && (!TopPelter || PS->ToyHits > TopPelter->ToyHits))
+            {
+                TopPelter = PS;
+            }
             if (!TopSurvivor || (!PS->bCaught && TopSurvivor->bCaught) ||
                 (PS->bCaught == TopSurvivor->bCaught && PS->TimeSurvivedSeconds > TopSurvivor->TimeSurvivedSeconds))
             {
@@ -828,6 +1160,7 @@ void AHouseGameMode::BuildRoundEndSummary(FHouseRound& OutRound, bool bMomWon) c
     }
 
     TArray<FHouseAward> Candidates;
+    GetRules().AddAwards(Players, bMomWon, Candidates);
     if (MomPS && MomPS->SlipperBonks > 0)
     {
         FHouseAward Award;
@@ -856,6 +1189,15 @@ void AHouseGameMode::BuildRoundEndSummary(FHouseRound& OutRound, bool bMomWon) c
         Award.WinnerName = SafeName(TopRescuer);
         Award.StatLine = FString::Printf(TEXT("%d %s Freed"),
             TopRescuer->KidsRescued, TopRescuer->KidsRescued == 1 ? TEXT("Kid") : TEXT("Kids"));
+        Candidates.Add(MoveTemp(Award));
+    }
+    if (TopPelter)
+    {
+        FHouseAward Award;
+        Award.Id = EHouseAwardId::AnkleBiter;
+        Award.Title = TEXT("ANKLE BITER");
+        Award.WinnerName = SafeName(TopPelter);
+        Award.StatLine = FString::Printf(TEXT("%d %s off Mom"), TopPelter->ToyHits, TopPelter->ToyHits == 1 ? TEXT("Toy") : TEXT("Toys"));
         Candidates.Add(MoveTemp(Award));
     }
     if (TopGhost)
@@ -943,7 +1285,7 @@ void AHouseGameMode::BuildRoundEndSummary(FHouseRound& OutRound, bool bMomWon) c
             Award.Title = TEXT("HOUSE MVP");
             Award.WinnerName = SafeName(MvpPS);
             Award.StatLine = bMomWon ? TEXT("Bedtime Enforced") : TEXT("Living Room Legend");
-            Award.bMomAward = (MvpPS->HouseRole == EHouseRole::Seeker);
+            Award.bMomAward = MvpPS->IsMom();
             Candidates.Add(MoveTemp(Award));
         }
     }
@@ -953,28 +1295,23 @@ void AHouseGameMode::BuildRoundEndSummary(FHouseRound& OutRound, bool bMomWon) c
 
 void AHouseGameMode::RotateSeekerForNextRound()
 {
-    TArray<AHouseController*> Controllers;
-    for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+    const bool bBotsOnly = GetGameState<AHouseGameState>()->Roles == EHouseRolePreference::HumansAsKids;
+    TArray<AController*> Controllers;
+    for (AController* Player : HouseBots::GetPlayers(*GetWorld()))
     {
-        if (AHouseController* Player = Cast<AHouseController>(It->Get()))
-        {
-            if (Player->GetPlayerState<AHousePlayerState>())
-            {
-                Controllers.Add(Player);
-            }
-        }
+        if (!bBotsOnly || HouseBots::IsBot(Player)) { Controllers.Add(Player); }
     }
     if (Controllers.Num() < 2)
     {
         return;
     }
-    Controllers.Sort([](const AHouseController& A, const AHouseController& B)
+    Controllers.Sort([](const AController& A, const AController& B)
     {
         const APlayerState* PSA = A.GetPlayerState<APlayerState>();
         const APlayerState* PSB = B.GetPlayerState<APlayerState>();
         return (PSA ? PSA->GetPlayerId() : 0) < (PSB ? PSB->GetPlayerId() : 0);
     });
-    AHouseController* CurrentMom = ResolveSeeker();
+    AController* CurrentMom = ResolveSeeker();
     const int32 CurrentIdx = Controllers.IndexOfByKey(CurrentMom);
     const int32 NextIdx = CurrentIdx == INDEX_NONE ? 0 : (CurrentIdx + 1) % Controllers.Num();
     SeekerPlayer = Controllers[NextIdx];
@@ -992,13 +1329,14 @@ void AHouseGameMode::RequestPlayAgain(AHouseController* Requester)
     GetWorldTimerManager().ClearTimer(PhaseTimer);
     GetWorldTimerManager().ClearTimer(CageWinTimer);
     CleanupGameplayActorsForRoundEnd(true);
+    MakeRoom(HouseBots::FullHouse);
 
     for (TActorIterator<AHouseProp> It(GetWorld()); It; ++It)
     {
         It->ResetProp();
     }
 
-    if (GetNumPlayers() < 2)
+    if (HouseBots::GetPlayers(*GetWorld()).Num() < 2)
     {
         ReturnToLobby(TEXT("Mom needs at least 1 kid to ground before starting."));
         return;
@@ -1008,33 +1346,18 @@ void AHouseGameMode::RequestPlayAgain(AHouseController* Requester)
     {
         RotateSeekerForNextRound();
     }
-    ApplyLobbyRoles();
-    ResetAllPlayerRoundStats();
-    State->Round.Result.Reset();
-    State->Round.LastEvent.Reset();
-    State->Round.LastEventUntil = 0.0;
-    State->Round.ClimaxBanner.Reset();
-    State->Round.Awards.Reset();
-    State->Round.RosterSummary.Reset();
-    State->Round.bMomWon = false;
-    State->Round.RoundDurationSeconds = 0;
-    State->Round.bAutoReturnPaused = false;
-    State->Round.bAutoRotateMom = bAutoRotateMom;
-    ++State->Round.RoundNumber;
-    RoundStartedAt = State->GetServerWorldTimeSeconds();
-    HuntStartedAt = 0.0;
-    RefreshHiderCount();
-    SetPhase(EHousePhase::Glance, GlanceSeconds);
+    StartRound();
 }
 
 void AHouseGameMode::RequestReturnToLobby(AHouseController* Requester)
 {
-    AHouseGameState* State = GetGameState<AHouseGameState>();
-    if (!State || !Requester || Requester != Host.Get() || State->Round.Phase != EHousePhase::Results)
+    const AHouseGameState* State = GetGameState<AHouseGameState>();
+    if (!State || !Requester || Requester != Host.Get() || State->Round.Phase == EHousePhase::Lobby)
     {
         return;
     }
-    ReturnToLobby(FString());
+    // From the pause menu the round is cut short, and everybody is told why.
+    ReturnToLobby(State->Round.Phase == EHousePhase::Results ? FString() : FString(TEXT("The host called everybody back to the lobby.")));
 }
 
 void AHouseGameMode::RequestToggleAutoRotateMom(AHouseController* Requester)
@@ -1060,43 +1383,38 @@ void AHouseGameMode::RequestToggleAutoReturn(AHouseController* Requester)
     bAutoReturnPaused = !bAutoReturnPaused;
     if (bAutoReturnPaused)
     {
-        RemainingAutoReturnSeconds = State->Round.EndsAt > 0.0
-            ? FMath::Max(1.f, static_cast<float>(State->Round.EndsAt - State->GetServerWorldTimeSeconds()))
+        RemainingAutoReturnSeconds = State->Round.PhaseEndServerTime > 0.0
+            ? FMath::Max(1.f, static_cast<float>(State->Round.PhaseEndServerTime - State->GetServerWorldTimeSeconds()))
             : ResultsSeconds;
         GetWorldTimerManager().ClearTimer(PhaseTimer);
-        State->Round.EndsAt = 0.0;
+        State->Round.PhaseEndServerTime = 0.0;
         State->Round.bAutoReturnPaused = true;
     }
     else
     {
         const float Duration = FMath::Max(1.f, RemainingAutoReturnSeconds);
-        State->Round.EndsAt = State->GetServerWorldTimeSeconds() + Duration;
+        State->Round.PhaseEndServerTime = State->GetServerWorldTimeSeconds() + Duration;
         State->Round.bAutoReturnPaused = false;
         GetWorldTimerManager().SetTimer(PhaseTimer, this, &ThisClass::AdvancePhase, Duration);
     }
     State->ForceNetUpdate();
 }
 
-AHouseController* AHouseGameMode::ResolveSeeker(const AController* Leaving)
+AController* AHouseGameMode::ResolveSeeker(const AController* Leaving)
 {
     if (SeekerPlayer.IsValid() && SeekerPlayer.Get() != Leaving)
     {
         return SeekerPlayer.Get();
     }
 
-    for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+    const auto Players = HouseBots::GetPlayers(*GetWorld(), Leaving);
+    const bool bWantsBot = GetGameState<AHouseGameState>()->Roles == EHouseRolePreference::HumansAsKids;
+    AController* const* Next = Players.FindByPredicate([](const AController* Player) { return Player->GetPlayerState<AHousePlayerState>()->IsMom(); });
+    if (!Next && bWantsBot) { Next = Players.FindByPredicate([](const AController* Player) { return HouseBots::IsBot(Player); }); }
+    if (Next)
     {
-        AHouseController* Player = Cast<AHouseController>(It->Get());
-        if (!Player || Player == Leaving)
-        {
-            continue;
-        }
-        const AHousePlayerState* State = Player->GetPlayerState<AHousePlayerState>();
-        if (State && State->HouseRole == EHouseRole::Seeker)
-        {
-            SeekerPlayer = Player;
-            return Player;
-        }
+        SeekerPlayer = *Next;
+        return *Next;
     }
 
     if (Host.IsValid() && Host.Get() != Leaving)
@@ -1105,56 +1423,174 @@ AHouseController* AHouseGameMode::ResolveSeeker(const AController* Leaving)
         return Host.Get();
     }
 
-    for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
-    {
-        AHouseController* Player = Cast<AHouseController>(It->Get());
-        if (Player && Player != Leaving)
-        {
-            SeekerPlayer = Player;
-            return Player;
-        }
-    }
-
-    SeekerPlayer.Reset();
-    return nullptr;
+    SeekerPlayer = Players.IsEmpty() ? nullptr : Players[0];
+    return SeekerPlayer.Get();
 }
 
 void AHouseGameMode::ApplyLobbyRoles(const AController* Leaving)
 {
-    AHouseController* ActiveMom = ResolveSeeker(Leaving);
-    for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+    const AController* ActiveMom = ResolveSeeker(Leaving);
+    for (const AController* Player : HouseBots::GetPlayers(*GetWorld(), Leaving))
     {
-        AHouseController* Player = Cast<AHouseController>(It->Get());
-        if (!Player || Player == Leaving)
+        AHousePlayerState* PlayerState = Player->GetPlayerState<AHousePlayerState>();
+        PlayerState->HouseRole = Player == ActiveMom ? EHouseRole::Seeker : EHouseRole::Hider;
+        PlayerState->bTattletale = false;
+        PlayerState->SwitchesSidesAt = 0.0;
+        PlayerState->bCaught = false;
+        PlayerState->ForceNetUpdate();
+    }
+}
+
+TArray<AHouseAIController*> AHouseGameMode::GetBots(const AController* Leaving) const
+{
+    TArray<AHouseAIController*> Bots;
+    for (AController* Player : HouseBots::GetPlayers(*GetWorld(), Leaving))
+    {
+        if (AHouseAIController* Bot = Cast<AHouseAIController>(Player)) { Bots.Add(Bot); }
+    }
+    return Bots;
+}
+
+AHouseAIController* AHouseGameMode::AddBot()
+{
+    const AHouseGameState* State = GetGameState<AHouseGameState>();
+    const bool bNeedsMom = State->Roles == EHouseRolePreference::HumansAsKids && !HouseBots::IsBot(SeekerPlayer.Get());
+    const FString Name = bNeedsMom ? FString(HouseBots::MomName) : HouseBots::PickName(*GetWorld());
+    FActorSpawnParameters Params;
+    Params.ObjectFlags |= RF_Transient;
+    AHouseAIController* Bot = GetWorld()->SpawnActor<AHouseAIController>(Params);
+    AHousePlayerState* Member = Bot ? Bot->GetPlayerState<AHousePlayerState>() : nullptr;
+    if (!Member)
+    {
+        return nullptr;
+    }
+    Member->SetIsABot(true);
+    Member->SetPlayerId(GameSession->GetNextPlayerID());
+    Member->SetPlayerName(Name);
+    Member->AssignColor();
+    Member->HouseRole = EHouseRole::Hider;
+    ApplyRolePreference();
+    return Bot;
+}
+
+void AHouseGameMode::RemoveBot(AHouseAIController& Bot)
+{
+    Despawn(&Bot);
+    Bot.Destroy();
+}
+
+void AHouseGameMode::MakeRoom(const int32 Limit)
+{
+    for (int32 Extra = HouseBots::GetPlayers(*GetWorld()).Num() - Limit; Extra > 0; --Extra)
+    {
+        const TArray<AHouseAIController*> Bots = GetBots();
+        if (Bots.IsEmpty())
         {
-            continue;
+            return;
         }
-        if (AHousePlayerState* PlayerState = Player->GetPlayerState<AHousePlayerState>())
+        const int32 Kid = Bots.FindLastByPredicate([this](const AHouseAIController* Bot) { return Bot != SeekerPlayer.Get(); });
+        if (Kid == INDEX_NONE && HouseMatch::IsUnderWay(GetGameState<AHouseGameState>()->Round.Phase))
         {
-            PlayerState->HouseRole = (Player == ActiveMom) ? EHouseRole::Seeker : EHouseRole::Hider;
-            PlayerState->bCaught = false;
-            PlayerState->ForceNetUpdate();
+            // Without Mom the round would be over.
+            return;
+        }
+        RemoveBot(*Bots[Kid == INDEX_NONE ? 0 : Kid]);
+    }
+}
+
+void AHouseGameMode::ApplyRolePreference(const AController* Leaving)
+{
+    AHouseGameState* State = GetGameState<AHouseGameState>();
+    if (State->Round.Phase != EHousePhase::Lobby)
+    {
+        return;
+    }
+    if (State->Roles == EHouseRolePreference::HostAsMom)
+    {
+        SeekerPlayer = Host;
+    }
+    else if (State->Roles == EHouseRolePreference::HumansAsKids && (!HouseBots::IsBot(SeekerPlayer.Get()) || SeekerPlayer.Get() == Leaving))
+    {
+        const TArray<AHouseAIController*> Bots = GetBots(Leaving);
+        AHouseAIController* const* Rosa = Bots.FindByPredicate([](const AHouseAIController* Bot) { return Bot->GetPlayerState<APlayerState>()->GetPlayerName() == HouseBots::MomName; });
+        if (Rosa || !Bots.IsEmpty())
+        {
+            SeekerPlayer = Rosa ? *Rosa : Bots[0];
+            SeekerPlayer->GetPlayerState<APlayerState>()->SetPlayerName(HouseBots::MomName);
+        }
+        else
+        {
+            // Without a bot to be Mom, somebody has to.
+            State->Roles = EHouseRolePreference::HostAsMom;
+            SeekerPlayer = Host;
         }
     }
+    ApplyLobbyRoles(Leaving);
+    State->ForceNetUpdate();
+}
+
+void AHouseGameMode::RequestAddBot(AHouseController* Requester)
+{
+    const AHouseGameState* State = GetGameState<AHouseGameState>();
+    if (State && Requester && Requester == Host.Get() && State->Round.Phase == EHousePhase::Lobby &&
+        HouseBots::GetPlayers(*GetWorld()).Num() < HouseBots::FullHouse)
+    {
+        AddBot();
+    }
+}
+
+void AHouseGameMode::RequestRemoveBot(AHouseController* Requester)
+{
+    if (const TArray<AHouseAIController*> Bots = GetBots(); !Bots.IsEmpty())
+    {
+        const int32 Kid = Bots.FindLastByPredicate([this](const AHouseAIController* Bot) { return Bot != SeekerPlayer.Get(); });
+        RequestKickBot(Requester, Bots[Kid == INDEX_NONE ? 0 : Kid]->GetPlayerState<APlayerState>()->GetPlayerId());
+    }
+}
+
+void AHouseGameMode::RequestKickBot(AHouseController* Requester, const int32 PlayerId)
+{
+    const AHouseGameState* State = GetGameState<AHouseGameState>();
+    if (!State || !Requester || Requester != Host.Get() || State->Round.Phase != EHousePhase::Lobby)
+    {
+        return;
+    }
+    for (AHouseAIController* Bot : GetBots())
+    {
+        if (Bot->GetPlayerState<APlayerState>()->GetPlayerId() == PlayerId) { RemoveBot(*Bot); }
+    }
+}
+
+void AHouseGameMode::RequestSetRoles(AHouseController* Requester, const EHouseRolePreference Roles)
+{
+    AHouseGameState* State = GetGameState<AHouseGameState>();
+    if (!State || !Requester || Requester != Host.Get() || State->Round.Phase != EHousePhase::Lobby)
+    {
+        return;
+    }
+    State->Roles = Roles;
+    State->Round.Result.Reset();
+    if (Roles == EHouseRolePreference::HumansAsKids && GetBots().IsEmpty() && HouseBots::GetPlayers(*GetWorld()).Num() < HouseBots::FullHouse)
+    {
+        AddBot();
+    }
+    ApplyRolePreference();
 }
 
 void AHouseGameMode::ReturnToLobby(const FString& Message, const AController* Leaving)
 {
     RestoreTimeDilation();
+    MomGuard->Stop();
     GetWorldTimerManager().ClearTimer(PhaseTimer);
     GetWorldTimerManager().ClearTimer(CageWinTimer);
-    for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+    for (AController* Player : HouseBots::GetPlayers(*GetWorld(), Leaving)) { Despawn(Player); }
+    if (bAutoRotateMom && GetGameState<AHouseGameState>() && GetGameState<AHouseGameState>()->Round.Phase == EHousePhase::Results)
     {
-        if (APlayerController* Player = It->Get())
-        {
-            if (Player != Leaving)
-            {
-                Despawn(Player);
-            }
-        }
+        RotateSeekerForNextRound();
     }
     ApplyLobbyRoles(Leaving);
     ResetAllPlayerRoundStats();
+    GetRules().EndRound();
     HouseMischief::ClearRound(*GetWorld());
 
     for (TActorIterator<AHouseProp> It(GetWorld()); It; ++It)
@@ -1176,11 +1612,17 @@ void AHouseGameMode::ReturnToLobby(const FString& Message, const AController* Le
         return;
     }
     State->Round.Result = Message;
-    State->Round.LastEvent.Reset();
-    State->Round.LastEventUntil = 0;
+    State->ClearNews();
     State->Round.ClimaxBanner.Reset();
+    State->Round.Subtitle.Reset();
+    State->Round.CookiesStolen = State->Round.StolenSnacks = State->Round.TargetSnacks = 0;
     State->Round.bAutoReturnPaused = false;
     State->Round.HidersRemaining = 0;
+    ResetSkipVotes();
     bAutoReturnPaused = false;
     SetPhase(EHousePhase::Lobby);
+    // Bots stay for as many rounds as there are, but do not hang around the lobby afterwards.
+    MakeRoom(0);
+    // An AI Mom who has just left would have the last word otherwise.
+    if (!Message.IsEmpty()) { State->Round.Result = Message; }
 }

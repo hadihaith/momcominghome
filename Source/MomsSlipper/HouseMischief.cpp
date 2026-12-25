@@ -1,4 +1,9 @@
 #include "HouseMischief.h"
+#include "HouseLatchDoor.h"
+#include "HouseNannyCam.h"
+#include "HouseBots.h"
+#include "HouseAchievements.h"
+#include "GameFramework/PlayerState.h"
 #include "HouseSlapstick.h"
 #include "Components/AudioComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -9,12 +14,11 @@
 #include "Engine/TargetPoint.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
-#include "HouseGameMode.h"
 #include "HouseGameState.h"
 #include "HouseHider.h"
+#include "HouseHighlightCapture.h"
 #include "HouseLighting.h"
 #include "HouseSeeker.h"
-#include "HouseSpot.h"
 #include "HouseWorldRegistry.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -71,6 +75,11 @@ double HouseMischief::ServerNow(const UWorld* World)
     return State ? State->GetServerWorldTimeSeconds() : (World ? World->GetTimeSeconds() : 0.0);
 }
 
+bool HouseMischief::IsFresh(const UWorld* World, const double At)
+{
+    return FMath::Abs(ServerNow(World) - At) < 2.0;
+}
+
 TArray<ATargetPoint*> HouseMischief::PickPoints(UWorld& World, const FName Tag, const int32 Min, const int32 Max)
 {
     TArray<ATargetPoint*> Points;
@@ -120,6 +129,9 @@ void HouseMischief::ClearRound(UWorld& World)
     DestroyAll<AHouseLegoBucket>(World);
     DestroyAll<AHouseLegoPatch>(World);
     DestroyAll<AHouseSqueakyToy>(World);
+    DestroyAll<AHouseNannyCam>(World);
+    AHouseLatchDoor::ResetAll(World);
+    if (AHouseGameState* State = World.GetGameState<AHouseGameState>()) { State->ResetRoomLights(); }
     HouseSlapstick::ClearRound(World);
     for (TActorIterator<AHouseAppliance> It(&World); It; ++It)
     {
@@ -347,8 +359,13 @@ void AHouseLegoPatch::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutL
 
 AHouseLegoPatch* AHouseLegoPatch::Spill(AHouseHider& Kid)
 {
-    return Kid.GetWorld() && Kid.HasAuthority()
+    AHouseLegoPatch* Patch = Kid.GetWorld() && Kid.HasAuthority()
         ? SpillAt(*Kid.GetWorld(), Kid.GetActorLocation(), Kid.GetActorRotation(), HouseMischiefTuning::LegoSeconds, false) : nullptr;
+    if (Patch)
+    {
+        Patch->Prankster = Kid.GetPlayerState();
+    }
+    return Patch;
 }
 
 AHouseLegoPatch* AHouseLegoPatch::SpillAt(UWorld& World, const FVector& Above, const FRotator& Facing, const float Seconds, const bool bGlows)
@@ -406,6 +423,8 @@ void AHouseLegoPatch::BuildLook()
         Glow->SetLightColor(FLinearColor(1.f, 0.72f, 0.25f));
         Glow->SetAttenuationRadius(360.f);
         Glow->SetCastShadows(false);
+        Glow->MaxDrawDistance = HouseLamps::DrawDistance;
+        Glow->MaxDistanceFadeRange = HouseLamps::FadeRange;
         Glow->RegisterComponent();
     }
 
@@ -447,7 +466,6 @@ void AHouseLegoPatch::BuildLook()
         const float Rise = BrickHeight * 0.5f + (bTipped ? 5.f : 0.f);
         Brick.Location = Here.InverseTransformPosition(Location + Normal * Rise);
         Brick.Rotation = Here.InverseTransformRotation(World);
-        Brick.FirstStud = StudMeshes[Brick.Color]->GetInstanceCount();
         BrickMeshes[Brick.Color]->AddInstance(FTransform::Identity);
         for (int32 Stud = 0; Stud < Brick.Studs.X * Brick.Studs.Y; ++Stud)
         {
@@ -550,7 +568,7 @@ void AHouseLegoPatch::Tick(const float DeltaSeconds)
                 if (IsUnderfoot(*Mom) && Mom->StepOnLego())
                 {
                     const FVector Stride = Mom->GetVelocity().GetSafeNormal2D();
-                    Scatter(Stride.IsNearlyZero() ? Mom->GetActorForwardVector() : Stride);
+                    Scatter(Stride.IsNearlyZero() ? Mom->GetActorForwardVector() : Stride, *Mom);
                     break;
                 }
             }
@@ -567,17 +585,16 @@ void AHouseLegoPatch::Tick(const float DeltaSeconds)
     }
 }
 
-void AHouseLegoPatch::Scatter(const FVector& Direction)
+void AHouseLegoPatch::Scatter(const FVector& Direction, const AHouseSeeker& Mom)
 {
     ScatterDirection = Direction;
     bScattered = true;
     OnRep_Scattered();
     ForceNetUpdate();
     SetLifeSpan(HouseMischiefTuning::LegoScatterSeconds + 0.3f);
-    if (AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>())
-    {
-        Mode->PostEvent(TEXT("MOM STEPPED ON A LEGO!"), 2.5f);
-    }
+    HouseAchievements::Award(Prankster.Get(), EHouseAchievement::LegoTrap);
+    UHouseHighlightCaptureSubsystem::Report(GetWorld(), EHouseHighlight::LegoStep, &Mom, nullptr, GetActorLocation() + FVector(0.0, 0.0, 60.0),
+        Direction.RotateAngleAxis(30.0, FVector::UpVector));
 }
 
 void AHouseLegoPatch::OnRep_Scattered()
@@ -599,11 +616,8 @@ void AHouseLegoPatch::OnRep_Scattered()
 
 AHouseAppliance::AHouseAppliance()
 {
-    Body = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Body"));
+    Body = CreateDefaultSubobject<USceneComponent>(TEXT("Body"));
     Body->SetupAttachment(Root);
-    Body->SetCollisionProfileName(TEXT("NoCollision"));
-    Body->SetGenerateOverlapEvents(false);
-    Body->SetCanEverAffectNavigation(false);
 
     Glow = CreateDefaultSubobject<UPointLightComponent>(TEXT("Glow"));
     Glow->SetupAttachment(Root);
@@ -612,6 +626,8 @@ AHouseAppliance::AHouseAppliance()
     Glow->SetIntensity(0.f);
     Glow->SetAttenuationRadius(480.f);
     Glow->SetCastShadows(false);
+    Glow->MaxDrawDistance = HouseLamps::DrawDistance;
+    Glow->MaxDistanceFadeRange = HouseLamps::FadeRange;
     Glow->SetVisibility(false);
 
     Noise = CreateDefaultSubobject<UAudioComponent>(TEXT("Noise"));
@@ -623,7 +639,8 @@ AHouseAppliance::AHouseAppliance()
     static ConstructorHelpers::FObjectFinder<USoundBase> RadioAsset(TEXT("/Game/House/Audio/Mischief/S_Loop_Radio"));
     static ConstructorHelpers::FObjectFinder<USoundBase> FaucetAsset(TEXT("/Game/House/Audio/Mischief/S_Loop_Faucet"));
     static ConstructorHelpers::FObjectFinder<USoundBase> VacuumAsset(TEXT("/Game/House/Audio/Mischief/S_Loop_Vacuum"));
-    Loops = {TvAsset.Object, BlenderAsset.Object, RadioAsset.Object, FaucetAsset.Object, VacuumAsset.Object};
+    static ConstructorHelpers::FObjectFinder<USoundBase> WasherAsset(TEXT("/Game/House/Audio/Yard/S_Loop_Washer"));
+    Loops = {TvAsset.Object, BlenderAsset.Object, RadioAsset.Object, FaucetAsset.Object, VacuumAsset.Object, WasherAsset.Object};
 }
 
 void AHouseAppliance::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -639,8 +656,7 @@ void AHouseAppliance::BeginPlay()
     UHouseWorldRegistry::Register(*this);
     Noise->SetSound(Loops[static_cast<int32>(Kind)]);
     Noise->AttenuationSettings = HouseMischief::MakeAttenuation(*this, 600.f, 4600.f);
-    const bool bUpstairs = IsUpstairs(GetActorLocation());
-    Glow->SetLightingChannels(!bUpstairs, bUpstairs, false);
+    HouseLighting::LightFloorOf(*Glow, GetActorLocation());
     OnRep_Running();
 }
 
@@ -653,7 +669,7 @@ void AHouseAppliance::EndPlay(const EEndPlayReason::Type Reason)
 void AHouseAppliance::BuildLook()
 {
     const FLinearColor Chrome(0.55f, 0.58f, 0.62f), Dark(0.02f, 0.02f, 0.03f), Teal(0.01f, 0.32f, 0.36f), Red(0.62f, 0.03f, 0.03f),
-        Cream(0.85f, 0.78f, 0.62f), Water(0.25f, 0.65f, 1.f), Smoothie(0.95f, 0.12f, 0.35f);
+        Cream(0.85f, 0.78f, 0.62f), Water(0.25f, 0.65f, 1.f), Smoothie(0.95f, 0.12f, 0.35f), Enamel(0.8f, 0.82f, 0.85f);
     const auto Live = [this](UStaticMeshComponent* Part)
     {
         LiveParts.Add(Part);
@@ -670,7 +686,7 @@ void AHouseAppliance::BuildLook()
         Live(AddLoosePart(*this, *Root, CubeMesh, FVector(0, 0, 0), FVector(2, 248, 120), FLinearColor(0.1f, 0.4f, 1.f), 0.8f));
         for (int32 Bar = 0; Bar < 5; ++Bar)
         {
-            Live(AddLoosePart(*this, *Root, SphereMesh, FVector(2, -88 + Bar * 44, (Bar % 2 ? 18 : -18)), FVector(4, 30, 30), LegoColors[Bar], 1.1f));
+            Live(AddLoosePart(*this, *Root, SphereMesh, FVector(2, -88 + Bar * 44, ((Bar % 2) ? 18 : -18)), FVector(4, 30, 30), LegoColors[Bar], 1.1f));
         }
         Glow->SetRelativeLocation(FVector(70, 0, 0));
         break;
@@ -721,6 +737,20 @@ void AHouseAppliance::BuildLook()
         AddPart(*this, *Body, CubeMesh, FVector(-36, 0, 160), FVector(16, 6, 6), Dark);
         Live(AddLoosePart(*this, *Body, CubeMesh, FVector(41, 0, 12), FVector(3, 34, 5), FLinearColor(1.f, 0.75f, 0.3f), 1.8f));
         Glow->SetRelativeLocation(FVector(80, 0, 24));
+        break;
+    case EHouseApplianceKind::Washer:
+        // Stands on the floor with its porthole facing +X.
+        AddPart(*this, *Body, CubeMesh, FVector(0, 0, 84), FVector(116, 124, 160), Enamel);
+        AddPart(*this, *Body, CubeMesh, FVector(59, 0, 146), FVector(4, 116, 26), Chrome);
+        AddPart(*this, *Body, CylinderMesh, FVector(62, 38, 146), FVector(16, 16, 5), Dark, 0.f, FRotator(90, 0, 0));
+        AddPart(*this, *Body, CylinderMesh, FVector(59, 0, 72), FVector(98, 98, 8), Chrome, 0.f, FRotator(90, 0, 0));
+        AddPart(*this, *Body, CylinderMesh, FVector(61, 0, 72), FVector(76, 76, 8), Dark, 0.f, FRotator(90, 0, 0));
+        Live(AddLoosePart(*this, *Body, CylinderMesh, FVector(62, 0, 72), FVector(72, 72, 8), Water, 0.35f, FRotator(90, 0, 0)));
+        for (int32 Sock = 0; Sock < 4; ++Sock)
+        {
+            Live(AddLoosePart(*this, *Body, SphereMesh, FVector(67, 0, 72), FVector(5, 26, 14), LegoColors[Sock], 0.3f));
+        }
+        Glow->SetRelativeLocation(FVector(110, 0, 80));
         break;
     }
     BodyHome = Body->GetRelativeLocation();
@@ -824,7 +854,7 @@ void AHouseAppliance::Tick(const float DeltaSeconds)
     }
     Wobble = FMath::FInterpTo(Wobble, bRunning ? 1.f : 0.f, DeltaSeconds, 10.f);
     const float Time = GetWorld()->GetTimeSeconds();
-    const bool bJumpy = Kind == EHouseApplianceKind::Blender || Kind == EHouseApplianceKind::Vacuum;
+    const bool bJumpy = Kind == EHouseApplianceKind::Blender || Kind == EHouseApplianceKind::Vacuum || Kind == EHouseApplianceKind::Washer;
     const float Beat = FMath::Abs(FMath::Sin(Time * 9.4f));
     if (Kind == EHouseApplianceKind::Radio)
     {
@@ -902,6 +932,15 @@ void AHouseAppliance::Tick(const float DeltaSeconds)
             Light = FLinearColor(1.f, 0.85f, 0.5f);
             Lumens = 200.f;
             break;
+        case EHouseApplianceKind::Washer:
+            if (Index > 0)
+            {
+                // Socks carried up the side of the drum and dropped over the top.
+                const float Angle = Time * 5.5f + Index * UE_HALF_PI;
+                Home += FVector(0, FMath::Cos(Angle) * 24.f, FMath::Sin(Angle) * 24.f);
+            }
+            Light = FLinearColor(0.45f, 0.75f, 1.f);
+            break;
         }
         LiveParts[Index]->SetRelativeLocation(Home);
         LiveParts[Index]->SetRelativeScale3D(Size);
@@ -916,6 +955,8 @@ void AHouseAppliance::Tick(const float DeltaSeconds)
 
 AHouseSqueakyToy::AHouseSqueakyToy()
 {
+    // Often enough to feel a foot; every frame only while it wobbles.
+    PrimaryActorTick.TickInterval = IdleTickSeconds;
     Toy = CreateDefaultSubobject<USceneComponent>(TEXT("Toy"));
     Toy->SetupAttachment(Root);
     static ConstructorHelpers::FObjectFinder<USoundBase> DuckAsset(TEXT("/Game/House/Audio/Mischief/SC_Squeak"));
@@ -1007,7 +1048,11 @@ void AHouseSqueakyToy::Tick(const float DeltaSeconds)
         // Flattened by the foot, then springs back with a jelly wobble.
         SquashAge += DeltaSeconds;
         Squash = SquashAge < 0.16f ? 1.f : FMath::Exp(-(SquashAge - 0.16f) * 6.f) * FMath::Cos((SquashAge - 0.16f) * 24.f);
-        if (SquashAge >= 1.5f) { Squash = 0.f; }
+        if (SquashAge >= 1.5f)
+        {
+            Squash = 0.f;
+            SetActorTickInterval(IdleTickSeconds);
+        }
         Toy->SetRelativeScale3D(FVector(1.f + 0.28f * Squash, 1.f + 0.28f * Squash, 1.f - 0.62f * Squash));
     }
 }
@@ -1017,6 +1062,7 @@ void AHouseSqueakyToy::Squeak()
     SqueakedAt = HouseMischief::ServerNow(GetWorld());
     ++SqueakCount;
     OnRep_Squeak();
+    HouseBots::MakeNoise(*this, GetActorLocation(), EHouseNoise::Squeak);
     ForceNetUpdate();
 }
 
@@ -1028,6 +1074,7 @@ void AHouseSqueakyToy::OnRep_Squeak()
     }
     Squash = 1.f;
     SquashAge = 0.f;
+    SetActorTickInterval(0.f);
     if (USoundBase* Sound = Kind == EHouseToyKind::RubberDucky ? DuckSound : CushionSound)
     {
         UGameplayStatics::PlaySoundAtLocation(this, Sound, GetActorLocation() + FVector(0, 0, 10), 1.f, 1.f, 0.f, Attenuation);

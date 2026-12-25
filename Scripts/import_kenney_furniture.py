@@ -148,8 +148,6 @@ def main():
     tasks = []
     for fpath in files:
         stem = fpath.stem
-        target_pkg = f"{DEST_PATH}/{stem}"
-        # Skip already-imported assets if static mesh exists under /Game/KenneyFurniture
         task = ue.AssetImportTask()
         task.set_editor_property("filename", str(fpath))
         task.set_editor_property("destination_path", DEST_PATH)

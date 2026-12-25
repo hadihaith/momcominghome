@@ -204,19 +204,19 @@ def spawn_wall_span(
 def spawn_door_frame_x(prefix: str, door_x0: float, door_x1: float, wall_y: float, trim_mat, wall_mat, wall_h: float = 650.0, door_h: float = 430.0, thick: float = 100.0):
     # Top lintel above doorway
     spawn_wall_span(f"{prefix} | Lintel", door_x0, door_x1, wall_y - 0.5 * thick, wall_y + 0.5 * thick, door_h, wall_h, wall_mat)
-    # Trim jambs & header
-    trim_t = thick + 16.0
-    spawn_box(f"{prefix} | Trim Left", (door_x0 + 8.0, wall_y, 0.5 * door_h), (16.0, trim_t, door_h), trim_mat, collision=False)
-    spawn_box(f"{prefix} | Trim Right", (door_x1 - 8.0, wall_y, 0.5 * door_h), (16.0, trim_t, door_h), trim_mat, collision=False)
-    spawn_box(f"{prefix} | Trim Top", (0.5 * (door_x0 + door_x1), wall_y, door_h + 10.0), ((door_x1 - door_x0) + 16.0, trim_t, 20.0), trim_mat, collision=False)
+    # Trim jambs & header. The header covers the lintel's own underside, or the two would flicker.
+    trim_t, jamb = thick + 16.0, door_h - 1.0
+    spawn_box(f"{prefix} | Trim Left", (door_x0 + 8.0, wall_y, 0.5 * jamb), (16.0, trim_t, jamb), trim_mat, collision=False)
+    spawn_box(f"{prefix} | Trim Right", (door_x1 - 8.0, wall_y, 0.5 * jamb), (16.0, trim_t, jamb), trim_mat, collision=False)
+    spawn_box(f"{prefix} | Trim Top", (0.5 * (door_x0 + door_x1), wall_y, door_h + 9.5), ((door_x1 - door_x0) + 16.0, trim_t, 21.0), trim_mat, collision=False)
 
 
 def spawn_door_frame_y(prefix: str, wall_x: float, door_y0: float, door_y1: float, trim_mat, wall_mat, wall_h: float = 650.0, door_h: float = 430.0, thick: float = 100.0):
     spawn_wall_span(f"{prefix} | Lintel", wall_x - 0.5 * thick, wall_x + 0.5 * thick, door_y0, door_y1, door_h, wall_h, wall_mat)
-    trim_t = thick + 16.0
-    spawn_box(f"{prefix} | Trim South", (wall_x, door_y0 + 8.0, 0.5 * door_h), (trim_t, 16.0, door_h), trim_mat, collision=False)
-    spawn_box(f"{prefix} | Trim North", (wall_x, door_y1 - 8.0, 0.5 * door_h), (trim_t, 16.0, door_h), trim_mat, collision=False)
-    spawn_box(f"{prefix} | Trim Top", (wall_x, 0.5 * (door_y0 + door_y1), door_h + 10.0), (trim_t, (door_y1 - door_y0) + 16.0, 20.0), trim_mat, collision=False)
+    trim_t, jamb = thick + 16.0, door_h - 1.0
+    spawn_box(f"{prefix} | Trim South", (wall_x, door_y0 + 8.0, 0.5 * jamb), (trim_t, 16.0, jamb), trim_mat, collision=False)
+    spawn_box(f"{prefix} | Trim North", (wall_x, door_y1 - 8.0, 0.5 * jamb), (trim_t, 16.0, jamb), trim_mat, collision=False)
+    spawn_box(f"{prefix} | Trim Top", (wall_x, 0.5 * (door_y0 + door_y1), door_h + 9.5), (trim_t, (door_y1 - door_y0) + 16.0, 21.0), trim_mat, collision=False)
 
 
 def _compute_placement_transform(
@@ -773,7 +773,7 @@ def furnish_expansion(palette):
     place_cute_prefab("Bathroom Toilet", "AC_Toilet_03", (-355.0, 2940.0), 0.0, 195.0, 0.0, collision=True, mantle=True)
     place_cute_mesh("Bathroom Vanity Sink", "Bathroom/SM_Wash_Basin_07", (465.0, 2920.0), 0.0, 235.0, 180.0, collision=True)
     place_cute_mesh("Bathroom Faucet", "Bathroom/SM_Mixer_08", (495.0, 2920.0), 178.0, 46.0, 180.0, collision=False)
-    place_cute_mesh("Bathroom Toothbrush", "Bathroom/SM_Toothbrush_01", (470.0, 2845.0), 178.0, 8.0, 160.0, collision=False)
+    place_cute_mesh("Bathroom Toothbrush", "Bathroom/SM_Toothbrush_01", (470.0, 2874.0), 178.0, 8.0, 160.0, collision=False)
     place_cute_mesh("Bathroom Toothpaste", "Bathroom/SM_Toothpaste_01", (475.0, 2990.0), 178.0, 16.0, 170.0, collision=False)
     place_kenney_group("Bathroom Mirror", ["bathroomMirror/StaticMeshes/bathroomMirror"], (555.0, 2920.0), 270.0, 155.0, 180.0, collision=False)
     place_kenney_group(
@@ -896,6 +896,9 @@ def main():
     if not LEVELS.load_level(MAP_PATH):
         raise RuntimeError(f"Could not load {MAP_PATH}")
 
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from optimize_house_performance import split_trim
+    split_trim(ACTORS)
     clear_previous_expansion()
     palette = build_palette()
     open_existing_back_wall(palette)
@@ -903,7 +906,6 @@ def main():
     furnish_expansion(palette)
     update_lighting_and_cameras()
 
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from house_furniture_layout import apply as apply_furniture_layout
     from refine_house_presentation import tune_lighting
     tune_lighting(ACTORS, {actor.get_actor_label(): actor for actor in ACTORS.get_all_level_actors()})

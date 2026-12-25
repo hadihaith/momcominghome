@@ -15,6 +15,7 @@
 #include "HouseSpot.h"
 #include "HouseSpotAnimatorComponent.h"
 #include "HouseTalker.h"
+#include "HouseTestWorld.h"
 #include "HouseVoiceEffect.h"
 #include "InputCoreTypes.h"
 #include "Misc/AutomationTest.h"
@@ -117,9 +118,7 @@ bool FHouseSocialTest::RunTest(const FString& Parameters)
     GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     ON_SCOPE_EXIT
     {
-        World->EndPlay(EEndPlayReason::RemovedFromWorld);
-        World->DestroyWorld(false);
-        GEngine->DestroyWorldContext(World);
+        HouseTestWorld::Destroy(*World);
     };
     AHouseGameState* State = World->SpawnActor<AHouseGameState>();
     World->SetGameState(State);
@@ -249,7 +248,7 @@ bool FHouseSocialTest::RunTest(const FString& Parameters)
     Advance(40);
     TestFalse(TEXT("Late joiners do not replay an old emote"), KidState->HasFreshEmote());
 
-    // Hiding: muffled voice, and a door that rattles with it.
+    // Hiding: a muffled voice that shakes whatever stands beside the spot.
     Kid->SetActorLocation(FVector(-125, 0, KidZ), false, nullptr, ETeleportType::TeleportPhysics);
     Kid->HandleHideInteractRequest(Spot);
     Advance(10);
@@ -271,11 +270,11 @@ bool FHouseSocialTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("A silent hiding spot is still"), Spot->SpotAnimator->GetVoiceShake() < 0.02f);
     Kid->GetTalker()->TestAmplitude = HouseVoiceTuning::LoudAmplitude;
     AdvanceUntil(3.0, [Spot] { return Spot->SpotAnimator->GetVoiceShake() >= 0.8f; });
-    TestTrue(TEXT("A loud voice rattles the door"), Spot->SpotAnimator->GetVoiceShake() >= 0.8f);
+    TestTrue(TEXT("A loud voice shakes the spot"), Spot->SpotAnimator->GetVoiceShake() >= 0.8f);
     Kid->GetTalker()->TestAmplitude = 0.04f;
     AdvanceUntil(1.5, [] { return false; });
     const float Whisper = Spot->SpotAnimator->GetVoiceShake();
-    TestTrue(FString::Printf(TEXT("A whisper rattles it less (%.2f)"), Whisper), Whisper > 0.02f && Whisper < 0.5f);
+    TestTrue(FString::Printf(TEXT("A whisper shakes it less (%.2f)"), Whisper), Whisper > 0.02f && Whisper < 0.5f);
     return true;
 }
 

@@ -22,7 +22,7 @@ class UStaticMeshComponent;
 UENUM(BlueprintType)
 enum class EHouseApplianceKind : uint8
 {
-    Television, Blender, Radio, Faucet, Vacuum
+    Television, Blender, Radio, Faucet, Vacuum, Washer
 };
 
 UENUM(BlueprintType)
@@ -44,6 +44,11 @@ namespace HouseMischief
     /** Spatialized, muffled through walls and floors, and audible out to Inner + Falloff. */
     USoundAttenuation* MakeAttenuation(UObject& Outer, float Inner, float Falloff);
     double ServerNow(const UWorld* World);
+    /**
+     * True if a one-shot event stamped with server time At has only just happened. False for a player who joins later,
+     * also before the game state, and with it the server clock, has reached them.
+     */
+    bool IsFresh(const UWorld* World, double At);
     /** Shuffled markers with a given tag, arranged so the first picks always include both floors. */
     TArray<ATargetPoint*> PickPoints(UWorld& World, FName Tag, int32 Min, int32 Max);
 }
@@ -150,13 +155,15 @@ private:
         FVector Size = FVector::OneVector;
         FIntPoint Studs = FIntPoint(2, 2);
         int32 Color = 0;
-        int32 FirstStud = 0;
         FVector Launch = FVector::ZeroVector;
         FVector Spin = FVector::UpVector;
     };
 
     void UpdateBricks(double Age);
-    void Scatter(const FVector& Direction);
+    void Scatter(const FVector& Direction, const AHouseSeeker& Mom);
+
+    /** Server: the kid who spilled it, who gets the credit when Mom steps on it. None for the chaos event's. */
+    TWeakObjectPtr<APlayerState> Prankster;
 
     UFUNCTION()
     void OnRep_Scattered();
@@ -211,7 +218,6 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mischief")
     EHouseApplianceKind Kind = EHouseApplianceKind::Television;
 
-    /** Shown in the prompt: TURN ON • TV. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mischief")
     FString ApplianceName;
 
@@ -221,9 +227,9 @@ public:
 
     FVector GetInteractPoint() const { return GetActorTransform().TransformPosition(InteractOffset); }
     bool IsRunning() const { return bRunning; }
+    const UAudioComponent& GetNoise() const { return *Noise; }
     bool CanTurnOn() const;
     float GetCooldownRemaining() const;
-    UAudioComponent* GetNoise() const { return Noise; }
     /** True while this machine shows it running: the light and the moving parts. */
     bool IsShowingRunning() const;
 
@@ -252,9 +258,9 @@ private:
     UPROPERTY(Replicated)
     double ReadyAt = 0.0;
 
-    /** Everything that shakes while it runs. The level script may give it a furniture-pack mesh. */
+    /** Carries every part that shakes while it runs. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Mischief", meta = (AllowPrivateAccess = "true"))
-    TObjectPtr<UStaticMeshComponent> Body;
+    TObjectPtr<USceneComponent> Body;
 
     UPROPERTY(VisibleAnywhere, Category = "Mischief")
     TObjectPtr<UPointLightComponent> Glow;
@@ -307,6 +313,7 @@ protected:
     virtual void BuildLook() override;
 
 private:
+    static constexpr float IdleTickSeconds = 0.05f;
     bool IsUnderfoot(const AHouseCharacter& Character) const;
     void Squeak();
 

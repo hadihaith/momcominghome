@@ -36,7 +36,7 @@ public:
     virtual void Tick(float DeltaSeconds) override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
     virtual FVector GetInteractPoint() const override { return GetActorLocation() + FVector(0.f, 0.f, 22.f); }
-    virtual const TCHAR* GetKidPrompt() const override { return Kind == EHouseSnackKind::SodaCan ? TEXT("CHUG SODA") : TEXT("EAT CANDY"); }
+    virtual const TCHAR* GetKidPrompt() const override { return Kind == EHouseSnackKind::SodaCan ? TEXT("Drink") : TEXT("Eat"); }
     virtual bool ShowsWaypoint() const override { return false; }
     virtual bool UseByKid(AHouseHider& Kid) override;
 
@@ -68,7 +68,7 @@ public:
     virtual void Tick(float DeltaSeconds) override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
     virtual bool IsAvailable() const override { return !bPlaced && !bPopped && Super::IsAvailable(); }
-    virtual const TCHAR* GetKidPrompt() const override { return TEXT("GRAB DECOY"); }
+    virtual const TCHAR* GetKidPrompt() const override { return TEXT("Grab"); }
     virtual bool ShowsWaypoint() const override { return false; }
     virtual bool UseByKid(AHouseHider& Kid) override;
 
@@ -96,6 +96,9 @@ private:
 
     UPROPERTY(Replicated)
     bool bPlaced = false;
+
+    /** Server: the kid who set it up, who gets the credit when Mom falls for it. */
+    TWeakObjectPtr<APlayerState> Prankster;
 
     UPROPERTY(ReplicatedUsing = OnRep_Popped)
     bool bPopped = false;

@@ -1,12 +1,12 @@
 """Place the house mischief and chaos event markers in /Game/House/L_House.
 
 Creates M_Mischief (the painted-plastic material everything uses), M_HouseGlow (the glow laid over pajamas in a power
-outage and over the slipper in Bedtime Overdrive), five AHouseAppliance actors, and TargetPoint
+outage and over the slipper in Bedtime Overdrive), six AHouseAppliance actors, and TargetPoint
 markers the game mode draws from every round: one bucket marker per room, and toy markers in doorways and hallways.
 The chaos markers say where "The floor is Lego", the candy piñata and the ringing phone can turn up. Snack markers are the Sugar Rush stash and
-decoy markers are where a loose plushie can lie.
-Everything placed is tagged `Mischief` and is rebuilt from scratch on every run. Run it after build_second_floor.py,
-create_comedy_audio.py and create_emotes.py:
+decoy markers are where a loose plushie can lie. Five of the cookie jar markers are used in every Cookie Heist.
+Everything placed is tagged `Mischief` and is rebuilt from scratch on every run. Run it after
+build_yard_and_basement.py, create_comedy_audio.py and create_emotes.py:
     UnrealEditor-Cmd.exe MomsSlipper.uproject -run=pythonscript -script=Scripts/place_mischief.py -AllowCommandletRendering
 
 The run fails if a bucket or appliance is so close to a hiding spot that E could mean either. Collision cannot be
@@ -20,21 +20,23 @@ FOLDER = "House Mischief"
 MATERIAL = "/Game/House/Materials/M_Mischief"
 GLOW = "/Game/House/Materials/M_HouseGlow"
 BABY_TEXTURE = "/Game/House/Characters/Baby/BabyDiapered/Textures/rig_basecolor"
-UP = 700.0
+UP, TREEHOUSE, BASEMENT = 700.0, 420.0, -640.0
 
 # name, kind, location, yaw (the front faces +X), interact offset in the actor's own space
 APPLIANCES = (
-    ("TV", "TELEVISION", (-847.0, 1379.0, 221.0), -90.0, (120.0, 0.0, -88.0)),
+    ("TV", "TELEVISION", (-847.0, 1422.3, 221.0), -90.0, (163.0, 0.0, -88.0)),
     ("Blender", "BLENDER", (1450.0, -700.0, 128.0), -90.0, (0.0, 0.0, 100.0)),
     ("Bathroom Faucet", "FAUCET", (478.0, 2920.0, 205.0), 180.0, (75.0, 0.0, 0.0)),
     ("Boombox", "RADIO", (-560.0, 1955.0, UP + 100.0), -90.0, (50.0, 0.0, 20.0)),
     ("Vacuum", "VACUUM", (1860.0, 2800.0, UP), 180.0, (10.0, 0.0, 90.0)),
+    ("Basement Washer", "WASHER", (1100.0, 3585.0, BASEMENT), -90.0, (95.0, 0.0, 85.0)),
 )
 
 BUCKETS = (
-    ("Living room", -1200, -720, 0), ("Kitchen", 620, 1180, 0), ("Hallway", 1450, 1640, 0), ("Stair foyer", -2140, 2245, 0),
+    ("Living room", -1200, -720, 0), ("Kitchen", 620, 1180, 0), ("Hallway", 1450, 1640, 0), ("Stair foyer", -2140, 2110, 0),
     ("Kids bedroom", -1650, 2540, 0), ("Bathroom", -150, 3150, 0), ("Master bedroom", 1080, 3280, 0),
     ("Playroom", -1350, 2650, UP), ("Upstairs bathroom", 150, 3300, UP), ("Master suite", 1250, 2800, UP), ("Gallery", 1650, 1650, UP),
+    ("Backyard", 3500, 60, 0), ("Garage", 2680, 2960, 0), ("Laundry room", 1760, 2860, BASEMENT), ("Balcony", 3600, 1760, UP),
 )
 
 TOYS = (
@@ -44,28 +46,40 @@ TOYS = (
     ("Stair landing", -3060, 1940, 350), ("Gallery west", -1900, 1750, UP), ("Playroom door", -1310, 2070, UP),
     ("Playroom and bathroom door", -550, 3610, UP), ("Upstairs bathroom door", -10, 2070, UP),
     ("Bathroom and suite door", 650, 3610, UP), ("Master suite door", 1360, 2070, UP), ("Gallery middle", 300, 1700, UP),
+    ("Back door", 1880, 800, 0), ("Garage hall door", 2140, 1750, 0), ("Garage side door", 2690, 1390, 0), ("Balcony door", 2140, 1750, UP),
+    ("Top of the treehouse ramp", 4680, 330, TREEHOUSE), ("Laundry and storage door", 2050, 2390, BASEMENT),
 )
 # The stair landing always gets a patch; the rest are drawn from the hallways.
 CHAOS_LANDING = (("Stair landing", -3060, 1940, 350),)
 CHAOS_LEGO = (
     ("Hallway west", -1500, 1740, 0), ("Hallway middle", -420, 1760, 0), ("Hallway center", 420, 1740, 0), ("Hallway east", 1500, 1740, 0),
     ("Stair foyer", -2200, 1800, 0), ("Gallery west", -1450, 1720, UP), ("Gallery middle", -200, 1720, UP), ("Gallery east", 1050, 1700, UP),
+    ("Patio", 2330, 900, 0), ("Garage", 2500, 1780, 0), ("Laundry room", 1500, 2400, BASEMENT),
 )
 CHAOS_CANDY = (("By the playpen", -1330, 470, 0),)
 CHAOS_PHONE = (
     ("Living room", -1050, -980, 0), ("Kitchen", 620, 1010, 0), ("Hallway", 1620, 1640, 0), ("Kids bedroom", -1480, 2480, 0),
     ("Bathroom", -150, 3330, 0), ("Master bedroom", 1080, 3100, 0), ("Playroom", -1180, 2650, UP), ("Upstairs bathroom", 150, 3480, UP),
     ("Master suite", 1250, 2980, UP), ("Gallery", -1100, 1650, UP),
+    ("Patio", 2330, 650, 0), ("Garage", 3950, 3050, 0), ("Storage room", 2650, 2080, BASEMENT), ("Balcony", 2400, 1650, UP),
 )
 # Snack markers sit on the surface itself. Every one is close enough to grab from the floor.
 SNACKS = (
     ("Kitchen counter", 1290, 238, 149), ("Living room coffee table", -850, 160, 73), ("Living room side table", -1190, 1325, 99),
     ("Kids bedroom desk", -745, 2818, 130), ("Master bedroom coffee table", 1210, 2682, 72),
     ("Playroom desk", -705, 2620, UP + 128), ("Master suite dresser", 1865, 2620, UP + 120), ("Upstairs bathroom floor", 250, 2950, UP + 1),
+    ("Patio table", 2765, 975, 129), ("Garage workbench", 3720, 3575, 125), ("Balcony coffee table", 2900, 1825, UP + 59),
 )
 DECOYS = (
     ("Living room", -620, -1050, 0), ("Kids bedroom", -1600, 2960, 0), ("Master bedroom", 1400, 3200, 0),
     ("Playroom", -1480, 2940, UP), ("Master suite", 1500, 2960, UP),
+    ("Backyard", 3050, -900, 0), ("Garage", 2400, 2850, 0), ("Storage room", 2420, 2900, BASEMENT),
+)
+COOKIE_JARS = (
+    ("Living room", -550, 805, 0), ("Kitchen", 1185, -500, 0), ("Hallway", 170, 1770, 0), ("Kids bedroom", -1355, 3000, 0),
+    ("Bathroom", 200, 3045, 0), ("Master bedroom", 1420, 2325, 0),
+    ("Playroom", -1315, 3630, UP), ("Upstairs bathroom", -210, 2505, UP), ("Master suite", 1710, 3135, UP),
+    ("Backyard", 2600, -600, 0), ("Garage", 4050, 2620, 0), ("Laundry room", 1780, 2330, BASEMENT),
 )
 # Reach of a hiding spot (245) and a bucket (200), with a little room for both prompts to be unambiguous.
 SPOT_CLEARANCE = 260.0
@@ -193,10 +207,10 @@ def main():
 
     for group, marker in ((BUCKETS, "MischiefBucket"), (TOYS, "MischiefToy"), (CHAOS_LANDING, "ChaosLanding"), (CHAOS_LEGO, "ChaosLego"),
                           (CHAOS_CANDY, "ChaosCandy"), (CHAOS_PHONE, "ChaosPhone"),
-                          (SNACKS, "SnackStash"), (DECOYS, "DecoyPlushie")):
+                          (SNACKS, "SnackStash"), (DECOYS, "DecoyPlushie"), (COOKIE_JARS, "CookieJar")):
         for name, x, y, z in group:
             floor = ue.Vector(x, y, z)
-            if marker in ("MischiefBucket", "ChaosPhone"):
+            if marker in ("MischiefBucket", "ChaosPhone", "CookieJar"):
                 check_spots(name, floor + ue.Vector(0, 0, 24.0))
             tag(ACTORS.spawn_actor_from_class(ue.TargetPoint, floor, ue.Rotator()), f"{marker} | {name}", marker)
 
@@ -204,7 +218,7 @@ def main():
         raise RuntimeError(f"Could not save {MAP}")
     ue.log_warning(f"MISCHIEF: {len(APPLIANCES)} appliances, {len(BUCKETS)} bucket points, {len(TOYS)} toy points, "
                    f"{len(CHAOS_LANDING) + len(CHAOS_LEGO)} Lego floor points, {len(CHAOS_PHONE)} phone points, "
-                   f"{len(SNACKS)} snack points, {len(DECOYS)} decoy points")
+                   f"{len(SNACKS)} snack points, {len(DECOYS)} decoy points, {len(COOKIE_JARS)} cookie jar points")
 
 
 if __name__ == "__main__":

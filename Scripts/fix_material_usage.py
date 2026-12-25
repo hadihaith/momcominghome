@@ -1,4 +1,4 @@
-"""Let every material in the house draw on instanced meshes and lightmapped meshes.
+"""Let every material in the house draw on instanced, lightmapped and Nanite meshes.
 
 A packaged game cannot add these flags itself: it draws the surface with the grey default material instead. GPUs
 without Shader Model 6.6 skip Nanite and hit this on the walls, floors, trim and appliance glass.
@@ -8,7 +8,7 @@ Run it again after adding materials or rerunning optimize_house_performance.py.
 import unreal as ue
 
 MAP = "/Game/House/L_House"
-USAGES = (ue.MaterialUsage.MATUSAGE_INSTANCED_STATIC_MESHES, ue.MaterialUsage.MATUSAGE_STATIC_LIGHTING)
+USAGES = (ue.MaterialUsage.MATUSAGE_INSTANCED_STATIC_MESHES, ue.MaterialUsage.MATUSAGE_STATIC_LIGHTING, ue.MaterialUsage.MATUSAGE_NANITE)
 
 library = ue.MaterialEditingLibrary
 registry = ue.AssetRegistryHelpers.get_asset_registry()

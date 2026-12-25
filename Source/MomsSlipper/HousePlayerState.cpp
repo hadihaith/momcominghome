@@ -6,6 +6,7 @@
 
 void AHousePlayerState::ResetRoundStats()
 {
+    bReady = false;
     SlipperBonks = 0;
     FirstBonkSeconds = -1.f;
     KidsRescued = 0;
@@ -13,7 +14,39 @@ void AHousePlayerState::ResetRoundStats()
     SneezesSuppressed = 0;
     TimeHiddenSeconds = 0.f;
     TimeSurvivedSeconds = 0.f;
+    CookiesStolen = 0;
+    SnacksEaten = 0;
+    TimeDisguisedSeconds = 0.f;
+    TimesBusted = 0;
+    ToyHits = 0;
+    DistanceWalked = 0.f;
+    bWasRelieved = false;
     ForceNetUpdate();
+}
+
+FString AHousePlayerState::GetSafeName() const
+{
+    return !GetPlayerName().IsEmpty() ? GetPlayerName() : IsMom() ? TEXT("Mom") : TEXT("Kid");
+}
+
+FHousePlayerSummary AHousePlayerState::Summarize() const
+{
+    FHousePlayerSummary Row;
+    Row.PlayerId = GetPlayerId();
+    Row.PlayerName = GetSafeName();
+    Row.ColorIndex = ColorIndex;
+    Row.Role = HouseRole;
+    Row.bTattletale = bTattletale;
+    Row.bDetained = bCaught;
+    Row.CookiesStolen = CookiesStolen;
+    Row.SnacksEaten = SnacksEaten;
+    Row.SlipperBonks = SlipperBonks;
+    Row.KidsRescued = KidsRescued;
+    Row.PropsYeeted = PropsYeeted;
+    Row.SneezesSuppressed = SneezesSuppressed;
+    Row.SecondsSurvived = FMath::RoundToInt(TimeSurvivedSeconds);
+    Row.SecondsHidden = FMath::RoundToInt(TimeHiddenSeconds);
+    return Row;
 }
 
 void AHousePlayerState::AssignColor()
@@ -38,11 +71,13 @@ void AHousePlayerState::AssignColor()
         Best = Worn[Index] < Worn[Best] ? Index : Best;
     }
     ColorIndex = static_cast<uint8>(Best);
-    OnRep_ColorIndex();
+    ApplyColorIndex();
     ForceNetUpdate();
 }
 
-void AHousePlayerState::OnRep_ColorIndex()
+void AHousePlayerState::OnRep_ColorIndex() { ApplyColorIndex(); }
+
+void AHousePlayerState::ApplyColorIndex()
 {
     if (AHouseCharacter* Body = Cast<AHouseCharacter>(GetPawn()))
     {
@@ -88,6 +123,14 @@ void AHousePlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(AHousePlayerState, HouseRole);
     DOREPLIFETIME(AHousePlayerState, bCaught);
+    DOREPLIFETIME(AHousePlayerState, bTattletale);
+    DOREPLIFETIME(AHousePlayerState, SwitchesSidesAt);
+    DOREPLIFETIME(AHousePlayerState, bReady);
+    DOREPLIFETIME(AHousePlayerState, bHost);
+    DOREPLIFETIME_CONDITION(AHousePlayerState, AutoPilotAt, COND_OwnerOnly);
+    DOREPLIFETIME(AHousePlayerState, bAutoPilot);
+    DOREPLIFETIME(AHousePlayerState, CookiesStolen);
+    DOREPLIFETIME(AHousePlayerState, SnacksEaten);
     DOREPLIFETIME(AHousePlayerState, SlipperBonks);
     DOREPLIFETIME(AHousePlayerState, FirstBonkSeconds);
     DOREPLIFETIME(AHousePlayerState, KidsRescued);

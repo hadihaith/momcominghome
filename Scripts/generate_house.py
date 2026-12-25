@@ -1,4 +1,12 @@
-"""Author the editable prototype assets from an Unreal Editor Python session."""
+"""Author the editable prototype assets from an Unreal Editor Python session.
+
+This is the first of the map scripts. It lays out the ground floor of /Game/House/L_House, and leaves a map that already
+has one alone. To build the whole map from nothing, run the others after it, in this order: expand_house_map,
+upgrade_house_furniture, refine_house_presentation, build_second_floor, dress_imported_assets, build_yard_and_basement,
+place_mischief, enclose_house, upgrade_house_art, furnish_rooms, settle_house, optimize_house_performance, solidify_props,
+place_detective_kit, place_midnight_snack, build_navigation. upgrade_house_furniture and the last four need the full editor (-ExecutePythonScript=, with -nullrhi).
+The others can run in a commandlet with -AllowCommandletRendering.
+"""
 
 from pathlib import Path
 import math
@@ -238,9 +246,6 @@ def build_level(palette):
     box("East wall", (2000, 0, 300), (100, 2960, 650), "Wall")
     box("Back wall", (0, 1480, 300), (4100, 100, 650), "Wall")
     box("Room divider", (90, 1130, 215), (100, 690, 430), "Wall")
-    box("Front skirting", (0, -1460, 54), (4100, 65, 108), "Wall")
-    bounds = box("Front boundary", (0, -1485, 420), (4100, 28, 850), "Wall")
-    bounds.set_actor_hidden_in_game(True)
     box("Front door", (1180, -1430, 206), (380, 30, 410), "Wood", collision=False)
     box("Door knob", (1310, -1407, 204), (20, 25, 25), "Yellow", mesh=SPHERE, collision=False)
 
@@ -314,9 +319,8 @@ def build_level(palette):
     mom = spawn(ue.PlayerStart, "Mom at the front door", (1160, -1140, spawn_height("HouseSeeker")), 90)
     mom.set_editor_property("player_start_tag", "Mom")
 
-    box("Time-out shelf", (-1780, -1840, 330), (410, 510, 105), "Wood")
     camera("GlanceCamera", (60, -2195, 1890), (40, 220, 90), 61)
-    camera("SpectatorCamera", (-1710, -1820, 728), (-330, 480, 75), 83)
+    camera("SpectatorCamera", (-1800, -1300, 728), (-330, 480, 75), 83)
     camera("BlackoutCamera", (0, -7200, 1000), (0, 0, 100), 70)
 
     sun = spawn(ue.DirectionalLight, "Warm overhead light", (0, 0, 680), rotation=ue.Rotator(pitch=-52, yaw=-36))
@@ -334,9 +338,15 @@ def build_level(palette):
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from house_furniture_layout import apply as apply_furniture_layout
+    from house_grounding import settle
     from refine_house_presentation import tune_menu_camera
     apply_furniture_layout(ACTORS, ASSETS)
     tune_menu_camera(ACTORS, {})
+    settle(ACTORS.get_all_level_actors())
+    from enclose_house import close_house
+    close_house()
+    from furnish_rooms import furnish
+    furnish()
 
     ACTORS.set_selected_level_actors([])
     if not LEVELS.save_current_level():
@@ -365,8 +375,6 @@ def main():
     save(slipper)
 
     hider = blueprint("BP_Hider", "HouseHider")
-    if not NATIVE.wire_play_dead(hider):
-        raise RuntimeError("Could not connect or compile BP_Hider's R key graph")
     hider_cdo = ue.get_default_object(hider.generated_class())
     hider_cdo.set_editor_property("mantle_montage", build_mantle())
     hider_cdo.set_editor_property("dodge_roll_anim", build_dodge_roll())

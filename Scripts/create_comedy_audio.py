@@ -274,6 +274,23 @@ def step(rng, surface, heavy):
         hit = decay_noise(rng, length * 0.8, 0.012 if heavy else 0.008, 400, 12000)
         body = resonate(hit, [(2350 * scale, 160, 0.7), (4100 * scale, 260, 0.45), (650 * scale, 120, 0.35)])
         layers = [(body, 1.0, 0.0), (decay_noise(rng, 0.012, 0.0015, 3000, 14000), 0.5, 0.0)]
+    elif surface == "Grass":
+        # A crunch of blades over soft earth.
+        soil = resonate(decay_noise(rng, length, 0.04, 30, 500), [(90 * scale, 60, 1.5), (180 * scale, 110, 0.5)])
+        blades = mix(*((decay_noise(rng, 0.05, rng.uniform(0.006, 0.014), 1800, 9000), rng.uniform(0.15, 0.4), rng.uniform(0.0, 0.07))
+                       for _ in range(9)))
+        layers = [(soil, 0.9, 0.0), (blades, 0.55, 0.0)]
+    elif surface == "Concrete":
+        # Hard and dry, with a scrape of grit.
+        hit = decay_noise(rng, length * 0.7, 0.014 if heavy else 0.009, 120, 9000)
+        body = resonate(hit, [(310 * scale, 120, 1.0), (980 * scale, 260, 0.7), (1900 * scale, 500, 0.35)])
+        layers = [(body, 1.0, 0.0), (decay_noise(rng, 0.07, 0.022, 2500, 9000), 0.16, 0.012)]
+    elif surface == "Water":
+        # Plop, spray, and a few drops falling back.
+        plop = bubble(0.12, 260 * scale, 620 * scale, 0.05)
+        spray = resonate(decay_noise(rng, 0.3 if heavy else 0.22, 0.06, 500, 9000), [(1500 * scale, 1200, 0.8), (3600, 2600, 0.6)])
+        drops = [(bubble(0.05, rng.uniform(700, 1500), rng.uniform(1500, 2600), 0.015), 0.22, rng.uniform(0.08, 0.26)) for _ in range(5)]
+        layers = [(plop, 0.9, 0.0), (spray, 1.1, 0.0), *drops]
     else:  # Stairs: a hollow box under the tread.
         hit = decay_noise(rng, length * 1.4, 0.05 if heavy else 0.035, 30, 2600)
         body = resonate(hit, [(118 * scale, 22, 2.2), (240 * scale, 45, 1.0), (760 * scale, 140, 0.35)])
@@ -438,6 +455,30 @@ def make_squeak(rng):
     squeeze = reed(rng, 0.19, [(0, top * 0.5), (0.35, top), (0.75, top * 1.06), (1, top * 0.8)])
     suck = reed(rng, 0.17, [(0, top * 0.72), (0.5, top * 0.85), (1, top * 0.45)], bright=0.3, noise=0.14)
     return squeeze + silence(0.035) + [v * 0.5 for v in suck] + silence(0.03)
+
+
+def make_rattle(rng):
+    """Beads in a hollow plastic ball, shaken to and fro."""
+    layers = []
+    for shake in range(rng.randint(4, 5)):
+        start = 0.085 * shake
+        for bead in range(9):
+            tick = resonate(decay_noise(rng, 0.03, 0.002, 1800, 12000), [(rng.uniform(2300, 3900), 260, 1.6), (rng.uniform(5200, 6800), 420, 0.8)])
+            layers.append((tick, rng.uniform(0.35, 0.8) * (1 - 0.13 * shake), start + abs(rng.gauss(0, 0.013))))
+        layers.append((resonate(decay_noise(rng, 0.05, 0.004, 300, 3000), [(rng.uniform(820, 900), 120, 1.4)]), 0.55 * (1 - 0.13 * shake), start))
+    return mix(*layers) + silence(0.03)
+
+
+def make_foam_boop(rng):
+    """A foam block lands: a soft thud, and the air it squeezes out."""
+    top = rng.uniform(300, 345)
+    boop = []
+    phase = 0.0
+    for i in range(int(0.16 * SAMPLE_RATE)):
+        t = i / SAMPLE_RATE
+        phase += (top * math.exp(-t * 9) + 120) / SAMPLE_RATE
+        boop.append(math.sin(2 * math.pi * phase) * math.exp(-t * 26))
+    return mix((boop, 1.0, 0.0), (decay_noise(rng, 0.12, 0.022, 250, 2600), 0.5, 0.0)) + silence(0.02)
 
 
 def make_whoopee(rng):
@@ -903,6 +944,72 @@ def make_tumble(rng):
 
 
 # ---------------------------------------------------------------------------
+# Game modes: cookie jars and kids pretending to be furniture
+# ---------------------------------------------------------------------------
+
+def crunch(rng, size=1.0):
+    """One bite of a hard cookie: a crack, then a handful of crumbs giving way."""
+    layers = [(resonate(decay_noise(rng, 0.09, 0.012, 300, 9000), [(720 / size, 260, 1.4), (1900 / size, 500, 1.0), (4200, 1200, 0.6)]), 1.3, 0.0)]
+    at = 0.012
+    for _ in range(rng.randint(7, 11)):
+        snap = decay_noise(rng, 0.03, rng.uniform(0.002, 0.006), 900, 11000)
+        layers.append((resonate(snap, [(rng.uniform(1300, 3600), 600, 1.0)]), rng.uniform(0.4, 1.0), at))
+        at += rng.uniform(0.006, 0.02)
+    return mix(*layers)
+
+
+def make_loop_crunch(rng):
+    """Both hands in the jar: crunching, a full-mouthed "nom nom", and a lid rattling on china."""
+    seconds = 2.1
+    layers = [([0.0] * int((seconds + 0.15) * SAMPLE_RATE), 1.0, 0.0)]
+    for bite in range(7):
+        at = bite * 0.3
+        layers.append((crunch(rng, rng.uniform(0.85, 1.2)), 1.0, at))
+        hum = voice(rng, 0.16, [(0, 330), (0.5, 290), (1, 250)], [(0, child((300, 900, 2300))), (0.5, child((620, 1100, 2400))), (1, child((300, 900, 2300)))],
+                    breath=0.12, attack=0.03, release=0.4)
+        layers.append((hum, 0.55, at + 0.11))
+        if bite % 2:
+            clink = resonate(decay_noise(rng, 0.14, 0.004, 800, 12000), [(2350, 40, 1.0), (3820, 60, 0.7), (5650, 90, 0.4)])
+            layers.append((clink, 0.5, at + 0.2))
+    return make_loop(mix(*layers)[:int((seconds + 0.15) * SAMPLE_RATE)], seconds)
+
+
+def make_jar_empty(rng):
+    """The last cookie goes, the lid bounces off across the floor, and somebody burps."""
+    layers = [(crunch(rng, 0.8), 1.1, 0.0)]
+    at, gap = 0.16, 0.2
+    while gap > 0.035:
+        layers.append((resonate(decay_noise(rng, 0.2, 0.006, 500, 12000), [(1450, 30, 1.0), (2380, 45, 0.8), (4100, 80, 0.5)]), 0.35 + gap * 2.6, at))
+        at += gap
+        gap *= 0.74
+    for step, name in enumerate(("C5", "E5", "G5")):
+        layers.append((pluck(note(name), 0.4, square, 0.12), 0.26, 0.3 + step * 0.09))
+    burp = reed(rng, 0.5, [(0, 120), (0.25, 165), (0.7, 120), (1, 74)], bright=0.5, noise=0.2)
+    layers.append((resonate(burp, [(520, 170, 1.6), (1050, 260, 1.0), (2300, 500, 0.3)]), 0.9, 1.06))
+    return speaker(mix(*layers), 60, 9000, 1.2) + silence(0.05)
+
+
+def make_disguise(rng):
+    """A magician's poof with a spring in it."""
+    layers = [(decay_noise(rng, 0.45, 0.11, 250, 6500), 1.0, 0.0), (bubble(0.16, 320, 1500, 0.06), 0.8, 0.02),
+              (slide_whistle(0.2, 620, 1750), 0.22, 0.05), (boing(0.4), 0.35, 0.1)]
+    return speaker(mix(*layers), 80, 9000, 1.15)
+
+
+def make_prop_taunt(rng):
+    """A squeak the lamp could not hold in, then a stifled giggle."""
+    layers = [(make_squeak(rng), 0.7, 0.0)]
+    top = rng.uniform(760, 900)
+    at = 0.34
+    for step in range(rng.randint(4, 6)):
+        vowel = child((330, 2300, 3000)) if step % 2 else child((470, 1900, 2800))
+        pitch = top * (1 - 0.035 * step)
+        layers.append((voice(rng, 0.07, [(0, pitch * 1.15), (1, pitch * 0.84)], [(0, vowel), (1, vowel)], breath=0.3, attack=0.008, release=0.45), 0.85 - 0.08 * step, at))
+        at += 0.098
+    return mix(*layers) + silence(0.05)
+
+
+# ---------------------------------------------------------------------------
 # Menus: wooden toys. Short, bright and soft enough to hear a hundred times
 # ---------------------------------------------------------------------------
 
@@ -951,6 +1058,324 @@ def make_ui_creak(rng):
     return creak(rng, rng.uniform(0.6, 0.8), rng.uniform(34, 46)) + silence(0.05)
 
 
+# ---------------------------------------------------------------------------
+# Backyard, garage and basement
+# ---------------------------------------------------------------------------
+
+def make_boing(rng):
+    """Trampoline: a deep springy wobble that climbs as it lets go."""
+    base = rng.uniform(88, 104)
+    phase = 0.0
+    spring = []
+    for i in range(int(0.9 * SAMPLE_RATE)):
+        t = i / SAMPLE_RATE
+        pitch = base * (1 + 1.5 * t) * (1 + 0.42 * math.exp(-t * 3.2) * math.sin(2 * math.pi * 13 * t))
+        phase += pitch / SAMPLE_RATE
+        tone = math.sin(2 * math.pi * phase) + 0.5 * math.sin(4 * math.pi * phase) + 0.28 * math.sin(6 * math.pi * phase)
+        spring.append(tone * math.exp(-t * 4.2))
+    whump = resonate(decay_noise(rng, 0.2, 0.04, 30, 700), [(75, 50, 2.4), (160, 90, 0.8)])
+    coils = mix(*((resonate(decay_noise(rng, 0.2, 0.004, 1500, 9000), [(rng.uniform(1900, 3400), 40, 1.0)]), 0.12, 0.02 + 0.05 * n) for n in range(4)))
+    return mix((whump, 1.2, 0.0), (spring, 1.0, 0.015), (coils, 1.0, 0.0), (slide_whistle(0.5, 380, 1250), 0.12, 0.1)) + silence(0.04)
+
+
+def make_leaves(rng):
+    """Somebody shuffling about in a hedge."""
+    return mix(*((decay_noise(rng, 0.14, rng.uniform(0.012, 0.045), 1400, 8500), rng.uniform(0.25, 0.8), rng.uniform(0.0, 0.42)) for _ in range(26)),
+               (resonate(decay_noise(rng, 0.05, 0.006, 300, 5000), [(820, 120, 1.0)]), 0.35, rng.uniform(0.08, 0.3))) + silence(0.04)
+
+
+def make_chute_slide(rng):
+    """A kid going down a tin chute: flap, rushing slide with bumps and a wheee, soft landing."""
+    count = int(1.35 * SAMPLE_RATE)
+    tin, air = Resonator(160), Resonator(900)
+    slide = []
+    for i in range(count):
+        t = i / count
+        noise = rng.uniform(-1, 1)
+        slide.append((tin.process(noise, lerp(330, 820, t)) * 1.1 + air.process(noise, lerp(900, 2600, t)) * 0.8) * math.sin(math.pi * t) ** 0.6)
+    layers = [(clank(rng, 420), 0.9, 0.0), (slide, 1.0, 0.1), (slide_whistle(1.15, 1500, 420), 0.35, 0.2)]
+    for at in (0.42, 0.74, 1.02):
+        layers.append((clank(rng, rng.uniform(150, 230)), 0.7, at + rng.uniform(-0.04, 0.04)))
+    layers.append((resonate(decay_noise(rng, 0.35, 0.07, 30, 600), [(90, 60, 2.0), (190, 120, 0.7)]), 1.5, 1.45))
+    return mix(*layers) + silence(0.05)
+
+
+def clank(rng, pitch):
+    """Thin sheet metal, knocked."""
+    return resonate(decay_noise(rng, 0.35, 0.006, 80, 7000), [(pitch, 14, 1.3), (pitch * 2.31, 22, 0.7), (pitch * 3.83, 40, 0.4)])
+
+
+def make_chute_rattle(rng):
+    """Mom, trying a flap that is far too small."""
+    return mix(*((clank(rng, rng.uniform(380, 470)), rng.uniform(0.6, 1.0), 0.11 * n + rng.uniform(-0.015, 0.015)) for n in range(5))) + silence(0.05)
+
+
+def make_loop_washer(rng):
+    """A washing machine walking across the floor: hum, slosh, and an unbalanced thump."""
+    seconds = 2.4
+    motor = machine(rng, seconds, 58, 1.25, 0.06, 420, (900, 900), 1.1, 0.1, 0.3)
+    layers = [(motor, 0.8, 0.0)]
+    for beat in range(8):
+        at = beat * seconds / 8
+        layers.append((resonate(decay_noise(rng, 0.22, 0.03, 30, 900), [(72, 40, 2.6), (210, 70, 1.0)]), 2.4 if beat % 2 == 0 else 1.5, at))
+        layers.append((resonate(decay_noise(rng, 0.26, 0.09, 300, 5000), [(700, 500, 0.8), (1900, 1200, 0.5)]), 0.9, at + 0.12))
+    layers.append((clank(rng, 610), 0.6, 1.3))
+    return make_loop(mix(*layers)[:len(motor)], seconds)
+
+
+def make_loop_fuse_box(rng):
+    """Mains buzz with arcs jumping in it."""
+    seconds = 2.0
+    count = int((seconds + 0.25) * SAMPLE_RATE)
+    body = Resonator(80)
+    hum = []
+    for i in range(count):
+        t = i / SAMPLE_RATE
+        edge = saw(50 * t) + 0.7 * saw(100 * t) + 0.12 * rng.uniform(-1, 1)
+        hum.append(body.process(edge, 300) * 0.8 + 0.25 * edge)
+    layers = [(hum, 0.8, 0.0)]
+    for _ in range(9):
+        layers.append((mix(*((decay_noise(rng, 0.02, 0.002, 2500, 14000), rng.uniform(0.7, 1.6), 0.008 * n) for n in range(rng.randint(3, 9)))), 1.2, rng.uniform(0.0, seconds - 0.1)))
+    return make_loop(mix(*layers)[:count], seconds)
+
+
+# ---------------------------------------------------------------------------
+# Game feel: the slipper off a wall, a hit confirmed, and Mom too close for comfort
+# ---------------------------------------------------------------------------
+
+def make_thwack(rng):
+    """A rubber sole slaps a wall and wobbles. The game raises the pitch with every bounce, so all takes share one."""
+    slap = resonate(decay_noise(rng, 0.12, 0.006, 180, 7500), [(310, 90, 2.0), (760, 170, 1.1), (1700, 380, 0.5)])
+    wobble = [math.sin(2 * math.pi * (165 * t + 1.1 * math.sin(2 * math.pi * 31 * t))) * math.exp(-t * 24)
+              for t in (i / SAMPLE_RATE for i in range(int(0.2 * SAMPLE_RATE)))]
+    return speaker(mix((slap, 1.8, 0.0), (decay_noise(rng, 0.05, 0.0025, 900, 11000), 0.9, 0.0), (wobble, 0.55, 0.004)), 90, 9000, 1.3)
+
+
+def make_glass_tink(rng):
+    """The sole meets a window: the pane rings high and short, and its frame thuds."""
+    ring = [sum(level * math.sin(2 * math.pi * freq * t) * math.exp(-t * decay) for freq, decay, level in
+                ((2860, 26, 0.55), (4310, 38, 0.38), (6170, 55, 0.22), (1490, 34, 0.30)))
+            for t in (i / SAMPLE_RATE for i in range(int(0.26 * SAMPLE_RATE)))]
+    rattle = [0.5 * (1 + math.sin(2 * math.pi * 43 * i / SAMPLE_RATE)) * s for i, s in enumerate(decay_noise(rng, 0.16, 0.035, 1400, 6500))]
+    thud = resonate(decay_noise(rng, 0.14, 0.010, 70, 900), [(118, 45, 2.4), (236, 80, 1.0)])
+    return speaker(mix((ring, 0.75, 0.0), (thud, 1.5, 0.010), (rattle, 0.22, 0.012), (decay_noise(rng, 0.03, 0.002, 1500, 12000), 0.55, 0.0)), 80, 11000, 1.15)
+
+
+def make_hit_pop(rng):
+    return mix((bubble(0.08, 420, 980, 0.02), 1.0, 0.0), (wood_tap(rng, 1180), 1.4, 0.0))
+
+
+def make_bank_chime(rng):
+    """The same pop, then three toy bells going up."""
+    layers = [(make_hit_pop(rng), 0.9, 0.0)]
+    for step, name in enumerate(("E5", "G#5", "B5")):
+        layers.append((pluck(note(name, 1), 0.42, bell, 0.11), 0.42, 0.03 + step * 0.055))
+    return mix(*layers)
+
+
+def beep(frequency, duration, shape=sine):
+    return held(frequency, duration, shape, attack=0.004, release=0.02)
+
+
+def make_cam_boot(rng):
+    """A baby monitor waking up: beep, then boop a fourth below."""
+    return speaker(mix((beep(1318.5, 0.11), 0.7, 0.0), (beep(987.8, 0.17), 0.75, 0.15), (decay_noise(rng, 0.03, 0.004, 900, 7000), 0.25, 0.0)), 350, 5200, 1.1)
+
+
+def make_cam_off(rng):
+    return speaker(mix((beep(987.8, 0.08), 0.6, 0.0), (beep(659.3, 0.14), 0.6, 0.09), (wood_tap(rng, 540), 1.2, 0.2)), 300, 5200, 1.1)
+
+
+def make_cam_chime(rng):
+    """The parent receiver: two clear bells through a small plastic speaker."""
+    layers = [(decay_noise(rng, 0.05, 0.012, 1500, 9000), 0.12, 0.0)]
+    for at, name in ((0.03, "E5"), (0.17, "B5")):
+        layers += [(pluck(note(name, 1), 0.55, bell, 0.14), 0.5, at), (pluck(note(name), 0.45, sine, 0.1), 0.35, at)]
+    return speaker(mix(*layers), 420, 7800, 1.1)
+
+
+def make_cam_panic(rng):
+    """The same receiver, losing its mind over a fart."""
+    layers = [(decay_noise(rng, 0.9, 0.5, 1200, 6500), 0.35, 0.0)]
+    for hit in range(6):
+        layers.append((beep(1568.0 if hit % 2 else 1174.7, 0.11, square), 0.4, 0.02 + hit * 0.135))
+    return speaker(mix(*layers), 420, 6200, 1.5)
+
+
+def make_monitor(rng, on):
+    """A button, a breath of static and a rising or falling blip."""
+    static = decay_noise(rng, 0.22 if on else 0.12, 0.09 if on else 0.03, 900, 6500)
+    blip = bubble(0.12, 520, 1040, 0.06) if on else bubble(0.12, 900, 380, 0.05)
+    return speaker(mix((wood_tap(rng, 880), 1.6, 0.0), (static, 0.4, 0.02), (blip, 0.5, 0.05)), 300, 7000, 1.2)
+
+
+def make_sticker_slap(rng):
+    """A palm on plastic, with a wet little peel of paper."""
+    slap = resonate(decay_noise(rng, 0.1, 0.005, 200, 8000), [(420, 110, 1.6), (1250, 260, 0.8)])
+    return mix((slap, 1.5, 0.0), (decay_noise(rng, 0.09, 0.025, 2600, 11000), 0.45, 0.02))
+
+
+def make_switch_click(rng):
+    """A wall switch: the rocker goes over, and the spring lands."""
+    snap = resonate(decay_noise(rng, 0.05, 0.0018, 700, 12000), [(1750, 210, 1.0), (3400, 420, 0.6), (620, 120, 0.8)])
+    return mix((snap, 0.45, 0.0), (snap, 1.0, 0.022)) + silence(0.03)
+
+
+def make_latch_click(rng):
+    """A small steel tongue flipping over: two bright ticks and a short ring."""
+    tick = resonate(decay_noise(rng, 0.09, 0.0016, 1200, 14000), [(3150, 45, 1.0), (5230, 70, 0.7), (1480, 120, 0.5)])
+    return mix((tick, 0.5, 0.0), (tick, 1.0, 0.07), (decay_noise(rng, 0.05, 0.012, 2500, 9000), 0.12, 0.02)) + silence(0.03)
+
+
+def make_door_slide(rng):
+    """A door on rollers, and the soft bump at the end of its track."""
+    roll = []
+    rumble = decay_noise(rng, 0.42, 9.0, 120, 1500)
+    for i, value in enumerate(rumble):
+        t = i / len(rumble)
+        roll.append(value * smoothstep(t / 0.15) * (1 - 0.6 * smoothstep((t - 0.75) / 0.25)) * (0.75 + 0.25 * math.sin(2 * math.pi * 21 * i / SAMPLE_RATE)))
+    bump = resonate(decay_noise(rng, 0.16, 0.012, 60, 1600), [(130, 50, 2.2), (310, 90, 0.9)])
+    return mix((roll, 0.9, 0.0), (bump, 1.5, 0.39))
+
+
+def make_splat(rng):
+    """One small bare foot in something it should not be in."""
+    slap = resonate(decay_noise(rng, 0.09, 0.008, 150, 5000), [(260, 90, 1.7), (820, 200, 0.9)])
+    return mix((slap, 1.3, 0.0), (bubble(0.09, 210, 520, 0.03), 0.6, 0.015), (decay_noise(rng, 0.12, 0.03, 1500, 7000), 0.35, 0.01))
+
+
+def make_heartbeat(rng):
+    """Lub-dub through a pillow. The overtones are there for laptop speakers."""
+    def thud(pitch, decay):
+        return [(math.sin(2 * math.pi * pitch * t * (1 - 0.7 * t)) + 0.45 * math.sin(4 * math.pi * pitch * t)) * math.exp(-t / decay)
+                * smoothstep(t / 0.012) for t in (i / SAMPLE_RATE for i in range(int(0.26 * SAMPLE_RATE)))]
+    muffle = OnePole(240)
+    return [muffle.process(x) for x in mix((thud(66, 0.055), 1.0, 0.0), (thud(56, 0.07), 0.72, 0.17), (decay_noise(rng, 0.1, 0.02, 40, 260), 0.35, 0.0))]
+
+
+# ---------------------------------------------------------------------------
+# Midnight Snack Run: tummies, bedclothes, the refrigerator and Mom on tiptoe
+# ---------------------------------------------------------------------------
+
+def muffle(samples, cutoff, passes=1):
+    """Under a blanket."""
+    for _ in range(passes):
+        cloth = OnePole(cutoff)
+        # Once round first, so that a loop starts the way it ends.
+        for value in samples:
+            cloth.process(value)
+        samples = [cloth.process(value) for value in samples]
+    return samples
+
+
+def make_loop_bed_pant(rng):
+    return [1.25 * value for value in muffle(make_loop_pant(rng), 850, 2)]
+
+
+def growl(rng, duration, pitch, wobble):
+    """An empty stomach: a very low, very wet voice."""
+    count = int(duration * SAMPLE_RATE)
+    phase, drift, out = 0.0, 0.0, []
+    for i in range(count):
+        t = i / count
+        drift += (rng.uniform(-1, 1) - drift) * 0.002
+        phase = (phase + curve(pitch, t) * (1 + 5.0 * drift) / SAMPLE_RATE) % 1.0
+        throb = 0.55 + 0.45 * math.sin(2 * math.pi * wobble * (1 + 0.5 * t) * i / SAMPLE_RATE + 3.0 * drift)
+        out.append((glottal(phase) - 0.33 + 0.10 * rng.uniform(-1, 1)) * throb * smoothstep(t / 0.12) * (1 - smoothstep((t - 0.72) / 0.28)))
+    return resonate(out, [(170, 90, 1.6), (390, 130, 1.1), (760, 240, 0.5)])
+
+
+def make_grumble(rng):
+    layers = [(growl(rng, 1.7, [(0, 46), (0.25, 98), (0.55, 58), (0.75, 84), (1, 38)], rng.uniform(8, 11)), 1.7, 0.0)]
+    at = 0.12
+    while at < 1.55:
+        low = rng.uniform(85, 190)
+        layers.append((bubble(rng.uniform(0.09, 0.2), low, low * rng.uniform(1.5, 2.6), 0.07), rng.uniform(0.25, 0.6), at))
+        at += rng.uniform(0.07, 0.19)
+    return speaker(mix(*layers), 45, 3200, 2.0) + silence(0.05)
+
+
+def make_gurgle(rng):
+    layers = [(growl(rng, 0.9, [(0, 70), (0.4, 120), (1, 60)], 7.0), 0.45, 0.0)]
+    for step in range(6):
+        low = rng.uniform(150, 260)
+        layers.append((bubble(rng.uniform(0.08, 0.15), low, low * rng.uniform(1.4, 2.0), 0.05), rng.uniform(0.3, 0.6), 0.08 + 0.13 * step + rng.uniform(0, 0.05)))
+    return muffle(mix(*layers), 1400) + silence(0.05)
+
+
+def make_gulp(rng):
+    layers = [(crunch(rng, 1.1), 0.5, 0.0), (bubble(0.17, 170, 460, 0.10), 1.2, 0.16), (bubble(0.10, 520, 230, 0.05), 0.7, 0.32)]
+    layers.append((voice(rng, 0.5, [(0, 470), (0.25, 520), (1, 340)], [(0, KID_AH), (0.6, KID_AH), (1, KID_OH)], breath=0.35, attack=0.06, release=0.6), 0.55, 0.46))
+    return mix(*layers) + silence(0.04)
+
+
+def make_wipe(rng):
+    """A sleeve across the face, there and back and there."""
+    layers = []
+    for rub in range(3):
+        count = int(0.23 * SAMPLE_RATE)
+        cloth = [rng.uniform(-1, 1) * math.sin(math.pi * i / count) ** 1.3 for i in range(count)]
+        layers.append((resonate(cloth, [(1500 + 420 * (rub % 2), 700, 1.0), (4200, 1700, 0.5)]), 1.0 - 0.15 * rub, 0.27 * rub))
+    layers.append((make_squeak(rng), 0.16, 0.62))
+    return mix(*layers)
+
+
+def bottles(rng, count, at, gain):
+    """What stands in the door of a refrigerator."""
+    layers = []
+    for _ in range(count):
+        pitch = rng.uniform(1700, 3300)
+        clink = resonate(decay_noise(rng, 0.22, 0.003, 700, 12000), [(pitch, 30, 1.0), (pitch * 1.63, 50, 0.6), (pitch * 2.4, 80, 0.3)])
+        layers.append((clink, gain * rng.uniform(0.5, 1.0), at + rng.uniform(0, 0.2)))
+    return layers
+
+
+def make_larder_open(rng):
+    layers = [(decay_noise(rng, 0.12, 0.02, 70, 900), 1.6, 0.0), (resonate(decay_noise(rng, 0.1, 0.006, 200, 5000), [(420, 90, 1.2), (1250, 200, 0.6)]), 0.9, 0.01)]
+    layers.append((creak(rng, 0.95, rng.uniform(150, 185)), 0.5, 0.08))
+    layers.append((creak(rng, 0.5, rng.uniform(230, 270)), 0.3, 0.55))
+    return mix(*layers, *bottles(rng, 3, 0.2, 0.35)) + silence(0.05)
+
+
+def make_larder_shut(rng):
+    layers = [(decay_noise(rng, 0.2, 0.045, 45, 480), 2.0, 0.05), (resonate(decay_noise(rng, 0.12, 0.008, 150, 3000), [(190, 60, 1.6), (520, 120, 0.7)]), 1.0, 0.05)]
+    return mix(*layers, *bottles(rng, 4, 0.08, 0.32)) + silence(0.05)
+
+
+def make_bed_whoosh(rng):
+    count = int(0.42 * SAMPLE_RATE)
+    air = Resonator(900)
+    sheet = [air.process(rng.uniform(-1, 1), lerp(900, 2600, math.sin(math.pi * i / count))) * math.sin(math.pi * (i / count) ** 0.7) ** 1.6 for i in range(count)]
+    return mix((sheet, 1.1, 0.0), (decay_noise(rng, 0.25, 0.05, 50, 500), 1.3, 0.24), (boing(0.35), 0.16, 0.25))
+
+
+def whisper(rng, duration, shapes, gain=1.0):
+    """Mom without a voice: only the breath, in the shape of the vowel."""
+    count = int(duration * SAMPLE_RATE)
+    filters = [Resonator(140), Resonator(190), Resonator(320)]
+    out = []
+    for i in range(count):
+        t = i / count
+        noise = rng.uniform(-1, 1)
+        level = smoothstep(t / 0.18) * (1 - smoothstep((t - 0.7) / 0.3))
+        out.append(sum(f.process(noise, c) * g for f, c, g in zip(filters, curve(shapes, t), (0.8, 1.0, 0.7))) * level * gain)
+    return out
+
+
+def make_fast_asleep(rng):
+    # "Awww..." with a little voice in it, then "fast asleep" with none.
+    parts = [0.55 * v for v in voice(rng, 0.85, [(0, 300), (0.25, 335), (1, 235)], [(0, MOM_AH), (0.45, MOM_OH), (1, MOM_OO)], breath=0.5, attack=0.12, release=0.5)]
+    parts += silence(0.22) + breathy(rng, 0.10, 3200, 9500, 0.09, 0.30)
+    parts += whisper(rng, 0.20, [(0, MOM_AH), (1, MOM_AH)]) + breathy(rng, 0.13, 5200, 12000, 0.11, 0.36) + silence(0.03) + breathy(rng, 0.03, 2600, 9000, 0.008, 0.4)
+    parts += silence(0.05) + whisper(rng, 0.10, [(0, MOM_EH), (1, MOM_EH)], 0.7) + breathy(rng, 0.15, 5200, 12000, 0.13, 0.36)
+    return parts + whisper(rng, 0.40, [(0, MOM_OO), (0.2, MOM_EE), (1, MOM_EE)]) + silence(0.03) + breathy(rng, 0.03, 400, 2500, 0.008, 0.4) + silence(0.05)
+
+
+def make_aha(rng, sharp):
+    parts = voice(rng, 0.15, [(0, 330 * sharp), (1, 370 * sharp)], [(0, MOM_AH), (1, MOM_AH)], rasp=0.2, release=0.15) + breathy(rng, 0.09, 700, 5200, 0.07, 0.5)
+    return parts + voice(rng, 0.72, [(0, 520 * sharp), (0.2, 660 * sharp), (0.6, 610 * sharp), (1, 420 * sharp)], [(0, MOM_AH), (0.8, MOM_AH), (1, MOM_EH)], rasp=0.4, vibrato=0.035) + silence(0.05)
+
+
 # Imported as bare looping waves: (folder, name, maker, seed). Code supplies the attenuation; music follows the Music slider.
 LOOPS = [
     ("Mischief", "S_Loop_TV", make_loop_tv, 501),
@@ -963,8 +1388,116 @@ LOOPS = [
     ("Chaos", "S_Loop_Phone", make_loop_phone, 603),
     ("Slapstick", "S_Loop_Giggle", make_loop_giggle, 701),
     ("Slapstick", "S_Loop_Pant", make_loop_pant, 702),
+    ("Modes", "S_Loop_Crunch", make_loop_crunch, 901),
+    ("Yard", "S_Loop_Washer", make_loop_washer, 1001),
+    ("Yard", "S_Loop_FuseBox", make_loop_fuse_box, 1002),
+    ("Bedtime", "S_Loop_BedPant", make_loop_bed_pant, 1401),
 ]
 MUSIC_LOOPS = {"S_Loop_ToyBox", "S_Loop_Chase"}
+
+
+# ---------------------------------------------------------------------------
+# Character barks: what Mom and the kids say when a player has not recorded anything
+# ---------------------------------------------------------------------------
+
+MOM_EE, MOM_EH = (330, 2350, 2950), (600, 1850, 2700)
+KID_AH, KID_OH, KID_OO, KID_EE, KID_EH = (1120, 1650, 3500), (720, 1180, 3300), (460, 1080, 3200), (410, 3050, 3800), (780, 2350, 3500)
+
+
+def breathy(rng, duration, low, high, decay=0.05, gain=0.5):
+    """The h, ch, sh and t at the front of a word."""
+    return [v * gain for v in decay_noise(rng, duration, decay, low, high)]
+
+
+def make_mom_arrives(rng, variant):
+    if variant == 0:
+        # "I'm hooo-ooome!", on the two notes every mother uses.
+        parts = voice(rng, 0.3, [(0, 300), (1, 330)], [(0, MOM_AH), (0.6, MOM_EE), (1, MOM_MM)], release=0.2) + silence(0.03)
+        parts += breathy(rng, 0.07, 700, 3000)
+        parts += voice(rng, 0.62, [(0, 500), (0.15, 525), (1, 520)], [(0, MOM_OH), (1, MOM_OH)], rasp=0.12, vibrato=0.03, release=0.1)
+        return parts + voice(rng, 0.85, [(0, 435), (1, 405)], [(0, MOM_OH), (0.6, MOM_OO), (1, MOM_MM)], rasp=0.08, vibrato=0.04) + silence(0.05)
+    # "Hello-ooo?"
+    parts = breathy(rng, 0.07, 800, 3200) + voice(rng, 0.2, [(0, 330), (1, 350)], [(0, MOM_EH), (1, MOM_MM)], release=0.15)
+    return parts + voice(rng, 1.05, [(0, 380), (0.35, 360), (1, 610)], [(0, MOM_OH), (0.7, MOM_OH), (1, MOM_OO)], rasp=0.15, vibrato=0.03) + silence(0.05)
+
+
+def make_mom_catch(rng, variant):
+    if variant == 0:
+        # "Gotcha!"
+        parts = voice(rng, 0.22, [(0, 330), (1, 410)], [(0, MOM_OH), (1, MOM_AH)], rasp=0.2, attack=0.01, release=0.12) + silence(0.05)
+        return parts + breathy(rng, 0.11, 2200, 6500, 0.06, 0.9) + voice(rng, 0.5, [(0, 560), (0.2, 590), (1, 350)], [(0, MOM_AH), (1, MOM_AH)], rasp=0.35) + silence(0.04)
+    if variant == 1:
+        # "Ah-HAAA!"
+        parts = voice(rng, 0.17, [(0, 320), (1, 345)], [(0, MOM_AH), (1, MOM_AH)], release=0.2) + silence(0.07) + breathy(rng, 0.08, 800, 3400, 0.05, 0.7)
+        return parts + voice(rng, 0.75, [(0, 520), (0.25, 620), (1, 400)], [(0, MOM_AH), (1, MOM_AH)], rasp=0.4, vibrato=0.04) + silence(0.04)
+    # "Come 'ere, you!"
+    parts = voice(rng, 0.17, [(0, 300), (1, 280)], [(0, MOM_AH), (1, MOM_MM)], attack=0.01, release=0.2) + silence(0.02)
+    parts += voice(rng, 0.26, [(0, 400), (1, 340)], [(0, MOM_EE), (1, MOM_EH)], rasp=0.15, release=0.15) + silence(0.05)
+    return parts + voice(rng, 0.5, [(0, 480), (0.3, 520), (1, 280)], [(0, MOM_EE), (0.3, MOM_OO), (1, MOM_OO)], rasp=0.25) + silence(0.04)
+
+
+def make_mom_bonk(rng, variant):
+    if variant == 0:
+        # "HA!"
+        return breathy(rng, 0.07, 800, 3600, 0.05, 0.8) + voice(rng, 0.42, [(0, 560), (0.2, 600), (1, 340)], [(0, MOM_AH), (1, MOM_AH)], rasp=0.45, attack=0.012) + silence(0.04)
+    if variant == 1:
+        # "Bullseye!", more or less.
+        parts = voice(rng, 0.2, [(0, 380), (1, 420)], [(0, MOM_MM), (0.3, MOM_OO), (1, MOM_OH)], attack=0.01, release=0.15) + breathy(rng, 0.08, 4000, 9000, 0.08, 0.6)
+        return parts + voice(rng, 0.5, [(0, 560), (0.3, 540), (1, 330)], [(0, MOM_AH), (0.4, MOM_AH), (1, MOM_EE)], rasp=0.25) + silence(0.04)
+    # A short, satisfied laugh.
+    parts = []
+    for index, pitch in enumerate((470, 440, 400, 350)):
+        parts += breathy(rng, 0.045, 800, 3200, 0.04, 0.5) + voice(rng, 0.12, [(0, pitch), (1, pitch * 0.9)], [(0, MOM_AH), (1, MOM_EH)], rasp=0.2, attack=0.012, release=0.4)
+    return parts + silence(0.04)
+
+
+def make_kid_picked_up(rng, variant):
+    if variant == 0:
+        # "NOOOOO!"
+        return voice(rng, 1.15, [(0, 520), (0.2, 820), (0.6, 760), (1, 470)], [(0, KID_EE), (0.12, KID_OH), (0.8, KID_OH), (1, KID_OO)],
+                     breath=0.1, rasp=0.4, vibrato=0.05) + silence(0.04)
+    if variant == 1:
+        # A squeal that slides up as the floor goes away.
+        return voice(rng, 0.8, [(0, 560), (0.5, 1080), (0.8, 1120), (1, 860)], [(0, KID_EH), (0.5, KID_EE), (1, KID_EE)],
+                     breath=0.12, rasp=0.25, vibrato=0.06) + silence(0.04)
+    # "Hey! Hey! Hey!"
+    parts = []
+    for pitch in (600, 660, 740):
+        parts += breathy(rng, 0.04, 1000, 4200, 0.04, 0.5) + voice(rng, 0.2, [(0, pitch), (0.4, pitch * 1.2), (1, pitch * 0.85)],
+                                                                   [(0, KID_EH), (1, KID_EE)], rasp=0.3, attack=0.012) + silence(0.06)
+    return parts
+
+
+def make_kid_jailbreak(rng, variant):
+    if variant == 0:
+        # "Wheeeee!"
+        return voice(rng, 1.1, [(0, 480), (0.3, 900), (0.7, 980), (1, 720)], [(0, KID_OO), (0.2, KID_EE), (1, KID_EE)], breath=0.1, rasp=0.15, vibrato=0.05) + silence(0.04)
+    if variant == 1:
+        # "Ya-HOOO!"
+        parts = voice(rng, 0.24, [(0, 520), (1, 640)], [(0, KID_EE), (0.4, KID_AH), (1, KID_AH)], rasp=0.2, release=0.12) + breathy(rng, 0.05, 1000, 4000)
+        return parts + voice(rng, 0.8, [(0, 820), (0.3, 960), (1, 640)], [(0, KID_OO), (1, KID_OO)], rasp=0.2, vibrato=0.05) + silence(0.04)
+    # Giggling all the way out.
+    parts = []
+    for index in range(7):
+        pitch = 760 * rng.uniform(0.92, 1.12) * (1 - 0.035 * index)
+        parts += breathy(rng, 0.03, 1200, 4500, 0.03, 0.4) + voice(rng, 0.085, [(0, pitch), (1, pitch * 0.86)], [(0, KID_EE), (1, KID_EH)], breath=0.14, attack=0.01, release=0.4)
+    return parts + silence(0.04)
+
+
+def make_kid_bonked(rng, variant):
+    if variant == 0:
+        # "Ow!"
+        return voice(rng, 0.42, [(0, 620), (0.2, 780), (1, 430)], [(0, KID_AH), (0.4, KID_AH), (1, KID_OO)], rasp=0.35, attack=0.012) + silence(0.04)
+    if variant == 1:
+        # "Oof!"
+        return voice(rng, 0.24, [(0, 540), (1, 330)], [(0, KID_OH), (1, KID_OO)], rasp=0.3, attack=0.01) + breathy(rng, 0.14, 1500, 7000, 0.07, 0.5) + silence(0.04)
+    # A dizzy "bwuh-uh-uh".
+    return voice(rng, 0.8, [(0, 560), (0.2, 620), (0.4, 480), (0.6, 560), (0.8, 420), (1, 360)], [(0, KID_OO), (0.3, KID_AH), (0.6, KID_OH), (1, KID_AH)],
+                 breath=0.12, rasp=0.15, vibrato=0.07) + silence(0.04)
+
+
+def takes(prefix, maker, count, seed):
+    return [(f"S_Voice_{prefix}_{n + 1}", lambda rng, n=n: maker(rng, n), seed + n) for n in range(count)]
 
 
 # Each cue: (folder, cue name, [(wave name, maker, seed)], pitch min, pitch max, volume min, volume max, falloff).
@@ -988,14 +1521,48 @@ CUES = [
     ("Mischief", "SC_MomMutter", [(f"S_MomMutter_{n + 1}", make_mutter, 410 + n) for n in range(3)], 0.95, 1.05, 0.9, 1.0, 0.0),
     ("Mischief", "SC_Squeak", [(f"S_Squeak_{n + 1}", make_squeak, 420 + n) for n in range(3)], 0.94, 1.08, 1.0, 1.0, 0.0),
     ("Mischief", "SC_Whoopee", [(f"S_Whoopee_{n + 1}", make_whoopee, 430 + n) for n in range(2)], 0.94, 1.08, 1.0, 1.0, 0.0),
+    ("Mischief", "SC_Rattle", [(f"S_Rattle_{n + 1}", make_rattle, 450 + n) for n in range(3)], 0.92, 1.12, 1.0, 1.0, 0.0),
+    ("Mischief", "SC_FoamBoop", [(f"S_FoamBoop_{n + 1}", make_foam_boop, 460 + n) for n in range(3)], 0.9, 1.14, 1.0, 1.0, 0.0),
     ("Mischief", "SC_LegoSpill", [(f"S_LegoSpill_{n + 1}", make_lego_spill, 440 + n) for n in range(2)], 0.95, 1.05, 0.95, 1.0, 0.0),
     ("Slapstick", "SC_Bamboozled", [(f"S_Bamboozled_{n + 1}", make_bamboozled, 710 + n) for n in range(2)], 0.95, 1.06, 0.8, 0.8, 0.0),
     ("Slapstick", "SC_Tumble", [(f"S_Tumble_{n + 1}", make_tumble, 720 + n) for n in range(2)], 0.95, 1.06, 1.0, 1.0, 0.0),
+    ("Modes", "SC_JarEmpty", [(f"S_JarEmpty_{n + 1}", make_jar_empty, 910 + n) for n in range(2)], 0.96, 1.05, 1.0, 1.0, 0.0),
+    ("Modes", "SC_Disguise", [(f"S_Disguise_{n + 1}", make_disguise, 920 + n) for n in range(2)], 0.94, 1.08, 0.9, 1.0, 0.0),
+    ("Modes", "SC_PropTaunt", [(f"S_PropTaunt_{n + 1}", make_prop_taunt, 930 + n) for n in range(3)], 0.94, 1.08, 1.0, 1.0, 0.0),
+    ("Yard", "SC_Boing", [(f"S_Boing_{n + 1}", make_boing, 1010 + n) for n in range(3)], 0.94, 1.08, 1.0, 1.0, 0.0),
+    ("Yard", "SC_Leaves", [(f"S_Leaves_{n + 1}", make_leaves, 1020 + n) for n in range(3)], 0.92, 1.1, 0.9, 1.0, 0.0),
+    ("Yard", "SC_ChuteSlide", [("S_ChuteSlide", make_chute_slide, 1030)], 0.97, 1.05, 1.0, 1.0, 0.0),
+    ("Yard", "SC_ChuteRattle", [(f"S_ChuteRattle_{n + 1}", make_chute_rattle, 1040 + n) for n in range(2)], 0.95, 1.05, 1.0, 1.0, 0.0),
     ("Interface", "SC_UiHover", [(f"S_UiHover_{n + 1}", make_ui_hover, 800 + n) for n in range(4)], 0.97, 1.06, 1.0, 1.0, 0.0),
     ("Interface", "SC_UiClick", [(f"S_UiClick_{n + 1}", make_ui_click, 810 + n) for n in range(3)], 0.99, 1.02, 1.0, 1.0, 0.0),
     ("Interface", "SC_UiTab", [(f"S_UiTab_{n + 1}", make_ui_tab, 820 + n) for n in range(2)], 0.98, 1.04, 1.0, 1.0, 0.0),
     ("Interface", "SC_UiPop", [(f"S_UiPop_{n + 1}", make_ui_pop, 830 + n) for n in range(2)], 0.92, 1.12, 1.0, 1.0, 0.0),
     ("Interface", "SC_UiCreak", [(f"S_UiCreak_{n + 1}", make_ui_creak, 840 + n) for n in range(2)], 0.92, 1.1, 1.0, 1.0, 0.0),
+    ("Feel", "SC_GlassTink", [(f"S_GlassTink_{n + 1}", make_glass_tink, 1290 + n) for n in range(3)], 1.0, 1.0, 1.0, 1.0, 0.0),
+    ("Feel", "SC_Thwack", [(f"S_Thwack_{n + 1}", make_thwack, 1210 + n) for n in range(3)], 1.0, 1.0, 1.0, 1.0, 0.0),
+    ("Feel", "SC_HitPop", [("S_HitPop", make_hit_pop, 1220)], 1.0, 1.0, 1.0, 1.0, 0.0),
+    ("Feel", "SC_BankChime", [("S_BankChime", make_bank_chime, 1221)], 1.0, 1.0, 1.0, 1.0, 0.0),
+    ("Feel", "SC_Heartbeat", [("S_Heartbeat", make_heartbeat, 1222)], 1.0, 1.0, 1.0, 1.0, 0.0),
+    ("Detective", "SC_CamBoot", [("S_CamBoot", make_cam_boot, 1310)], 1.0, 1.0, 1.0, 1.0, 0.0),
+    ("Detective", "SC_CamOff", [("S_CamOff", make_cam_off, 1311)], 1.0, 1.0, 1.0, 1.0, 0.0),
+    ("Detective", "SC_CamChime", [("S_CamChime", make_cam_chime, 1312)], 1.0, 1.0, 1.0, 1.0, 0.0),
+    ("Detective", "SC_CamPanic", [("S_CamPanic", make_cam_panic, 1313)], 1.0, 1.0, 1.0, 1.0, 0.0),
+    ("Detective", "SC_MonitorOn", [("S_MonitorOn", lambda rng: make_monitor(rng, True), 1314)], 1.0, 1.0, 1.0, 1.0, 0.0),
+    ("Detective", "SC_MonitorOff", [("S_MonitorOff", lambda rng: make_monitor(rng, False), 1315)], 1.0, 1.0, 1.0, 1.0, 0.0),
+    ("Detective", "SC_StickerSlap", [(f"S_StickerSlap_{n + 1}", make_sticker_slap, 1320 + n) for n in range(2)], 0.95, 1.06, 1.0, 1.0, 0.0),
+    ("Detective", "SC_SwitchClick", [(f"S_SwitchClick_{n + 1}", make_switch_click, 1330 + n) for n in range(2)], 0.97, 1.04, 1.0, 1.0, 0.0),
+    ("Detective", "SC_LatchClick", [(f"S_LatchClick_{n + 1}", make_latch_click, 1340 + n) for n in range(2)], 0.97, 1.04, 1.0, 1.0, 0.0),
+    ("Detective", "SC_DoorSlide", [("S_DoorSlide", make_door_slide, 1350)], 0.97, 1.04, 1.0, 1.0, 0.0),
+    ("Detective", "SC_Splat", [(f"S_Splat_{n + 1}", make_splat, 1360 + n) for n in range(3)], 0.93, 1.09, 0.9, 1.0, 0.0),
+    ("Bedtime", "SC_Gurgle", [(f"S_Gurgle_{n + 1}", make_gurgle, 1410 + n) for n in range(2)], 0.95, 1.06, 1.0, 1.0, 0.0),
+    ("Bedtime", "SC_Grumble", [(f"S_Grumble_{n + 1}", make_grumble, 1420 + n) for n in range(3)], 0.92, 1.10, 1.0, 1.0, 0.0),
+    ("Bedtime", "SC_Gulp", [(f"S_Gulp_{n + 1}", make_gulp, 1430 + n) for n in range(2)], 0.95, 1.08, 1.0, 1.0, 0.0),
+    ("Bedtime", "SC_Wipe", [(f"S_Wipe_{n + 1}", make_wipe, 1440 + n) for n in range(2)], 0.96, 1.05, 1.0, 1.0, 0.0),
+    ("Bedtime", "SC_LarderOpen", [(f"S_LarderOpen_{n + 1}", make_larder_open, 1450 + n) for n in range(2)], 0.96, 1.05, 1.0, 1.0, 0.0),
+    ("Bedtime", "SC_LarderShut", [(f"S_LarderShut_{n + 1}", make_larder_shut, 1460 + n) for n in range(2)], 0.96, 1.05, 1.0, 1.0, 0.0),
+    ("Bedtime", "SC_BedWhoosh", [(f"S_BedWhoosh_{n + 1}", make_bed_whoosh, 1470 + n) for n in range(2)], 0.94, 1.08, 1.0, 1.0, 0.0),
+    ("Bedtime", "SC_FastAsleep", [(f"S_FastAsleep_{n + 1}", make_fast_asleep, 1480 + n) for n in range(2)], 0.98, 1.03, 1.0, 1.0, 0.0),
+    ("Bedtime", "SC_Aha", [("S_Aha_1", lambda rng: make_aha(rng, 1.0), 1490), ("S_Aha_2", lambda rng: make_aha(rng, 1.12), 1491)], 0.98, 1.03, 1.0, 1.0, 0.0),
     ("Chaos", "SC_ChaosSting", [("S_ChaosSting", make_chaos_sting, 610)], 1.0, 1.0, 1.0, 1.0, 0.0),
     ("Chaos", "SC_Overdrive", [("S_Overdrive", make_overdrive, 611)], 1.0, 1.0, 1.0, 1.0, 0.0),
     ("Chaos", "SC_PowerDown", [("S_PowerDown", lambda rng: make_power(rng, True), 612)], 1.0, 1.0, 1.0, 1.0, 0.0),
@@ -1007,23 +1574,39 @@ CUES = [
     ("Chaos", "SC_SugarRush", [(f"S_SugarRush_{n + 1}", make_sugar_rush, 640 + n) for n in range(2)], 0.97, 1.08, 1.0, 1.0, 0.0),
 ]
 for weight, heavy, base_seed in (("Kid", False, 100), ("Mom", True, 200)):
-    for surface_index, surface in enumerate(("Wood", "Carpet", "Tile", "Stairs")):
+    for surface_index, surface in enumerate(("Wood", "Carpet", "Tile", "Stairs", "Grass", "Concrete", "Water")):
         seed = base_seed + surface_index * 10
         waves = [(f"S_Step_{weight}_{surface}_{n + 1}", step_maker(surface, heavy), seed + n) for n in range(4)]
         CUES.append(("Footsteps", f"SC_Step_{weight}_{surface}", waves, 0.94, 1.06, 0.9, 1.0, 0.0))
 
 
+# Single waves instead of cues: the server picks one, so everybody hears the same line. Scripts/create_voice_bank.py ties them to events.
+VOICE_ROOT = "/Game/House/Imported/Audio/Voices"
+VOICES = (takes("MomArrives", make_mom_arrives, 2, 1100) + takes("MomCatch", make_mom_catch, 3, 1110) + takes("MomBonk", make_mom_bonk, 3, 1120)
+          + takes("KidPickedUp", make_kid_picked_up, 3, 1130) + takes("KidJailbreak", make_kid_jailbreak, 3, 1140) + takes("KidBonked", make_kid_bonked, 3, 1150))
+
+
+def render_voices(directory, only=None):
+    paths = []
+    for name, maker, seed in VOICES if not only or "Voices" in only else ():
+        path = directory / "Voices" / f"{name}.wav"
+        write_wav(path, finish(maker(random.Random(seed))))
+        paths.append((name, path))
+        print(f"Wrote {path}")
+    return paths
+
+
 def render_all(directory, only=None):
     written = []
     for folder, cue_name, entries, *settings in CUES:
-        if only and folder not in only:
+        if only and not only & {folder, cue_name}:
             continue
         paths = []
         for name, maker, seed in entries:
             path = directory / folder / f"{name}.wav"
             samples = maker(random.Random(seed))
             # Footsteps and menu ticks start on a sharp transient, so keep their fade-in under a millisecond.
-            write_wav(path, finish(samples, fade_in=0.0006) if folder in ("Footsteps", "Interface") else finish(samples))
+            write_wav(path, finish(samples, fade_in=0.0006) if folder in ("Footsteps", "Interface", "Feel") else finish(samples))
             paths.append((name, path))
             print(f"Wrote {path}")
         written.append((folder, cue_name, paths, settings))
@@ -1106,11 +1689,17 @@ def main():
         out = Path("Saved/HouseGenerator/ComedyAudio")
         render_all(out.resolve(), only)
         render_loops(out.resolve(), only)
+        render_voices(out.resolve(), only)
         return
     import unreal as ue
     scratch = Path(ue.Paths.project_saved_dir()).resolve() / "HouseGenerator" / "ComedyAudio"
     import_into_unreal(render_all(scratch, only))
     import_loops(render_loops(scratch, only))
+    if voices := render_voices(scratch, only):
+        for wave_asset in import_waves(voices, VOICE_ROOT):
+            wave_asset.set_editor_property("sound_class_object", ue.EditorAssetLibrary.load_asset(SFX_CLASS))
+            ue.EditorAssetLibrary.save_loaded_asset(wave_asset, only_if_is_dirty=False)
 
 
-main()
+if __name__ == "__main__":
+    main()

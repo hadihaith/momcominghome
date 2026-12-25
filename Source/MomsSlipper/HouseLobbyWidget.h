@@ -1,9 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "HouseAudioSettings.h"
-#include "GenericPlatform/GenericWindow.h"
-#include "Styling/SlateTypes.h"
+#include "HouseMenuKit.h"
+#include "HouseRosterActions.h"
 #include "Widgets/SCompoundWidget.h"
 
 class AHouseController;
@@ -12,13 +11,22 @@ class AHouseHUD;
 class AHousePlayerState;
 class SButton;
 class SEditableTextBox;
+class SBox;
+class SHouseGuideDrawer;
+class SHouseSettingsPanel;
+class SHouseRosterList;
 class SScrollBox;
 class SVerticalBox;
 class SWidgetSwitcher;
 class UHouseGameInstance;
+class UHouseVoiceClips;
+struct FHouseRulesConfig;
+enum class EHouseVoiceEvent : uint8;
 
-enum class EHouseLobbyView : uint8 { Title, Browser, Connected, Options };
+/** Title and Connected are the rail on its own. The others are the pane beside it, one at a time. */
+enum class EHouseLobbyView : uint8 { Title, Browser, Connected, Options, Clips, Guide, Match, Invite, Rules };
 
+/** The home screen, and the lobby of a house: a rail on the left, and whatever its entries open beside it. */
 class SHouseLobbyWidget : public SCompoundWidget
 {
 public:
@@ -31,35 +39,29 @@ public:
     void Hide();
     void RestoreFocus();
     EHouseLobbyView GetView() const { return View; }
+    /** HOW TO PLAY, at Card. Back from the cards leads to wherever they were opened. */
+    void OpenGuide(int32 Card = 0);
+    void Back();
     virtual void Tick(const FGeometry& Geometry, double CurrentTime, float DeltaTime) override;
     virtual bool SupportsKeyboardFocus() const override { return true; }
     virtual FReply OnPreviewKeyDown(const FGeometry& Geometry, const FKeyEvent& Event) override;
+    virtual FReply OnPreviewMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& Event) override;
     virtual FReply OnMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& Event) override;
 
 private:
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
     friend class FHouseLobbySlateTest;
+    friend class FHouseResponsiveTest;
 #endif
-    enum class EOptionsTab : uint8 { General, Sound, Video, Controls };
-    enum class EConfirmation : uint8 { None, Quit, Leave };
+    enum class EConfirmation : uint8 { None, Quit, Leave, Roster };
 
-    void InitStyles();
-    void LoadSettings();
-    void PreviewAudio();
-    void SaveAudio();
-    void ReadResolutions();
-    void ApplyVideo();
-    bool IsVideoDirty() const;
     void SetView(EHouseLobbyView Next);
-    void SetTab(EOptionsTab Next);
     void SetConfirmation(EConfirmation Next);
-    void Back();
     void OpenBrowser();
     void RefreshLists();
     void SelectLobby(int32 Index, bool bFocus);
     void JoinSelected();
     void JoinCode();
-    void ToggleStreamerMode();
     FText GetShownJoinCode() const;
     void CopyJoinCode();
 
@@ -73,80 +75,71 @@ private:
     bool CanLeave() const;
     bool IsBusy() const;
     bool IsEditingCode() const;
-    bool NavigateFocus(int32 Step, uint32 UserIndex);
 
-    FText GetNetworkLabel() const;
-    FText GetLegend() const;
-    FText GetStatus() const;
+    /** The view with no pane open. */
+    EHouseLobbyView GetBase() const;
+    /** What the focus starts in: the open pane, or the rail. */
+    TSharedPtr<SWidget> GetColumn() const;
+    /** News from the session and the round shows for a few seconds, or for as long as it keeps the menu busy. */
+    void ReadNotice(double Time);
+    /** Whether the Controls page was waiting for it. */
+    bool TakeKey(const FKey& Key, bool bRepeat);
     TSharedRef<SWidget> BuildTitle();
+    TSharedRef<SWidget> BuildNotice();
     TSharedRef<SWidget> BuildBrowser();
-    TSharedRef<SWidget> BuildOptions();
     TSharedRef<SWidget> BuildConnected();
+    /** Mode, roles and bots. */
+    TSharedRef<SWidget> BuildMatch();
+    /** The house rules: one click for a preset, a row for each rule, and a way back to the usual ones. */
+    TSharedRef<SWidget> BuildRules();
+    const FHouseRulesConfig& GetRules() const;
+    TSharedRef<SWidget> BuildInvite();
+    /** Record, hear and clear a sound for each big moment. */
+    TSharedRef<SWidget> BuildClips();
+    TSharedRef<SWidget> BuildClipRow(EHouseVoiceEvent Slot, const TCHAR* Name);
+    TSharedRef<SWidget> BuildBack();
+    UHouseVoiceClips* Clips() const;
     TSharedRef<SWidget> BuildModal();
-    TSharedRef<SWidget> BuildGeneral();
-    TSharedRef<SWidget> BuildSound();
-    TSharedRef<SWidget> BuildVideo();
-    TSharedRef<SWidget> BuildControls();
-    TSharedRef<SButton> Button(TAttribute<FText> Label, TFunction<void()> Action,
-        TAttribute<bool> Enabled = true, bool bTabSound = false, const FButtonStyle* Style = nullptr);
-    TSharedRef<SWidget> RailAction(TAttribute<FText> Label, TFunction<void()> Action, int32 Order,
-        TAttribute<bool> Enabled = true);
-    TSharedRef<SWidget> Heading(const TCHAR* Text);
-    TSharedRef<SWidget> Drawer(TSharedRef<SWidget> Content);
-    TSharedRef<SWidget> Setting(const TCHAR* Label, TAttribute<FText> Value, TFunction<void(int32)> Change);
     void RebuildBrowser();
-    void RebuildRoster();
     TSharedPtr<SWidget> FirstFocusable(const TSharedPtr<SWidget>& Root) const;
 
     TWeakObjectPtr<AHouseHUD> OwnerHUD;
     EHouseLobbyView View = EHouseLobbyView::Title;
-    EOptionsTab Tab = EOptionsTab::General;
+    EHouseLobbyView GuideFrom = EHouseLobbyView::Title;
     EConfirmation Confirmation = EConfirmation::None;
+    HouseRoster::FQuestion RosterQuestion;
     bool bNeedsFocus = true;
     bool bOnlineServiceReady = false;
-    bool bGamepad = false;
-    bool bAudioDirty = false;
-    bool bPendingVSync = true;
-    FHouseVolumeSettings Volumes;
-    float PendingFrameRate = 0.f;
-    float PendingResolutionScale = 100.f;
-    static constexpr float TaglineSeconds = 6.f;
+    static constexpr float EmoteHintSeconds = 8.f;
+    static constexpr double NoticeSeconds = 8.0;
     float IntroElapsed = 0.f;
-    float RailWidth = 510.f;
+    float PaneElapsed = 0.f;
     double NextOnlineCheck = 0.0;
     double NextListRefresh = 0.0;
     double CopiedUntil = 0.0;
-    int32 PendingQuality = 2;
-    EWindowMode::Type PendingMode = EWindowMode::WindowedFullscreen;
-    FIntPoint PendingResolution = FIntPoint(1920, 1080);
-    TArray<FIntPoint> Resolutions;
-    FString Version;
+    double NoticeUntil = 0.0;
+    FText Notice;
+    FString SeenStatus;
+    FString SeenResult;
     FString LobbyListKey;
-    FString RosterKey;
-    TSharedPtr<SWidgetSwitcher> Views;
-    TSharedPtr<SWidgetSwitcher> OptionPages;
-    TSharedPtr<SWidget> ModalContent;
+    TSharedPtr<SWidgetSwitcher> Rails;
+    TSharedPtr<SWidgetSwitcher> Panes;
+    TSharedPtr<SBox> ModalContent;
     TSharedPtr<SButton> ModalCancel;
+    TSharedPtr<SWidget> StartSlot;
     /** The title itself is a button: poke it and see. */
     TSharedPtr<SButton> TitleLockup;
     TSharedPtr<SEditableTextBox> JoinCodeInput;
     TSharedPtr<SVerticalBox> LobbyList;
-    TSharedPtr<SVerticalBox> Roster;
+    TSharedPtr<SHouseRosterList> Roster;
     TSharedPtr<SScrollBox> LobbyScroll;
     TArray<TSharedPtr<SButton>> BrowserRows;
-    TArray<TSharedPtr<SButton>> Tabs;
+    /** Where the focus goes once a question is answered. */
     TWeakPtr<SWidget> PreviousFocus;
-    FSlateBrush DrawerBrush;
-    FSlateBrush RuleBrush;
-    FSlateBrush TagBrush;
-    FSlateBrush DotBrush;
-    FButtonStyle ActionStyle;
-    FButtonStyle RailStyle;
-    FButtonStyle StartStyle;
-    FButtonStyle TitleStyle;
-    FButtonStyle TabInactiveButtonStyle;
-    FButtonStyle TabActiveButtonStyle;
-    FButtonStyle RowSelectedStyle;
-    FEditableTextBoxStyle CodeStyle;
-    FSliderStyle VolumeStyle;
+    /** The entry that opened the pane. */
+    TWeakPtr<SWidget> RailEntry;
+    HouseMenu::FKit Kit;
+    const HouseMenu::FStyles& Styles = HouseMenu::FStyles::Get();
+    TSharedPtr<SHouseSettingsPanel> Settings;
+    TSharedPtr<SHouseGuideDrawer> Guide;
 };

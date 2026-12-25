@@ -9,6 +9,7 @@
 #include "HouseLobbyStage.h"
 #include "HousePlayerState.h"
 #include "HouseSeeker.h"
+#include "HouseTestWorld.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
@@ -28,9 +29,7 @@ bool FHouseLobbyStageTest::RunTest(const FString& Parameters)
     GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     ON_SCOPE_EXIT
     {
-        World->EndPlay(EEndPlayReason::RemovedFromWorld);
-        World->DestroyWorld(false);
-        GEngine->DestroyWorldContext(World);
+        HouseTestWorld::Destroy(*World);
     };
     World->InitializeActorsForPlay(FURL());
     World->SetBegunPlay(true);

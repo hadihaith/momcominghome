@@ -1,81 +1,88 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "HouseMenuKit.h"
 #include "HouseTypes.h"
-#include "Styling/SlateTypes.h"
-#include "Widgets/SCompoundWidget.h"
 
 class AHouseController;
 class AHouseGameState;
 class AHouseHUD;
-class AHousePlayerState;
 class SBox;
-class SButton;
-class SOverlay;
+class SHouseLetterbox;
+class SHousePolaroidWall;
 class SVerticalBox;
 
-class SHouseRoundEndWidget : public SCompoundWidget
+/**
+ * After the victory scene: who won, up to three awards, where to go next and the Polaroids on the fridge. Everything else about
+ * the match is a TAB away.
+ */
+class SHouseRoundEndWidget final : public SCompoundWidget
 {
 public:
     SLATE_BEGIN_ARGS(SHouseRoundEndWidget) {}
         SLATE_ARGUMENT(TWeakObjectPtr<AHouseHUD>, OwnerHUD)
     SLATE_END_ARGS()
 
+    static constexpr int32 MaxAwards = 3;
+
     void Construct(const FArguments& InArgs);
     void Show();
     void Hide();
-    void RestoreFocus();
+    void RestoreFocus() { bNeedsFocus = true; }
+    /** The scoreboard, and the host's options for the next round. */
+    void ShowStats(bool bShow);
+    bool AreStatsShown() const { return bStats; }
+    SHousePolaroidWall& GetPolaroids() const { return *Polaroids; }
 
     virtual void Tick(const FGeometry& Geometry, double CurrentTime, float DeltaTime) override;
     virtual bool SupportsKeyboardFocus() const override { return true; }
     virtual FReply OnPreviewKeyDown(const FGeometry& Geometry, const FKeyEvent& Event) override;
-    virtual FReply OnMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& Event) override;
 
 private:
-#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
-    friend class FHouseRoundEndTest;
-#endif
-
-    void InitStyles();
-    void RebuildAwards();
-    void RebuildRoster();
-    bool NavigateFocus(int32 Step, uint32 UserIndex);
-    TSharedRef<SWidget> BuildAwardsPanel();
-    TSharedRef<SWidget> BuildRosterPanel();
-    TSharedRef<SWidget> BuildFlowBar();
-    TSharedRef<SButton> ActionButton(TAttribute<FText> Label, const TCHAR* KeyLabel, bool bPrimary,
-        TFunction<void()> Action, TAttribute<bool> Enabled = true);
-    TSharedRef<SButton> TogglePill(TAttribute<FText> Label, TFunction<void()> Action,
-        TAttribute<bool> Active = false, TAttribute<bool> Enabled = true);
+    TSharedRef<SWidget> BuildFlash();
+    TSharedRef<SWidget> BuildClimax();
+    TSharedRef<SWidget> BuildResult();
+    TSharedRef<SWidget> BuildStats();
+    void WriteAwards(const AHouseGameState& Game);
+    void WriteStats(const AHouseGameState& Game);
+    TSharedRef<SWidget> BuildAward(const FHouseAward& Award, int32 Index) const;
+    TSharedRef<SWidget> BuildRow(const FHousePlayerSummary& Row) const;
+    /** As this player may see it: Streamer Mode hides the names of the others. */
+    FString GetName(const FHousePlayerSummary& Row) const;
+    void GoToLobby();
 
     AHouseController* Controller() const;
     const AHouseGameState* State() const;
-    const AHousePlayerState* LocalState() const;
+    bool DidMomWin() const;
     bool IsHost() const;
-    bool IsInPie() const;
-    bool IsBeatTwoReady() const;
+    bool CanPlayAgain() const;
+    /** Leaving would end a session in the editor. */
+    bool CanLeave() const;
+    bool IsResultReady() const;
     double GetElapsedReal() const;
+    float GetResultAge() const;
+    /** Between the menu and the photos, or within either. */
+    bool Navigate(const FIntPoint& Direction, uint32 UserIndex) const;
 
     TWeakObjectPtr<AHouseHUD> OwnerHUD;
-    TSharedPtr<SBox> ClimaxBannerBox;
-    TSharedPtr<SOverlay> BeatTwoRoot;
-    TSharedPtr<SVerticalBox> AwardsBox;
-    TSharedPtr<SVerticalBox> RosterBox;
-    TSharedPtr<SButton> PrimaryActionButton;
-    TSharedPtr<SButton> SecondaryActionButton;
-    TArray<TSharedPtr<SButton>> FocusButtons;
-    FString CachedAwardsKey;
-    FString CachedRosterKey;
+    HouseMenu::FKit Kit;
+    TSharedPtr<SHouseLetterbox> Letterbox;
+    TSharedPtr<SBox> Climax;
+    TSharedPtr<SWidget> Rail;
+    TSharedPtr<SWidget> Stats;
+    TSharedPtr<SHousePolaroidWall> Polaroids;
+    TSharedPtr<SVerticalBox> Awards;
+    TSharedPtr<SVerticalBox> Rows;
+    TSharedPtr<SButton> PlayAgain;
+    TSharedPtr<SButton> Lobby;
+    TSharedPtr<SButton> StatsButton;
+    FString WrittenAwards;
+    FString WrittenRows;
     double FallbackShownAt = 0.0;
-    double BeatTwoStartedAt = -1.0;
-    int32 ChimesPlayedCount = 0;
+    double ResultAt = -1.0;
+    float StatsAge = 0.f;
+    int32 ChimesPlayed = 0;
+    bool bStats = false;
     bool bNeedsFocus = false;
     bool bVisible = false;
-    FSlateBrush DrawerBrush;
-    FSlateBrush ColorDotBrush;
-    FSlateBrush CardBrush;
-    FSlateBrush RuleBrush;
-    FButtonStyle PrimaryStyle;
-    FButtonStyle SecondaryStyle;
-    FButtonStyle PillStyle;
 };

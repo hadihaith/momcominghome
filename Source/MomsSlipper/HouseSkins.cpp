@@ -290,3 +290,86 @@ void HouseSkins::ApplyKidSkin(
         Part->SetVisibility(true);
     }
 }
+
+namespace
+{
+    const FName BabyHead(TEXT("Head"));
+
+    /** The head bone of a baby at rest, in the body's space, and how high the head on it is. False for any other body. */
+    bool MeasureBabyHead(const USkeletalMeshComponent* Body, FTransform& OutRest, double& OutSize)
+    {
+        const USkeletalMesh* Asset = Body ? Body->GetSkeletalMeshAsset() : nullptr;
+        if (!Asset)
+        {
+            return false;
+        }
+        const FReferenceSkeleton& Skeleton = Asset->GetRefSkeleton();
+        const int32 Head = Skeleton.FindBoneIndex(BabyHead);
+        const int32 Crown = Skeleton.FindBoneIndex(TEXT("head_end"));
+        if (Head == INDEX_NONE || Crown == INDEX_NONE)
+        {
+            return false;
+        }
+        const auto RestOf = [&Skeleton](int32 Bone)
+        {
+            FTransform Rest = FTransform::Identity;
+            for (; Bone != INDEX_NONE; Bone = Skeleton.GetParentIndex(Bone))
+            {
+                Rest *= Skeleton.GetRefBonePose()[Bone];
+            }
+            return Rest;
+        };
+        OutRest = RestOf(Head);
+        OutSize = FVector::Distance(OutRest.GetLocation(), RestOf(Crown).GetLocation());
+        return true;
+    }
+}
+
+void HouseSkins::TieHeadscarf(
+    USkeletalMeshComponent* Body,
+    UMaterialInterface* SolidMaterial,
+    TArray<TObjectPtr<UStaticMeshComponent>>& OutCosmetics)
+{
+    ClearCosmetics(OutCosmetics);
+    FTransform Rest;
+    double Size = 0.0;
+    if (!MeasureBabyHead(Body, Rest, Size))
+    {
+        return;
+    }
+    const FVector Neck = Rest.GetLocation();
+    UStaticMesh* Sphere = LoadBasicShape(TEXT("/Engine/BasicShapes/Sphere"));
+    // Measured in head heights from the neck: right, forward, up. The baby faces +Y.
+    const auto Sew = [&](const FLinearColor& Color, const FVector& At, const FVector& Extent, const FRotator& Turn = FRotator::ZeroRotator)
+    {
+        AddPart(Body, BabyHead, Sphere, SolidMaterial, Color, 0.8f, Rest.InverseTransformPosition(Neck + At * Size),
+            (Rest.GetRotation().Inverse() * Turn.Quaternion()).Rotator(), Extent * Size / (100.0 * Rest.GetScale3D().GetAbsMax()), OutCosmetics);
+    };
+    const FLinearColor Rose(0.76f, 0.09f, 0.24f), Cream(0.97f, 0.92f, 0.84f);
+    Sew(Rose, {0, -0.10, 0.62}, {1.12, 1.12, 1.02});
+    Sew(Cream, {0, 0.20, 0.86}, {1.06, 0.66, 0.16}, FRotator(0, 0, -24));
+    for (const double Side : {-1.0, 1.0})
+    {
+        Sew(Rose, {Side * 0.45, 0.10, 0.36}, {0.20, 0.50, 0.74}, FRotator(Side * 14, 0, 0));
+        Sew(Rose, {Side * 0.16, 0.42, -0.06}, {0.30, 0.10, 0.17}, FRotator(Side * 26, 0, 0));
+        Sew(Cream, {Side * 0.30, -0.30, 1.00}, {0.16, 0.16, 0.10});
+        Sew(Cream, {Side * 0.42, -0.36, 0.60}, {0.14, 0.16, 0.16});
+    }
+    Sew(Rose, {0, 0.44, -0.04}, {0.13, 0.12, 0.13});
+    Sew(Cream, {0, -0.60, 0.72}, {0.18, 0.10, 0.18});
+}
+
+USceneComponent* HouseSkins::MakeFace(USkeletalMeshComponent& Body)
+{
+    USceneComponent* Face = NewObject<USceneComponent>(Body.GetOwner());
+    Face->SetupAttachment(&Body, BabyHead);
+    FTransform Rest;
+    double Size = 0.0;
+    if (MeasureBabyHead(&Body, Rest, Size))
+    {
+        Face->SetRelativeRotation(Rest.GetRotation().Inverse());
+        Face->SetRelativeScale3D(FVector(Size / (100.0 * Rest.GetScale3D().GetAbsMax())));
+    }
+    Face->RegisterComponent();
+    return Face;
+}

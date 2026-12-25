@@ -1,4 +1,5 @@
 #include "HouseSlipper.h"
+#include "HouseAchievements.h"
 #include "HouseChaosEvents.h"
 #include "HouseSlapstick.h"
 #include "Components/AudioComponent.h"
@@ -8,12 +9,19 @@
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/ProjectileMovementComponent.h"
+#include "HouseDisguise.h"
 #include "HouseGameMode.h"
 #include "HouseHider.h"
+#include "HouseHighlightCapture.h"
 #include "HouseLighting.h"
 #include "HouseProp.h"
+#include "HouseMatchRules.h"
+#include "HouseRulesConfig.h"
+#include "HouseMischief.h"
+#include "GameFramework/PlayerState.h"
 #include "HouseSeeker.h"
 #include "HouseSpot.h"
+#include "HouseWorldRegistry.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
@@ -25,6 +33,20 @@
 namespace
 {
     constexpr float EquipPopDuration = 0.20f;
+    /** Older news than this makes no sound. */
+    constexpr double FreshSeconds = 0.6;
+    /** How soon what is seen has caught up with where the slipper is. */
+    constexpr float VisualCatchUpRate = 14.f;
+    constexpr double MaxVisualOffset = 320.0;
+    /** The map scripts put this on every window pane. */
+    const FName WindowGlassTag(TEXT("WindowGlass"));
+
+    EHouseSlipperHit GetSurface(const AActor* Struck)
+    {
+        if (!Struck) { return EHouseSlipperHit::Wall; }
+        return Struck->IsA<AHouseSpot>() || Struck->IsA<AHouseDecoy>() ? EHouseSlipperHit::EmptySpot : Struck->IsA<AHouseProp>() ? EHouseSlipperHit::Prop :
+            Struck->ActorHasTag(WindowGlassTag) ? EHouseSlipperHit::Glass : EHouseSlipperHit::Wall;
+    }
 }
 
 AHouseSlipper::AHouseSlipper()
@@ -33,7 +55,8 @@ AHouseSlipper::AHouseSlipper()
     PrimaryActorTick.bStartWithTickEnabled = false;
     bReplicates = true;
     bAlwaysRelevant = true;
-    SetReplicateMovement(true);
+    // Every machine flies it from the throw and the bounces, which a stream of late positions would only fight.
+    SetReplicateMovement(false);
     SetNetDormancy(DORM_DormantAll);
     SetNetUpdateFrequency(60.f);
     SetMinNetUpdateFrequency(2.f);
@@ -46,6 +69,8 @@ AHouseSlipper::AHouseSlipper()
     Contact->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
     Contact->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
     Contact->SetGenerateOverlapEvents(false);
+    // Nobody rides on it.
+    Contact->SetWalkableSlopeOverride(FWalkableSlopeOverride(WalkableSlope_Unwalkable, 0.f));
     Contact->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
     Sole = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Sole"));
@@ -69,7 +94,7 @@ AHouseSlipper::AHouseSlipper()
         Strap->SetStaticMesh(Oval.Object);
     }
 
-    static ConstructorHelpers::FObjectFinder<UMaterialInterface> TrailMatAsset(TEXT("/Game/House/Materials/M_Yellow"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> TrailMatAsset(TEXT("/Game/House/Materials/Finishes/MI_Mustard"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> SparkMatAsset(TEXT("/Game/House/Materials/M_SkinSolid"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> FireMatAsset(TEXT("/Game/House/Materials/M_HouseGlow"));
     FireMaterial = FireMatAsset.Object;
@@ -143,7 +168,8 @@ AHouseSlipper::AHouseSlipper()
     static ConstructorHelpers::FObjectFinder<USoundBase> FlightWhooshAsset(TEXT("/Game/Free_Sounds_Pack/cue/Whoosh_1-1_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> BonkSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Punch_2-1_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> CrackSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Wood_Chop_1-4_Cue"));
-    static ConstructorHelpers::FObjectFinder<USoundBase> MissSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Hit_Generic_5-1_Cue"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> ThwackAsset(TEXT("/Game/House/Audio/Feel/SC_Thwack"));
+    static ConstructorHelpers::FObjectFinder<USoundBase> GlassTinkAsset(TEXT("/Game/House/Audio/Feel/SC_GlassTink"));
     static ConstructorHelpers::FObjectFinder<USoundBase> EmptySpotSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Shield_Wood_Impact_2-1_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> PropSoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Wood_Move_2-1_Cue"));
     static ConstructorHelpers::FObjectFinder<USoundBase> ReadySoundAsset(TEXT("/Game/Free_Sounds_Pack/cue/Interface_1-1_Cue"));
@@ -151,7 +177,8 @@ AHouseSlipper::AHouseSlipper()
     FlightWhooshSound = FlightWhooshAsset.Object;
     CatchBonkSound = BonkSoundAsset.Object;
     CatchCrackSound = CrackSoundAsset.Object;
-    MissHitSound = MissSoundAsset.Object;
+    ThwackSound = ThwackAsset.Object;
+    GlassTinkSound = GlassTinkAsset.Object;
     EmptySpotSound = EmptySpotSoundAsset.Object;
     PropHitSound = PropSoundAsset.Object;
     ReadyClickSound = ReadySoundAsset.Object;
@@ -161,6 +188,7 @@ void AHouseSlipper::BeginPlay()
 {
     Super::BeginPlay();
     HouseLighting::ReceiveAllFloors(*this);
+    ApplyHouseRules(HouseRules::Get(GetWorld()));
     if (GetNetMode() != NM_DedicatedServer && SparkMaterial)
     {
         for (UStaticMeshComponent* Spark : BurstSparks)
@@ -181,6 +209,13 @@ void AHouseSlipper::BeginPlay()
     }
 }
 
+void AHouseSlipper::ApplyHouseRules(const FHouseRulesConfig& Rules)
+{
+    const UProjectileMovementComponent& Usual = *GetClass()->GetDefaultObject<AHouseSlipper>()->Projectile;
+    Projectile->Bounciness = Rules.GetSlipperBounciness(Usual.Bounciness);
+    Projectile->Friction = Rules.GetSlipperFriction(Usual.Friction);
+}
+
 void AHouseSlipper::SetFiery(const bool bFiery)
 {
     if (GetNetMode() == NM_DedicatedServer || (!bFiery && !bIsFiery))
@@ -198,6 +233,8 @@ void AHouseSlipper::SetFiery(const bool bFiery)
         FireLight->SetLightColor(FLinearColor(1.f, 0.45f, 0.1f));
         FireLight->SetAttenuationRadius(260.f);
         FireLight->SetCastShadows(false);
+        FireLight->MaxDrawDistance = HouseLamps::DrawDistance;
+        FireLight->MaxDistanceFadeRange = HouseLamps::FadeRange;
         FireLight->RegisterComponent();
     }
     if (bFiery != bIsFiery)
@@ -248,11 +285,15 @@ void AHouseSlipper::ApplyHandVisibility()
     {
         Strap->SetVisibility(bShow);
     }
+    if (HitStop.IsOn())
+    {
+        HoldStruckPose();
+    }
 }
 
 void AHouseSlipper::UpdateTickState()
 {
-    const bool bKeepTicking = bInFlight || EquipPopRemaining > 0.f || BurstRemaining > 0.f;
+    const bool bKeepTicking = bInFlight || EquipPopRemaining > 0.f || BurstRemaining > 0.f || HitStop.IsOn();
     SetActorTickEnabled(bKeepTicking);
 }
 
@@ -290,8 +331,23 @@ void AHouseSlipper::Tick(float DeltaSeconds)
 
     if (bInFlight)
     {
+        PassThroughDisguisedKids();
+        UpdateHeldHit();
+    }
+    if (HitStop.Update(*this))
+    {
+        RestParts();
+        ApplyHandVisibility();
+    }
+    if (HitStop.IsOn())
+    {
+        HoldStruckPose();
+    }
+    else if (bInFlight)
+    {
+        VisualOffset = FMath::VInterpTo(VisualOffset, FVector::ZeroVector, DeltaSeconds, VisualCatchUpRate);
         FlightTime += DeltaSeconds;
-        const float SpinSpeedDeg = 1120.f + LaunchChargeAlpha * 300.f + BounceCount * 165.f;
+        const float SpinSpeedDeg = 1120.f + Shown.ChargeAlpha * 300.f + BounceCount * 165.f;
         SpinAngle = FMath::Fmod(SpinAngle + SpinSpeedDeg * DeltaSeconds, 3600.f);
         const float LaunchAlpha = FMath::Clamp(FlightTime / 0.07f, 0.f, 1.f);
         const float TumbleRoll = BounceCount > 0 ? FMath::Sin(FlightTime * 19.f) * 38.f : 18.f;
@@ -301,11 +357,9 @@ void AHouseSlipper::Tick(float DeltaSeconds)
 
         Sole->SetVisibility(true);
         Strap->SetVisibility(true);
-        Sole->SetRelativeRotation(FlightQuat);
+        PlacePart(*Sole, FVector::ZeroVector, FlightQuat);
         Sole->SetRelativeScale3D(FVector(0.58f * ScaleMult, 0.26f * ScaleMult, 0.068f * ScaleMult));
-        Strap->SetRelativeLocationAndRotation(
-            FlightQuat.RotateVector(FVector(9.f * ScaleMult, 0.f, 5.f * ScaleMult)),
-            FlightQuat);
+        PlacePart(*Strap, FlightQuat.RotateVector(FVector(9.f * ScaleMult, 0.f, 5.f * ScaleMult)), FlightQuat);
         Strap->SetRelativeScale3D(FVector(0.22f * ScaleMult, 0.28f * ScaleMult, 0.18f * ScaleMult));
 
         if (FlightAudioComp && FlightAudioComp->IsPlaying() && Projectile)
@@ -318,7 +372,7 @@ void AHouseSlipper::Tick(float DeltaSeconds)
         if (TrailHistory.IsEmpty() || TrailSampleTimer >= 0.011f)
         {
             TrailSampleTimer = 0.f;
-            TrailHistory.Insert(GetActorLocation(), 0);
+            TrailHistory.Insert(GetActorLocation() + VisualOffset, 0);
             if (TrailHistory.Num() > TrailBeads.Num() + 1)
             {
                 TrailHistory.SetNum(TrailBeads.Num() + 1);
@@ -379,10 +433,7 @@ void AHouseSlipper::Tick(float DeltaSeconds)
             Strap->SetRelativeScale3D(FVector(0.22f, 0.27f, 0.18f) * PopScale);
             if (EquipPopRemaining <= 0.f)
             {
-                Sole->SetRelativeRotation(FQuat::Identity);
-                Sole->SetRelativeScale3D(FVector(0.55f, 0.25f, 0.065f));
-                Strap->SetRelativeLocationAndRotation(FVector(9.f, 0.f, 5.f), FQuat::Identity);
-                Strap->SetRelativeScale3D(FVector(0.22f, 0.27f, 0.18f));
+                RestParts();
             }
         }
     }
@@ -419,33 +470,166 @@ void AHouseSlipper::Tick(float DeltaSeconds)
     UpdateTickState();
 }
 
-void AHouseSlipper::OnRep_InFlight()
+void AHouseSlipper::RestParts()
 {
-    if (bInFlight)
+    Sole->SetRelativeLocationAndRotation(FVector::ZeroVector, FQuat::Identity);
+    Sole->SetRelativeScale3D(FVector(0.55f, 0.25f, 0.065f));
+    Strap->SetRelativeLocationAndRotation(FVector(9.f, 0.f, 5.f), FQuat::Identity);
+    Strap->SetRelativeScale3D(FVector(0.22f, 0.27f, 0.18f));
+}
+
+void AHouseSlipper::HoldStruckPose()
+{
+    constexpr float Scale = 1.62f;
+    Sole->SetWorldTransform(FTransform(StruckPose, StruckAt, FVector(0.58f, 0.26f, 0.068f) * Scale));
+    Strap->SetWorldTransform(FTransform(StruckPose, StruckAt + StruckPose.RotateVector(FVector(9.f, 0.f, 5.f) * Scale), FVector(0.22f, 0.28f, 0.18f) * Scale));
+    Sole->SetVisibility(true);
+    Strap->SetVisibility(true);
+}
+
+void AHouseSlipper::PlacePart(UStaticMeshComponent& Part, const FVector& Offset, const FQuat& Rotation) const
+{
+    Part.SetRelativeLocationAndRotation(GetActorQuat().UnrotateVector(VisualOffset) + Offset, Rotation);
+}
+
+void AHouseSlipper::Fly(const FVector& Velocity)
+{
+    Contact->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+    Projectile->SetUpdatedComponent(Contact);
+    Projectile->ProjectileGravityScale = Shown.GravityScale;
+    Projectile->Velocity = Velocity;
+    Projectile->Activate(true);
+}
+
+void AHouseSlipper::Advance(double Seconds)
+{
+    constexpr double Step = 0.048;
+    for (; bInFlight && Projectile->IsActive() && Seconds > UE_KINDA_SMALL_NUMBER; Seconds -= Step)
     {
-        EquipPopRemaining = 0.f;
-        FlightTime = 0.f;
-        SpinAngle = 0.f;
-        ResetTrail();
-        ApplyHandVisibility();
-        if (!HasAuthority() && Projectile && Contact)
+        BehindSeconds = Seconds;
+        Projectile->TickComponent(static_cast<float>(FMath::Min(Seconds, Step)), LEVELTICK_All, nullptr);
+    }
+    BehindSeconds = 0.0;
+}
+
+double AHouseSlipper::GetFlightClock() const
+{
+    return HouseMischief::ServerNow(GetWorld()) - BehindSeconds;
+}
+
+void AHouseSlipper::FollowCourse(const FVector& Location, const FVector& Velocity, const double Since)
+{
+    const FVector Seen = GetActorLocation() + VisualOffset;
+    HeldHit.Reset();
+    SetActorLocation(Location, false, nullptr, ETeleportType::TeleportPhysics);
+    Fly(Velocity);
+    Advance(FMath::Clamp(HouseMischief::ServerNow(GetWorld()) - Since, 0.0, FreshSeconds));
+    VisualOffset = (Seen - GetActorLocation()).GetClampedToMaxSize(MaxVisualOffset);
+}
+
+void AHouseSlipper::LeaveHand(const FHouseSlipperFlight& From)
+{
+    bInFlight = true;
+    Shown = From;
+    CourseAt = From.LaunchedAt;
+    BounceCount = 0;
+    FlightTime = 0.f;
+    SpinAngle = 0.f;
+    EquipPopRemaining = 0.f;
+    VisualOffset = FVector::ZeroVector;
+    ResetTrail();
+    DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+    SetActorRotation(FVector(From.Velocity).Rotation());
+    Contact->ClearMoveIgnoreActors();
+    if (APawn* Thrower = Cast<APawn>(GetOwner()))
+    {
+        // Both ways, or Mom can step onto it as it leaves her hand and be carried off with it.
+        Contact->IgnoreActorWhenMoving(Thrower, true);
+        Thrower->MoveIgnoreActorAdd(this);
+    }
+    PassThroughDisguisedKids();
+    ApplyHandVisibility();
+    PlayThrow();
+    UpdateTickState();
+}
+
+void AHouseSlipper::AttachToHand()
+{
+    const AHouseSeeker* Seeker = Cast<AHouseSeeker>(GetOwner());
+    USkeletalMeshComponent* Body = Seeker ? Seeker->GetVisibleBody() : nullptr;
+    if (!Body)
+    {
+        return;
+    }
+    if (Body->DoesSocketExist(TEXT("WeaponR")))
+    {
+        AttachToComponent(Body, FAttachmentTransformRules::SnapToTargetNotIncludingScale, TEXT("WeaponR"));
+    }
+    else
+    {
+        AttachToComponent(Seeker->GetMesh(), FAttachmentTransformRules::SnapToTargetNotIncludingScale, TEXT("hand_r"));
+        SetActorRelativeLocation(FVector(0, 8, 0));
+    }
+}
+
+void AHouseSlipper::OnRep_Flight()
+{
+    // An earlier throw's news, still on its way when this machine let go of the next.
+    if (bPredictedThrow && Flight.ThrowId != Shown.ThrowId)
+    {
+        return;
+    }
+    bPredictedThrow = false;
+    ApplyFlight();
+}
+
+void AHouseSlipper::ApplyFlight()
+{
+    const double Now = HouseMischief::ServerNow(GetWorld());
+    const bool bTurned = Bounce.ThrowId == Flight.ThrowId && Bounce.ServerTime > 0.0;
+    if (bTurned && Bounce.Hit != EHouseSlipperHit::None && Bounce.Count > (Shown.ThrowId == Flight.ThrowId ? BounceCount : 0) && Now - Bounce.ServerTime < FreshSeconds)
+    {
+        PlayImpact(Bounce.Hit, Bounce.ImpactLocation, Bounce.ImpactNormal, Bounce.Count);
+    }
+    if (Flight.bInFlight)
+    {
+        const bool bNew = !bInFlight || Shown.ThrowId != Flight.ThrowId;
+        if (bNew)
         {
-            DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
-            Contact->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-            Projectile->SetUpdatedComponent(Contact);
-            Projectile->ProjectileGravityScale = LaunchGravityScale;
-            Projectile->Velocity = LaunchVelocity;
-            Projectile->Activate(true);
+            LeaveHand(Flight);
         }
-        UpdateTickState();
+        if (bTurned && (bNew || Bounce.ServerTime > CourseAt))
+        {
+            CourseAt = Bounce.ServerTime;
+            BounceCount = Bounce.Count;
+            FollowCourse(Bounce.Location, Bounce.Velocity, Bounce.ServerTime);
+        }
+        else if (bNew || (BounceCount == 0 && !(FMath::IsNearlyEqual(Shown.LaunchedAt, Flight.LaunchedAt, 0.001) &&
+            FVector::DistSquared(Shown.Origin, Flight.Origin) < 1.0 && FVector::DistSquared(Shown.Velocity, Flight.Velocity) < 25.0)))
+        {
+            Shown = Flight;
+            CourseAt = Flight.LaunchedAt;
+            FollowCourse(Flight.Origin, Flight.Velocity, Flight.LaunchedAt);
+        }
         return;
     }
 
-    if (Projectile)
+    if (Flight.ThrowId != HeardThrow && Flight.LaunchedAt > 0.0 && Now - Flight.LaunchedAt < FreshSeconds)
     {
-        Projectile->StopMovementImmediately();
-        Projectile->Deactivate();
+        Shown = Flight;
+        PlayThrow();
     }
+    Shown = Flight;
+    HeardThrow = Flight.ThrowId;
+    bInFlight = false;
+    BounceCount = 0;
+    HeldHit.Reset();
+    VisualOffset = FVector::ZeroVector;
+    Projectile->StopMovementImmediately();
+    Projectile->Deactivate();
+    Contact->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Contact->ClearMoveIgnoreActors();
+    AttachToHand();
     if (FlightAudioComp)
     {
         // Kept attached to the slipper and replayed on the next throw instead of spawning a new component.
@@ -453,10 +637,7 @@ void AHouseSlipper::OnRep_InFlight()
     }
     FlightTime = 0.f;
     SpinAngle = 0.f;
-    Sole->SetRelativeRotation(FQuat::Identity);
-    Sole->SetRelativeScale3D(FVector(0.55f, 0.25f, 0.065f));
-    Strap->SetRelativeLocationAndRotation(FVector(9.f, 0.f, 5.f), FQuat::Identity);
-    Strap->SetRelativeScale3D(FVector(0.22f, 0.27f, 0.18f));
+    RestParts();
     ResetTrail();
     if (!bHandHidden)
     {
@@ -467,11 +648,31 @@ void AHouseSlipper::OnRep_InFlight()
     UpdateTickState();
 }
 
-void AHouseSlipper::OnRep_BounceCount()
+uint8 AHouseSlipper::PredictThrow(const FVector& Direction, const float ChargeAlpha, const FVector& Spawn)
 {
-    if (bInFlight && BounceCount > 0 && Projectile && !HasAuthority())
+    const FVector Hand = GetActorLocation();
+    FHouseSlipperFlight Mine;
+    Mine.ThrowId = Flight.ThrowId + 1;
+    Mine.Origin = Spawn;
+    Mine.ChargeAlpha = ChargeAlpha;
+    Mine.GravityScale = GetLaunchGravityScale(ChargeAlpha);
+    Mine.Velocity = Direction.GetSafeNormal() * GetLaunchSpeed(ChargeAlpha);
+    Mine.LaunchedAt = HouseMischief::ServerNow(GetWorld());
+    LeaveHand(Mine);
+    bPredictedThrow = true;
+    SetActorLocation(Spawn, false, nullptr, ETeleportType::TeleportPhysics);
+    Fly(Mine.Velocity);
+    VisualOffset = (Hand - Spawn).GetClampedToMaxSize(MaxVisualOffset);
+    return Mine.ThrowId;
+}
+
+void AHouseSlipper::RefuseThrow(const uint8 ThrowId)
+{
+    if (bPredictedThrow && Shown.ThrowId == ThrowId)
     {
-        Projectile->Velocity *= 0.65f;
+        bPredictedThrow = false;
+        HeardThrow = Flight.ThrowId;
+        ApplyFlight();
     }
 }
 
@@ -494,8 +695,8 @@ void AHouseSlipper::PlayLocalReadyFeedback()
     {
         return;
     }
-    const APawn* OwnerPawn = Cast<APawn>(GetOwner());
-    if (OwnerPawn && OwnerPawn->IsLocallyControlled())
+    const AHouseCharacter* OwnerPawn = GetOwner<AHouseCharacter>();
+    if (OwnerPawn && OwnerPawn->IsPlayedHere())
     {
         UGameplayStatics::PlaySound2D(this, ReadyClickSound, 0.48f, 1.24f);
     }
@@ -522,26 +723,9 @@ void AHouseSlipper::ReturnToHand(bool bStartCooldownHide)
     }
 
     GetWorldTimerManager().ClearTimer(ReturnTimer);
-    BounceCount = 0;
     bHandHidden = bStartCooldownHide;
-    bInFlight = false;
-    Projectile->StopMovementImmediately();
-    Projectile->Deactivate();
-    Contact->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    Contact->ClearMoveIgnoreActors();
-
-    USkeletalMeshComponent* Body = Seeker->GetVisibleBody();
-    if (Body->DoesSocketExist(TEXT("WeaponR")))
-    {
-        AttachToComponent(Body, FAttachmentTransformRules::SnapToTargetNotIncludingScale, TEXT("WeaponR"));
-    }
-    else
-    {
-        AttachToComponent(Seeker->GetMesh(), FAttachmentTransformRules::SnapToTargetNotIncludingScale, TEXT("hand_r"));
-        SetActorRelativeLocation(FVector(0, 8, 0));
-    }
-
-    OnRep_InFlight();
+    Flight.bInFlight = false;
+    ApplyFlight();
     FlushNetDormancy();
     ForceNetUpdate();
     Seeker->ForceNetUpdate();
@@ -550,7 +734,9 @@ void AHouseSlipper::ReturnToHand(bool bStartCooldownHide)
 float AHouseSlipper::GetLaunchSpeed(float ChargeAlpha) const
 {
     constexpr float ChargedRatio = HouseSlipperTuning::ChargedThrowSpeed / HouseSlipperTuning::BaseThrowSpeed;
-    return FMath::Lerp(ThrowSpeed, ThrowSpeed * ChargedRatio, FMath::Clamp(ChargeAlpha, 0.f, 1.f));
+    const AHouseSeeker* Seeker = Cast<AHouseSeeker>(GetOwner());
+    const float Speed = ThrowSpeed * (Seeker ? Seeker->GetThrowSpeedScale() : 1.f) * HouseRules::Get(GetWorld()).SlipperFlightSpeedScale;
+    return FMath::Lerp(Speed, Speed * ChargedRatio, FMath::Clamp(ChargeAlpha, 0.f, 1.f));
 }
 
 float AHouseSlipper::GetLaunchGravityScale(float ChargeAlpha) const
@@ -559,7 +745,7 @@ float AHouseSlipper::GetLaunchGravityScale(float ChargeAlpha) const
     return FMath::Lerp(FlightGravityScale, FlightGravityScale * ChargedRatio, FMath::Clamp(ChargeAlpha, 0.f, 1.f));
 }
 
-void AHouseSlipper::Throw(const FVector& Direction, float ChargeAlpha, const FVector* SpawnOverride)
+void AHouseSlipper::Throw(const FVector& Direction, float ChargeAlpha, const FVector* SpawnOverride, const double ThrownAt, const uint8 ThrowId)
 {
     AHouseSeeker* Seeker = Cast<AHouseSeeker>(GetOwner());
     const FVector LaunchDir = Direction.GetSafeNormal();
@@ -568,45 +754,47 @@ void AHouseSlipper::Throw(const FVector& Direction, float ChargeAlpha, const FVe
         return;
     }
 
+    const double Now = HouseMischief::ServerNow(GetWorld());
     const float ClampedCharge = FMath::Clamp(ChargeAlpha, 0.f, 1.f);
-    const float EffectiveSpeed = GetLaunchSpeed(ClampedCharge);
-    const float EffectiveGravity = GetLaunchGravityScale(ClampedCharge);
-
-    FlightTime = 0.f;
-    SpinAngle = 0.f;
-    BounceCount = 0;
+    ThrowOrigin = SpawnOverride ? *SpawnOverride : GetActorLocation();
     bCaughtTargetThisThrow = false;
+    bBankedThisThrow = false;
     bHandHidden = false;
-    EquipPopRemaining = 0.f;
-    ResetTrail();
 
-    DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
-    if (SpawnOverride)
-    {
-        SetActorLocation(*SpawnOverride, false, nullptr, ETeleportType::TeleportPhysics);
-    }
-    SetActorRotation(LaunchDir.Rotation());
-    Contact->ClearMoveIgnoreActors();
-    Contact->IgnoreActorWhenMoving(Seeker, true);
-
-    LaunchGravityScale = EffectiveGravity;
-    LaunchChargeAlpha = ClampedCharge;
-    LaunchVelocity = LaunchDir * EffectiveSpeed;
-    bInFlight = true;
-    Contact->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
-    Projectile->SetUpdatedComponent(Contact);
-    Projectile->ProjectileGravityScale = LaunchGravityScale;
-    Projectile->Velocity = LaunchVelocity;
-    Projectile->Activate(true);
-
-    OnRep_InFlight();
-    MulticastSlipperEvent(0, GetActorLocation(), FVector::UpVector);
+    Flight.ThrowId = ThrowId != 0 && ThrowId != Flight.ThrowId ? ThrowId : static_cast<uint8>(Flight.ThrowId + 1);
+    Flight.bInFlight = true;
+    Flight.Origin = ThrowOrigin;
+    Flight.ChargeAlpha = ClampedCharge;
+    Flight.GravityScale = GetLaunchGravityScale(ClampedCharge);
+    Flight.Velocity = LaunchDir * GetLaunchSpeed(ClampedCharge);
+    Flight.LaunchedAt = ThrownAt > 0.0 ? FMath::Clamp(ThrownAt, Now - HouseSlipperTuning::MaxGraceSeconds, Now) : Now;
     FlushNetDormancy();
     ForceNetUpdate();
     // A miss costs the wait for it to come back, so Bedtime Overdrive shortens that too.
     const UHouseChaosEventComponent* Chaos = UHouseChaosEventComponent::Get(GetWorld());
     GetWorldTimerManager().SetTimer(ReturnTimer, this, &ThisClass::OnFlightExpired,
-        FlightLimit * (Chaos && Chaos->IsOverdrive() ? HouseChaosTuning::OverdriveSlipperCooldown : 1.f));
+        HouseRules::Get(GetWorld()).GetFlightLimit(FlightLimit) / Seeker->GetThrowSpeedScale() * (Chaos && Chaos->IsOverdrive() ? HouseChaosTuning::OverdriveSlipperCooldown : 1.f));
+    // Last, because the part of the flight that has already happened may end in somebody.
+    ApplyFlight();
+}
+
+void AHouseSlipper::PassThroughDisguisedKids()
+{
+    Contact->ClearMoveIgnoreComponents();
+    if (!HouseMatch::IsMode(GetWorld(), EHouseMatchMode::ToyPropHunt))
+    {
+        return;
+    }
+    for (const AHouseHider* Kid : UHouseWorldRegistry::Get<AHouseHider>(GetWorld()))
+    {
+        if (Kid->GetDisguise()->IsDisguised())
+        {
+            Kid->ForEachComponent<UPrimitiveComponent>(false, [this, Kid](UPrimitiveComponent* Part)
+            {
+                if (!Kid->GetDisguise()->IsShell(Part)) { Contact->IgnoreComponentWhenMoving(Part, true); }
+            });
+        }
+    }
 }
 
 void AHouseSlipper::OnBounced(const FHitResult& ImpactResult, const FVector& ImpactVelocity)
@@ -620,16 +808,139 @@ void AHouseSlipper::OnStopped(const FHitResult& Hit)
     HandleImpact(Hit, Vel, true);
 }
 
+void AHouseSlipper::PublishCourse(const EHouseSlipperHit Hit, const FVector& ImpactLocation, const FVector& ImpactNormal)
+{
+    Bounce.ThrowId = Flight.ThrowId;
+    Bounce.Count = BounceCount;
+    Bounce.Hit = Hit;
+    Bounce.ImpactLocation = ImpactLocation;
+    Bounce.ImpactNormal = ImpactNormal;
+    Bounce.Location = GetActorLocation();
+    Bounce.Velocity = Projectile->Velocity;
+    Bounce.ServerTime = GetFlightClock();
+    CourseAt = Bounce.ServerTime;
+    FlushNetDormancy();
+    ForceNetUpdate();
+}
+
+void AHouseSlipper::PredictImpact(const FHitResult& Hit, const FVector& ImpactVelocity, const bool bFromStop)
+{
+    if (AHouseHider* Kid = Cast<AHouseHider>(Hit.GetActor()))
+    {
+        const bool bHarmless = BounceCount > HouseRules::Get(GetWorld()).GetLethalRicochets() || ImpactVelocity.SizeSquared() < HouseSlipperTuning::MinLethalSpeedSq;
+        if (bHarmless || Kid->HasDodgeRollInvulnerability() || Kid->HasJailbreakGrace())
+        {
+            Contact->IgnoreActorWhenMoving(Kid, true);
+            if (!bFromStop) { Projectile->Velocity = ImpactVelocity * 0.94f; }
+            return;
+        }
+        const APlayerState* Thrower = GetOwner<APawn>() ? GetOwner<APawn>()->GetPlayerState() : nullptr;
+        const double Now = HouseMischief::ServerNow(GetWorld());
+        const double Ping = Thrower ? Thrower->GetPingInMilliseconds() * 0.001 : 0.0;
+        HeldHit = FHeldHit{Kid, ImpactVelocity, Hit.ImpactPoint, Hit.ImpactNormal, GetFlightClock(), Now + FMath::Min(0.4, 2.0 * HouseSlipperTuning::MaxGraceSeconds + Ping)};
+        Projectile->Deactivate();
+        return;
+    }
+    ++BounceCount;
+    PlayImpact(GetSurface(Hit.GetActor()), Hit.ImpactPoint, Hit.ImpactNormal, BounceCount);
+    if (BounceCount > HouseRules::Get(GetWorld()).SlipperRicochets)
+    {
+        Projectile->Deactivate();
+    }
+}
+
+void AHouseSlipper::UpdateHeldHit()
+{
+    if (!HeldHit.IsSet())
+    {
+        return;
+    }
+    const FHeldHit Held = HeldHit.GetValue();
+    AHouseHider* Kid = Held.Kid.Get();
+    const double Now = HouseMischief::ServerNow(GetWorld());
+    const bool bGone = !Kid || Kid->Detention != EHouseDetention::Free;
+    const bool bMissed = bGone || (HasAuthority() ? Kid->WasOutOfReachAt(Held.At) : Now >= Held.Until);
+    if (bMissed)
+    {
+        HeldHit.Reset();
+        Fly(Held.Velocity * 0.94f);
+        if (Kid) { Contact->IgnoreActorWhenMoving(Kid, true); }
+        if (HasAuthority() && !bGone && !Kid->HideSpot) { HouseAchievements::Award(Kid->GetPlayerState(), EHouseAchievement::DodgeMaster); }
+        const FVector Seen = GetActorLocation() + VisualOffset;
+        if (HasAuthority()) { PublishCourse(EHouseSlipperHit::None, Held.ImpactLocation, Held.ImpactNormal); }
+        Advance(Now - Held.At);
+        if (bInFlight) { VisualOffset = (Seen - GetActorLocation()).GetClampedToMaxSize(MaxVisualOffset); }
+    }
+    else if (HasAuthority() && Now >= Held.Until)
+    {
+        HeldHit.Reset();
+        Kid->ForfeitDodge();
+        HitKid(*Kid, Held.Velocity, Held.ImpactLocation, Held.ImpactNormal);
+        if (bInFlight && !Projectile->IsActive())
+        {
+            Contact->IgnoreActorWhenMoving(Kid, true);
+            Fly(Held.Velocity * 0.94f);
+            PublishCourse(EHouseSlipperHit::None, Held.ImpactLocation, Held.ImpactNormal);
+        }
+    }
+}
+
+void AHouseSlipper::HitKid(AHouseHider& Kid, const FVector& ImpactVelocity, const FVector& ImpactLocation, const FVector& ImpactNormal)
+{
+    AHouseSeeker* Seeker = Cast<AHouseSeeker>(GetOwner());
+    FVector KnockDir = ImpactVelocity.GetSafeNormal2D();
+    if (KnockDir.IsNearlyZero())
+    {
+        KnockDir = (Kid.GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+    }
+    const FVector Knockback = KnockDir * 390.f + FVector(0.f, 0.f, 210.f);
+    const bool bSprinting = Kid.GetVelocity().Size2D() >= HouseAchievements::SprintSpeed;
+    const double Range = FVector::Dist(ThrowOrigin, Kid.GetActorLocation());
+    AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>();
+    if (!(Mode ? Mode->Catch(&Kid, &Knockback, Seeker) : Kid.KnockDown(&Knockback)))
+    {
+        return;
+    }
+    bCaughtTargetThisThrow = true;
+    const APlayerState* Thrower = IsValid(Seeker) ? Seeker->GetPlayerState() : nullptr;
+    if (bBankedThisThrow)
+    {
+        HouseAchievements::Award(Thrower, EHouseAchievement::BankShot);
+    }
+    if (bSprinting && Range > HouseAchievements::SnipeDistance)
+    {
+        HouseAchievements::Award(Thrower, EHouseAchievement::LongSnipe);
+    }
+    MulticastCatch(&Kid, ImpactLocation, ImpactNormal);
+    if (bBankedThisThrow || Range >= HouseHighlightTuning::LongShot)
+    {
+        // Past the flying kid, back to where the slipper came from.
+        UHouseHighlightCaptureSubsystem::Report(GetWorld(), bBankedThisThrow ? EHouseHighlight::BankShot : EHouseHighlight::LongShot, &Kid, Seeker, ImpactLocation,
+            KnockDir.RotateAngleAxis(38.0, FVector::UpVector));
+    }
+    if (IsValid(Seeker))
+    {
+        Seeker->NotifySlipperOutcome(EHouseSlipperImpact::KidBonk, bBankedThisThrow);
+    }
+    ReturnToHand(true);
+}
+
 void AHouseSlipper::HandleImpact(const FHitResult& Hit, const FVector& ImpactVelocity, bool bFromStop)
 {
-    if (!HasAuthority() || !bInFlight)
+    if (!bInFlight || HeldHit.IsSet())
     {
+        return;
+    }
+    if (!HasAuthority())
+    {
+        PredictImpact(Hit, ImpactVelocity, bFromStop);
         return;
     }
 
     const FVector ImpactLoc = Hit.ImpactPoint.IsNearlyZero() ? GetActorLocation() : FVector(Hit.ImpactPoint);
     const FVector ImpactNorm = Hit.ImpactNormal.IsNearlyZero() ? FVector::UpVector : FVector(Hit.ImpactNormal);
-    const bool bLethal = (BounceCount <= HouseSlipperTuning::MaxLethalBounces) &&
+    const FHouseRulesConfig& Rules = HouseRules::Get(GetWorld());
+    const bool bLethal = BounceCount <= Rules.GetLethalRicochets() &&
         (ImpactVelocity.SizeSquared() >= HouseSlipperTuning::MinLethalSpeedSq);
 
     AHouseSeeker* Seeker = Cast<AHouseSeeker>(GetOwner());
@@ -639,48 +950,47 @@ void AHouseSlipper::HandleImpact(const FHitResult& Hit, const FVector& ImpactVel
         if (!bLethal || Hider->HasDodgeRollInvulnerability() || Hider->HasJailbreakGrace())
         {
             Contact->IgnoreActorWhenMoving(Hider, true);
-            if (!bFromStop && Projectile && !ImpactVelocity.IsNearlyZero())
+            if (bLethal && Hider->HasDodgeRollInvulnerability())
+            {
+                HouseAchievements::Award(Hider->GetPlayerState(), EHouseAchievement::DodgeMaster);
+            }
+            if (!bFromStop && !ImpactVelocity.IsNearlyZero())
             {
                 Projectile->Velocity = ImpactVelocity * 0.94f;
             }
+            PublishCourse(EHouseSlipperHit::None, ImpactLoc, ImpactNorm);
             return;
         }
-
-        FVector KnockDir = ImpactVelocity.GetSafeNormal2D();
-        if (KnockDir.IsNearlyZero())
+        const double Now = HouseMischief::ServerNow(GetWorld());
+        if (const double Grace = Hider->GetGraceSeconds(); Grace > 0.0)
         {
-            KnockDir = (Hider->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+            // They may have rolled clear on their own screen, and the server is yet to hear of it.
+            HeldHit = FHeldHit{Hider, ImpactVelocity, ImpactLoc, ImpactNorm, GetFlightClock(), Now + Grace};
+            Projectile->Deactivate();
+            return;
         }
-        const FVector Knockback = KnockDir * 390.f + FVector(0.f, 0.f, 210.f);
-        AHouseGameMode* Mode = GetWorld()->GetAuthGameMode<AHouseGameMode>();
-        const bool bKnocked = Mode ? Mode->Catch(Hider, &Knockback) : Hider->KnockDown(&Knockback);
-        if (bKnocked)
+        HitKid(*Hider, ImpactVelocity, ImpactLoc, ImpactNorm);
+        if (!bInFlight)
         {
-            bCaughtTargetThisThrow = true;
-            MulticastSlipperEvent(1, ImpactLoc, ImpactNorm);
-            if (IsValid(Seeker))
-            {
-                Seeker->NotifySlipperOutcome(EHouseSlipperImpact::KidBonk);
-            }
-            ReturnToHand(true);
             return;
         }
     }
 
+    const EHouseSlipperHit Struck = GetSurface(Hit.GetActor());
     if (AHouseSpot* Spot = Cast<AHouseSpot>(Hit.GetActor()))
     {
+        AHouseHider* Occupant = Spot->GetOccupant();
         if (bLethal && Spot->HandleSlipperImpact(ImpactLoc, Seeker))
         {
             bCaughtTargetThisThrow = true;
-            MulticastSlipperEvent(2, ImpactLoc, ImpactNorm);
+            MulticastCatch(Occupant, ImpactLoc, ImpactNorm);
             if (IsValid(Seeker))
             {
-                Seeker->NotifySlipperOutcome(EHouseSlipperImpact::SpotFlush);
+                Seeker->NotifySlipperOutcome(EHouseSlipperImpact::SpotFlush, bBankedThisThrow);
             }
             ReturnToHand(true);
             return;
         }
-        MulticastSlipperEvent(3, ImpactLoc, ImpactNorm);
         if (IsValid(Seeker) && BounceCount == 0)
         {
             Seeker->NotifySlipperOutcome(EHouseSlipperImpact::SpotEmpty);
@@ -690,33 +1000,38 @@ void AHouseSlipper::HandleImpact(const FHitResult& Hit, const FVector& ImpactVel
     {
         // Only a pillow, so it counts as a miss like any furniture.
         Decoy->Pop(Seeker);
-        MulticastSlipperEvent(3, ImpactLoc, ImpactNorm);
     }
     else if (AHouseProp* Prop = Cast<AHouseProp>(Hit.GetActor()))
     {
         const FVector ImpulseDir = ImpactVelocity.IsNearlyZero() ? GetActorForwardVector() : ImpactVelocity.GetSafeNormal();
         Prop->ApplySlipperImpact(ImpulseDir * 520.f + FVector(0.f, 0.f, 180.f), ImpactLoc);
-        MulticastSlipperEvent(5, ImpactLoc, ImpactNorm);
         if (IsValid(Seeker) && BounceCount == 0)
         {
             Seeker->NotifySlipperOutcome(EHouseSlipperImpact::PropHit);
         }
-    }
-    else
-    {
-        MulticastSlipperEvent(4, ImpactLoc, ImpactNorm);
-        if (IsValid(Seeker) && BounceCount == 0)
+        if (IsValid(Seeker) && HouseMatch::IsMode(GetWorld(), EHouseMatchMode::ToyPropHunt))
         {
-            Seeker->NotifySlipperOutcome(EHouseSlipperImpact::Bounce);
+            Seeker->Recoil(Prop->PropName, ImpactLoc);
+            ++BounceCount;
+            PlayImpact(Struck, ImpactLoc, ImpactNorm, BounceCount);
+            PublishCourse(Struck, ImpactLoc, ImpactNorm);
+            ReturnToHand(true);
+            return;
         }
     }
+    else if (IsValid(Seeker) && BounceCount == 0)
+    {
+        Seeker->NotifySlipperOutcome(EHouseSlipperImpact::Bounce);
+    }
 
+    // Off a wall or the side of a piece of furniture, not the floor.
+    bBankedThisThrow |= FMath::Abs(ImpactNorm.Z) < 0.7f;
     ++BounceCount;
-    FlushNetDormancy();
-    ForceNetUpdate();
+    PlayImpact(Struck, ImpactLoc, ImpactNorm, BounceCount);
+    PublishCourse(Struck, ImpactLoc, ImpactNorm);
 
     const float SpeedSq = Projectile ? Projectile->Velocity.SizeSquared() : 0.f;
-    if (bFromStop || BounceCount > HouseSlipperTuning::MaxTotalBounces || SpeedSq < FMath::Square(300.f))
+    if (bFromStop || BounceCount > Rules.SlipperRicochets || SpeedSq < FMath::Square(300.f))
     {
         FinishMiss();
     }
@@ -741,12 +1056,8 @@ void AHouseSlipper::OnFlightExpired()
     FinishMiss();
 }
 
-void AHouseSlipper::MulticastSlipperEvent_Implementation(uint8 EventType, FVector_NetQuantize Location, FVector_NetQuantizeNormal Normal)
+USoundAttenuation* AHouseSlipper::GetAttenuation()
 {
-    if (GetNetMode() == NM_DedicatedServer)
-    {
-        return;
-    }
     if (!SlipperAttenuation)
     {
         SlipperAttenuation = NewObject<USoundAttenuation>(this);
@@ -754,75 +1065,94 @@ void AHouseSlipper::MulticastSlipperEvent_Implementation(uint8 EventType, FVecto
         SlipperAttenuation->Attenuation.AttenuationShapeExtents = FVector(500.f, 0.f, 0.f);
         SlipperAttenuation->Attenuation.FalloffDistance = 3200.f;
     }
+    return SlipperAttenuation;
+}
 
-    const APawn* OwnerPawn = Cast<APawn>(GetOwner());
-    const bool bLocalThrower = OwnerPawn && OwnerPawn->IsLocallyControlled();
-
-    if (EventType == 0)
+void AHouseSlipper::PlayThrow()
+{
+    HeardThrow = Shown.ThrowId;
+    if (GetNetMode() == NM_DedicatedServer)
     {
-        const float ChargePitch = 1.f + LaunchChargeAlpha * 0.16f;
-        if (bLocalThrower)
-        {
-            if (ThrowSound)
-            {
-                UGameplayStatics::PlaySound2D(this, ThrowSound, 1.4f, FMath::FRandRange(0.95f, 1.08f) * ChargePitch);
-            }
-            PlayFlightWhoosh(0.85f, ChargePitch, nullptr);
-        }
-        else
-        {
-            if (ThrowSound)
-            {
-                UGameplayStatics::PlaySoundAtLocation(this, ThrowSound, Location, 1.5f, FMath::FRandRange(0.94f, 1.1f) * ChargePitch, 0.f, SlipperAttenuation);
-            }
-            PlayFlightWhoosh(1.25f, ChargePitch, SlipperAttenuation);
-        }
         return;
     }
-
-    const bool bGold = (EventType == 1 || EventType == 2);
-    TriggerBurst(Location, Normal, bGold);
-
-    if (bGold)
+    const AHouseCharacter* Thrower = GetOwner<AHouseCharacter>();
+    const float ChargePitch = 1.f + Shown.ChargeAlpha * 0.16f;
+    if (Thrower && Thrower->IsPlayedHere())
     {
-        const float Vol = bLocalThrower ? 1.48f : 1.38f;
-        if (CatchBonkSound)
+        if (ThrowSound)
         {
-            UGameplayStatics::PlaySoundAtLocation(this, CatchBonkSound, Location, Vol, FMath::FRandRange(0.94f, 1.08f), 0.f, SlipperAttenuation);
+            UGameplayStatics::PlaySound2D(this, ThrowSound, 1.4f, FMath::FRandRange(0.95f, 1.08f) * ChargePitch);
         }
-        if (CatchCrackSound)
-        {
-            UGameplayStatics::PlaySoundAtLocation(this, CatchCrackSound, Location, Vol * 0.72f, FMath::FRandRange(1.06f, 1.20f), 0.f, SlipperAttenuation);
-        }
+        PlayFlightWhoosh(0.85f, ChargePitch, nullptr);
         return;
     }
+    if (ThrowSound)
+    {
+        UGameplayStatics::PlaySoundAtLocation(this, ThrowSound, GetActorLocation(), 1.5f, FMath::FRandRange(0.94f, 1.1f) * ChargePitch, 0.f, GetAttenuation());
+    }
+    PlayFlightWhoosh(1.25f, ChargePitch, GetAttenuation());
+}
 
-    USoundBase* ImpactCue = MissHitSound.Get();
-    float Pitch = FMath::FRandRange(0.92f, 1.14f);
-    if (EventType == 3 && EmptySpotSound)
+void AHouseSlipper::PlayImpact(const EHouseSlipperHit Hit, const FVector& Location, const FVector& Normal, const int32 Bounces)
+{
+    if (GetNetMode() == NM_DedicatedServer)
+    {
+        return;
+    }
+    TriggerBurst(Location, Normal, false);
+    USoundBase* ImpactCue = ThwackSound.Get();
+    float Pitch = HouseFeel::GetRicochetPitch(Bounces);
+    if (Hit == EHouseSlipperHit::EmptySpot && EmptySpotSound)
     {
         ImpactCue = EmptySpotSound.Get();
-        Pitch = FMath::FRandRange(0.88f, 1.04f);
+        Pitch *= FMath::FRandRange(0.88f, 1.04f);
     }
-    else if (EventType == 5 && PropHitSound)
+    else if (Hit == EHouseSlipperHit::Prop && PropHitSound)
     {
         ImpactCue = PropHitSound.Get();
-        Pitch = FMath::FRandRange(0.95f, 1.15f);
+        Pitch *= FMath::FRandRange(0.95f, 1.1f);
+    }
+    else if (Hit == EHouseSlipperHit::Glass && GlassTinkSound)
+    {
+        ImpactCue = GlassTinkSound.Get();
     }
     if (ImpactCue)
     {
-        UGameplayStatics::PlaySoundAtLocation(this, ImpactCue, Location, bLocalThrower ? 1.15f : 1.05f, Pitch, 0.f, SlipperAttenuation);
+        const AHouseCharacter* Thrower = GetOwner<AHouseCharacter>();
+        UGameplayStatics::PlaySoundAtLocation(this, ImpactCue, Location, Thrower && Thrower->IsPlayedHere() ? 1.15f : 1.05f, Pitch, 0.f, GetAttenuation());
+    }
+}
+
+void AHouseSlipper::MulticastCatch_Implementation(AHouseHider* Kid, FVector_NetQuantize Location, FVector_NetQuantizeNormal Normal)
+{
+    if (GetNetMode() == NM_DedicatedServer)
+    {
+        return;
+    }
+    TriggerBurst(Location, Normal, true);
+    StruckAt = Location + Normal * 5.0;
+    StruckPose = FRotationMatrix::MakeFromZX(Normal, FVector::UpVector).ToQuat();
+    HitStop.Begin(*this);
+    HoldStruckPose();
+    UpdateTickState();
+    if (IsValid(Kid)) { Kid->PlayBonk(-Normal); }
+    const AHouseCharacter* Thrower = GetOwner<AHouseCharacter>();
+    const float Volume = Thrower && Thrower->IsPlayedHere() ? 1.48f : 1.38f;
+    if (CatchBonkSound)
+    {
+        UGameplayStatics::PlaySoundAtLocation(this, CatchBonkSound, Location, Volume, FMath::FRandRange(0.94f, 1.08f), 0.f, GetAttenuation());
+    }
+    if (CatchCrackSound)
+    {
+        UGameplayStatics::PlaySoundAtLocation(this, CatchCrackSound, Location, Volume * 0.72f, FMath::FRandRange(1.06f, 1.20f), 0.f, GetAttenuation());
     }
 }
 
 void AHouseSlipper::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-    DOREPLIFETIME(AHouseSlipper, bInFlight);
-    DOREPLIFETIME(AHouseSlipper, LaunchVelocity);
-    DOREPLIFETIME(AHouseSlipper, LaunchGravityScale);
-    DOREPLIFETIME(AHouseSlipper, LaunchChargeAlpha);
-    DOREPLIFETIME(AHouseSlipper, BounceCount);
+    DOREPLIFETIME(AHouseSlipper, Flight);
+    DOREPLIFETIME(AHouseSlipper, Bounce);
     DOREPLIFETIME(AHouseSlipper, bHandHidden);
 }
 

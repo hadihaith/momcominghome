@@ -14,6 +14,7 @@
     {"Name": "SteamSockets", "Enabled": true, "PlatformAllowList": ["Win64"]},
     {"Name": "OnlineSubsystemNull", "Enabled": true},
     {"Name": "Synthesis", "Enabled": true},
+    {"Name": "AndroidFileServer", "Enabled": false},
     {"Name": "PythonScriptPlugin", "Enabled": true, "TargetAllowList": ["Editor"]},
     {"Name": "EditorScriptingUtilities", "Enabled": true, "TargetAllowList": ["Editor"]},
     {"Name": "ControlRig", "Enabled": true},

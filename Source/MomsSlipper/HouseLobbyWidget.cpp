@@ -1,37 +1,36 @@
 #include "HouseLobbyWidget.h"
+#include "HouseBots.h"
 #include "HouseChaosEvents.h"
-#include "AudioDevice.h"
-#include "Brushes/SlateColorBrush.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
-#include "DynamicRHI.h"
 #include "Engine/Engine.h"
 #include "Engine/LocalPlayer.h"
-#include "Fonts/CompositeFont.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Application/SlateUser.h"
-#include "GameFramework/GameUserSettings.h"
 #include "HAL/PlatformApplicationMisc.h"
-#include "HouseAudioSettings.h"
 #include "HouseController.h"
 #include "HouseGameInstance.h"
 #include "HouseGameState.h"
+#include "HouseMatchRules.h"
 #include "HouseHUD.h"
+#include "HouseBindings.h"
+#include "HouseInputDevice.h"
 #include "HouseKeycapWidget.h"
 #include "HousePlayerState.h"
+#include "HouseRulesConfig.h"
 #include "HouseSocialSettings.h"
+#include "HouseGuideWidget.h"
+#include "HouseSettingsPanel.h"
+#include "HouseVoiceClips.h"
 #include "InputCoreTypes.h"
 #include "Misc/ConfigCacheIni.h"
-#include "Misc/Paths.h"
 #include "Rendering/DrawElementTypes.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
-#include "Widgets/Input/SSlider.h"
-#include "Widgets/Layout/SBackgroundBlur.h"
+#include "Widgets/Layout/SUniformGridPanel.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
-#include "Widgets/Layout/SScaleBox.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SWidgetSwitcher.h"
 #include "Widgets/SBoxPanel.h"
@@ -46,99 +45,15 @@
 
 namespace
 {
-    // Late sun indoors, a plum evening outside.
-    const FLinearColor LobbyCream(1.f, .91f, .76f);
-    const FLinearColor LobbyGold(1.f, .64f, .16f);
-    const FLinearColor LobbyCoral(1.f, .24f, .12f);
-    const FLinearColor LobbyMuted(.74f, .62f, .66f);
-    const FLinearColor LobbyMint(.42f, .84f, .62f);
-    const FLinearColor LobbyInk(.042f, .014f, .060f);
-    const FLinearColor LobbyDusk(.030f, .018f, .095f);
-    const FLinearColor LobbyLine(.85f, .42f, .25f, .42f);
-    constexpr float FrameRates[] = {0.f, 30.f, 60.f, 90.f, 120.f, 144.f, 165.f, 240.f};
-    constexpr float ResolutionScales[] = {50.f, 60.f, 70.f, 75.f, 80.f, 85.f, 90.f, 100.f};
+    using HouseMenu::Text;
+    using HouseMenu::Font;
+    using HouseMenu::Label;
 
-    FText Text(const TCHAR* Value) { return FText::FromString(Value); }
-    FSlateFontInfo Font(int32 Size, bool bStrong = false, bool bDisplay = false, int32 Tracking = 0)
+    /** The line about a new Mom has her real name in it, whoever that is and whether or not they have arrived here yet. */
+    FString HideNames(const FString& Line)
     {
-        static const TSharedRef<FCompositeFont> Family = []
-        {
-            const TSharedRef<FCompositeFont> Composite = MakeShared<FCompositeFont>();
-            const FString Folder = FPaths::ProjectContentDir() / TEXT("Slate/Fonts");
-            Composite->DefaultTypeface.Fonts.Emplace(FName(TEXT("Regular")), Folder / TEXT("Barlow-Regular.ttf"),
-                EFontHinting::Auto, EFontLoadingPolicy::LazyLoad);
-            Composite->DefaultTypeface.Fonts.Emplace(FName(TEXT("Semibold")), Folder / TEXT("Barlow-SemiBold.ttf"),
-                EFontHinting::Auto, EFontLoadingPolicy::LazyLoad);
-            Composite->DefaultTypeface.Fonts.Emplace(FName(TEXT("Display")), Folder / TEXT("BarlowCondensed-ExtraBold.ttf"),
-                EFontHinting::Auto, EFontLoadingPolicy::LazyLoad);
-            return Composite;
-        }();
-        FSlateFontInfo Result(Family, Size, bDisplay ? FName(TEXT("Display"))
-            : bStrong ? FName(TEXT("Semibold")) : FName(TEXT("Regular")));
-        Result.LetterSpacing = Tracking;
-        return Result;
+        return FHouseSocialSettings::Get().HidesLobbyNames() && Line.EndsWith(HouseMatch::IsNowMom) ? FString(TEXT("There is a new Mom!")) : Line;
     }
-
-    TSharedRef<STextBlock> Label(TAttribute<FText> Value, int32 Size = 16, FLinearColor Color = LobbyCream,
-        bool bStrong = false)
-    {
-        return SNew(STextBlock).Text(MoveTemp(Value)).Font(Font(Size, bStrong)).ColorAndOpacity(Color);
-    }
-
-    FSlateFontInfo HeroFont()
-    {
-        FSlateFontInfo Face = Font(69, true, true, 12);
-        Face.OutlineSettings.OutlineSize = 2;
-        Face.OutlineSettings.OutlineColor = LobbyInk;
-        return Face;
-    }
-
-    FSlateRoundedBoxBrush Box(FLinearColor Fill, FLinearColor Outline = FLinearColor::Transparent)
-    {
-        return FSlateRoundedBoxBrush(Fill, 7.f, Outline, 1.f);
-    }
-
-    int32 WrapIndex(int32 Index, int32 Delta, int32 Count)
-    {
-        return (FMath::Max(0, Index) + Delta + Count) % Count;
-    }
-
-    const TCHAR* ModeName(EWindowMode::Type Mode)
-    {
-        switch (Mode)
-        {
-        case EWindowMode::Fullscreen: return TEXT("Exclusive fullscreen");
-        case EWindowMode::WindowedFullscreen: return TEXT("Borderless fullscreen");
-        default: return TEXT("Windowed");
-        }
-    }
-
-    class SCinematicScrim : public SLeafWidget
-    {
-    public:
-        SLATE_BEGIN_ARGS(SCinematicScrim) {} SLATE_END_ARGS()
-        void Construct(const FArguments&) {}
-        virtual FVector2D ComputeDesiredSize(float) const override { return FVector2D::ZeroVector; }
-        virtual int32 OnPaint(const FPaintArgs&, const FGeometry& Geometry, const FSlateRect&,
-            FSlateWindowElementList& Elements, int32 Layer, const FWidgetStyle&, bool) const override
-        {
-            const FVector2f Size = Geometry.GetLocalSize();
-            TArray<FSlateGradientStop> Across;
-            Across.Emplace(FVector2f(0, 0), LobbyDusk.CopyWithNewOpacity(.95f));
-            Across.Emplace(FVector2f(Size.X * .17f, 0), LobbyInk.CopyWithNewOpacity(.86f));
-            Across.Emplace(FVector2f(Size.X * .34f, 0), LobbyInk.CopyWithNewOpacity(.50f));
-            Across.Emplace(FVector2f(Size.X * .50f, 0), LobbyInk.CopyWithNewOpacity(0.f));
-            Across.Emplace(FVector2f(Size.X, 0), LobbyInk.CopyWithNewOpacity(0.f));
-            FSlateDrawElement::MakeGradient(Elements, Layer, Geometry.ToPaintGeometry(), MoveTemp(Across), Orient_Vertical);
-            TArray<FSlateGradientStop> Edges;
-            Edges.Emplace(FVector2f(0, 0), LobbyDusk.CopyWithNewOpacity(.26f));
-            Edges.Emplace(FVector2f(0, Size.Y * .1f), LobbyDusk.CopyWithNewOpacity(0.f));
-            Edges.Emplace(FVector2f(0, Size.Y * .88f), LobbyInk.CopyWithNewOpacity(0.f));
-            Edges.Emplace(FVector2f(0, Size.Y), LobbyInk.CopyWithNewOpacity(.82f));
-            FSlateDrawElement::MakeGradient(Elements, Layer + 1, Geometry.ToPaintGeometry(), MoveTemp(Edges), Orient_Horizontal);
-            return Layer + 1;
-        }
-    };
 
     /** An eye that gets a strike through it while Streamer Mode hides the code. */
     class SStreamerEye : public SLeafWidget
@@ -151,7 +66,7 @@ namespace
             FSlateWindowElementList& Elements, int32 Layer, const FWidgetStyle&, bool) const override
         {
             const bool bHidden = FHouseSocialSettings::Get().bStreamerMode;
-            const FLinearColor Color = bHidden ? LobbyGold : LobbyCream;
+            const FLinearColor Color = bHidden ? HouseMenu::Gold : HouseMenu::Cream;
             const FVector2f Size = Geometry.GetLocalSize();
             const FVector2f Middle = Size * .5f;
             const FVector2f Half(11.f, 6.f);
@@ -182,89 +97,65 @@ namespace
         }
     };
 
-    class SRailHighlight : public SLeafWidget
+    /** What the microphone hears right now, under a ring that runs out with the five seconds. */
+    class SClipMeter : public SLeafWidget
     {
     public:
-        SLATE_BEGIN_ARGS(SRailHighlight) {} SLATE_END_ARGS()
-        void Construct(const FArguments&) {}
-        float Amount = 0.f;
-        virtual FVector2D ComputeDesiredSize(float) const override { return FVector2D::ZeroVector; }
+        SLATE_BEGIN_ARGS(SClipMeter) {}
+            SLATE_ATTRIBUTE(float, Seconds)
+            SLATE_ATTRIBUTE(float, Level)
+        SLATE_END_ARGS()
+        void Construct(const FArguments& Args)
+        {
+            Seconds = Args._Seconds;
+            Level = Args._Level;
+            Segment = FSlateRoundedBoxBrush(FLinearColor::White, 2.f);
+        }
+        virtual FVector2D ComputeDesiredSize(float) const override { return FVector2D(190.0, 24.0); }
         virtual int32 OnPaint(const FPaintArgs&, const FGeometry& Geometry, const FSlateRect&,
             FSlateWindowElementList& Elements, int32 Layer, const FWidgetStyle&, bool) const override
         {
-            if (Amount <= .001f)
-            {
-                return Layer;
-            }
             const FVector2f Size = Geometry.GetLocalSize();
-            TArray<FSlateGradientStop> Stops;
-            const float Glow = FMath::Min(Amount, 1.f);
-            Stops.Emplace(FVector2f(0, 0), LobbyCoral.CopyWithNewOpacity(.42f * Glow));
-            Stops.Emplace(FVector2f(Size.X * (.34f + Amount * .30f), 0), LobbyGold.CopyWithNewOpacity(.12f * Glow));
-            Stops.Emplace(FVector2f(Size.X, 0), LobbyGold.CopyWithNewOpacity(0.f));
-            FSlateDrawElement::MakeGradient(Elements, Layer, Geometry.ToPaintGeometry(), MoveTemp(Stops), Orient_Vertical, ESlateDrawEffect::None, FVector4f(7.f, 7.f, 7.f, 7.f));
-            // The marker stretches past its full height with the spring.
-            const float Height = (Size.Y - 14.f) * FMath::Min(Amount, 1.25f);
-            static const FSlateRoundedBoxBrush Pill(FLinearColor::White, 2.5f);
-            FSlateDrawElement::MakeBox(Elements, Layer + 1,
-                Geometry.ToPaintGeometry(FVector2f(5.f, Height), FSlateLayoutTransform(FVector2f(0, (Size.Y - Height) * .5f))),
-                &Pill, ESlateDrawEffect::None, LobbyGold.CopyWithNewOpacity(Glow));
+            const FPaintGeometry Whole = Geometry.ToPaintGeometry();
+            const float Left = FMath::Clamp(1.f - Seconds.Get() / HouseClipTuning::MaxSeconds, 0.f, 1.f);
+            const FLinearColor RingColor = Left < .2f ? HouseMenu::Coral : HouseMenu::Gold;
+            const FVector2f Middle(12.f, Size.Y * .5f);
+            auto Arc = [&](const float Share, const FLinearColor& Color, const int32 OnLayer)
+            {
+                constexpr int32 Segments = 36;
+                const int32 Count = FMath::CeilToInt32(Segments * Share);
+                if (Count < 1) { return; }
+                TArray<FVector2f> Points;
+                for (int32 Index = 0; Index <= Count; ++Index)
+                {
+                    const float Angle = -UE_HALF_PI + UE_TWO_PI * FMath::Min(Share, static_cast<float>(Index) / Segments);
+                    Points.Emplace(Middle + FVector2f(FMath::Cos(Angle), FMath::Sin(Angle)) * 9.f);
+                }
+                FSlateDrawElement::MakeLines(Elements, OnLayer, Whole, MoveTemp(Points), ESlateDrawEffect::None, Color, true, 3.f);
+            };
+            Arc(1.f, HouseMenu::Muted.CopyWithNewOpacity(.25f), Layer);
+            Arc(Left, RingColor, Layer + 1);
+
+            constexpr int32 Bars = 16;
+            const float Start = 78.f;
+            const float Step = (Size.X - Start) / Bars;
+            const int32 Lit = FMath::RoundToInt32(FMath::Clamp(Level.Get(), 0.f, 1.f) * Bars);
+            for (int32 Bar = 0; Bar < Bars; ++Bar)
+            {
+                const FLinearColor Color = Bar >= Lit ? HouseMenu::Muted.CopyWithNewOpacity(.22f) : Bar >= 13 ? HouseMenu::Coral : Bar >= 10 ? HouseMenu::Gold : HouseMenu::Mint;
+                FSlateDrawElement::MakeBox(Elements, Layer, Geometry.ToPaintGeometry(FVector2f(Step - 2.f, 12.f), FSlateLayoutTransform(FVector2f(Start + Bar * Step, Size.Y * .5f - 6.f))),
+                    &Segment, ESlateDrawEffect::None, Color);
+            }
+            static const FSlateFontInfo Digits = Font(14, true);
+            FSlateDrawElement::MakeText(Elements, Layer + 1, Geometry.ToPaintGeometry(FVector2f(50.f, 18.f), FSlateLayoutTransform(FVector2f(30.f, Size.Y * .5f - 10.f))),
+                FString::Printf(TEXT("%.1f s"), Left * HouseClipTuning::MaxSeconds), Digits, ESlateDrawEffect::None, RingColor);
             return Layer + 1;
         }
-    };
 
-    /** A rubbery spring: it overshoots its target a little, then settles. */
-    struct FToySpring
-    {
-        float Value = 0.f;
-        float Speed = 0.f;
-
-        void Update(const float Target, const float Delta)
-        {
-            constexpr float Stiffness = 520.f, Damping = 21.f;
-            float Left = FMath::Min(Delta, .1f);
-            while (Left > 0.f)
-            {
-                const float Step = FMath::Min(Left, 1.f / 120.f);
-                Speed += ((Target - Value) * Stiffness - Speed * Damping) * Step;
-                Value += Speed * Step;
-                Left -= Step;
-            }
-        }
-        /** 1 while hovered or focused, dipping under a press, 0 at rest. */
-        static float TargetFor(const SButton& Button)
-        {
-            return !Button.IsEnabled() ? 0.f : Button.IsPressed() ? -.8f : Button.IsHovered() || Button.HasAnyUserFocus().IsSet() ? 1.f : 0.f;
-        }
-    };
-
-    /** A drawer button that swells under the pointer and squashes when pressed. */
-    class SToyButton : public SButton
-    {
-    public:
-        virtual void Tick(const FGeometry& Geometry, const double Time, const float Delta) override
-        {
-            SButton::Tick(Geometry, Time, Delta);
-            Spring.Update(FToySpring::TargetFor(*this), Delta);
-            // A fixed few pixels, so wide buttons do not lurch.
-            const FVector2f Size = Geometry.GetLocalSize();
-            const float Grow = 5.f * Spring.Value;
-            SetRenderTransformPivot(FVector2D(.5, .5));
-            SetRenderTransform(FSlateRenderTransform(FScale2f(1.f + Grow / FMath::Max(60.f, Size.X), 1.f + .6f * Grow / FMath::Max(24.f, Size.Y))));
-        }
-        virtual const FSlateBrush* GetFocusBrush() const override
-        {
-            static const FSlateRoundedBoxBrush Outline(FLinearColor::Transparent, 7.f, LobbyGold, 2.f);
-            return &Outline;
-        }
-        FToySpring Spring;
-    };
-
-    /** A title entry. Its highlight already shows the keyboard focus, so it needs no outline. */
-    class SRailButton : public SButton
-    {
-    public:
-        virtual const FSlateBrush* GetFocusBrush() const override { return nullptr; }
+    private:
+        TAttribute<float> Seconds;
+        TAttribute<float> Level;
+        FSlateBrush Segment;
     };
 
     /**
@@ -330,25 +221,25 @@ namespace
             TArray<FVector2f> Strap;
             for (int32 Index = 0; Index <= 8; ++Index) { Strap.Emplace(11.f - 4.f * FMath::Sin(UE_PI * Index / 8.f), -21.f + 42.f * Index / 8.f); }
             for (int32 Index = 8; Index >= 0; --Index) { Strap.Emplace(30.f - 3.f * FMath::Sin(UE_PI * Index / 8.f), -23.f + 46.f * Index / 8.f); }
-            Shape(Sole(-1.5f), LobbyInk.CopyWithNewOpacity(.8f), FVector2f(2, 5));
-            Shape(Sole(0.f), LobbyGold, FVector2f::ZeroVector);
-            Shape(Sole(4.5f), LobbyCream, FVector2f::ZeroVector);
-            Shape(Strap, LobbyInk.CopyWithNewOpacity(.35f), FVector2f(-2, 3));
-            Shape(Strap, LobbyCoral, FVector2f::ZeroVector);
+            Shape(Sole(-1.5f), HouseMenu::Ink.CopyWithNewOpacity(.8f), FVector2f(2, 5));
+            Shape(Sole(0.f), HouseMenu::Gold, FVector2f::ZeroVector);
+            Shape(Sole(4.5f), HouseMenu::Cream, FVector2f::ZeroVector);
+            Shape(Strap, HouseMenu::Ink.CopyWithNewOpacity(.35f), FVector2f(-2, 3));
+            Shape(Strap, HouseMenu::Coral, FVector2f::ZeroVector);
             if (PopAge < .8f)
             {
-                const FLinearColor Colors[] = {LobbyGold, LobbyCoral, LobbyMint, LobbyCream};
+                const FLinearColor Colors[] = {HouseMenu::Gold, HouseMenu::Coral, HouseMenu::Mint, HouseMenu::Cream};
                 const float Fly = 1.f - FMath::Pow(1.f - PopAge / .8f, 2.6f);
                 for (int32 Star = 0; Star < 12; ++Star)
                 {
                     const float Way = UE_TWO_PI * (Star + .35f * (Pops % 3)) / 12.f;
-                    const FVector2f At = Middle + FVector2f(FMath::Cos(Way) * 92.f, FMath::Sin(Way) * 62.f) * Fly * (Star % 2 ? 1.f : .68f) + FVector2f(0, 30.f * Fly * Fly);
-                    const float Radius = (Star % 3 ? 6.f : 9.f) * (1.f - PopAge / .8f);
+                    const FVector2f At = Middle + FVector2f(FMath::Cos(Way) * 92.f, FMath::Sin(Way) * 62.f) * Fly * ((Star % 2) ? 1.f : .68f) + FVector2f(0, 30.f * Fly * Fly);
+                    const float Radius = ((Star % 3) ? 6.f : 9.f) * (1.f - PopAge / .8f);
                     TArray<FVector2f> Points;
                     for (int32 Tip = 0; Tip < 10; ++Tip)
                     {
                         const float Around = UE_TWO_PI * Tip / 10.f + PopAge * 6.f;
-                        Points.Add(At + FVector2f(FMath::Cos(Around), FMath::Sin(Around)) * Radius * (Tip % 2 ? .45f : 1.f));
+                        Points.Add(At + FVector2f(FMath::Cos(Around), FMath::Sin(Around)) * Radius * ((Tip % 2) ? .45f : 1.f));
                     }
                     Fill(Elements, Layer, Geometry, Points, Colors[Star % UE_ARRAY_COUNT(Colors)].CopyWithNewOpacity(Alpha));
                 }
@@ -385,52 +276,6 @@ namespace
         int32 Pops = 0;
     };
 
-    /** Bounces its content in, and gives a menu entry its springy slide and swell. */
-    class SMenuMotion : public SCompoundWidget
-    {
-    public:
-        SLATE_BEGIN_ARGS(SMenuMotion) {}
-            SLATE_ATTRIBUTE(float, Elapsed)
-            SLATE_ARGUMENT(float, Delay)
-            SLATE_ARGUMENT(TSharedPtr<SButton>, Button)
-            SLATE_ARGUMENT(TSharedPtr<SRailHighlight>, Highlight)
-            SLATE_DEFAULT_SLOT(FArguments, Content)
-        SLATE_END_ARGS()
-
-        void Construct(const FArguments& Args)
-        {
-            Elapsed = Args._Elapsed;
-            Delay = Args._Delay;
-            Button = Args._Button;
-            Highlight = Args._Highlight;
-            SetRenderTransformPivot(FVector2D(0.0, .5));
-            ChildSlot[Args._Content.Widget];
-        }
-
-        virtual void Tick(const FGeometry& Geometry, double Time, float Delta) override
-        {
-            SCompoundWidget::Tick(Geometry, Time, Delta);
-            const float Progress = FMath::Clamp((Elapsed.Get(1.f) - Delay) / .42f, 0.f, 1.f);
-            const float Left = 1.f - Progress;
-            // Slides in a little past its place, then back.
-            const float Residual = Left * Left * (2.7f * Left - 1.7f);
-            if (Button) { Spring.Update(FToySpring::TargetFor(*Button), Delta); }
-            if (Highlight)
-            {
-                Highlight->Amount = FMath::Max(0.f, Spring.Value);
-                Highlight->Invalidate(EInvalidateWidgetReason::Paint);
-            }
-            SetRenderOpacity(FMath::Min(1.f, Progress * 2.2f));
-            SetRenderTransform(FSlateRenderTransform(FScale2f(1.f + .045f * Spring.Value), FVector2f(-26.f * Residual + 11.f * Spring.Value, 0.f)));
-        }
-    private:
-        TAttribute<float> Elapsed;
-        float Delay = 0.f;
-        FToySpring Spring;
-        TSharedPtr<SButton> Button;
-        TSharedPtr<SRailHighlight> Highlight;
-    };
-
     class SLobbyResultButton : public SButton
     {
     public:
@@ -447,93 +292,78 @@ namespace
     };
 }
 
-void SHouseLobbyWidget::InitStyles()
-{
-    DrawerBrush = Box(LobbyInk.CopyWithNewOpacity(.85f), LobbyLine);
-    RuleBrush = FSlateColorBrush(LobbyLine);
-    ActionStyle = FButtonStyle()
-        .SetNormal(Box(FLinearColor(.15f, .065f, .17f, .80f), LobbyLine))
-        .SetHovered(Box(LobbyCoral.CopyWithNewOpacity(.42f), LobbyGold))
-        .SetPressed(Box(LobbyGold.CopyWithNewOpacity(.50f), LobbyGold))
-        .SetDisabled(Box(LobbyInk.CopyWithNewOpacity(.64f)))
-        .SetNormalPadding(FMargin(13, 8)).SetPressedPadding(FMargin(13, 8));
-    RailStyle = FButtonStyle()
-        .SetNormal(FSlateNoResource()).SetHovered(FSlateNoResource()).SetPressed(FSlateNoResource())
-        .SetDisabled(FSlateNoResource()).SetNormalPadding(FMargin(15, 10)).SetPressedPadding(FMargin(15, 10));
-    TabInactiveButtonStyle = RailStyle;
-    TabActiveButtonStyle = RailStyle;
-    TabActiveButtonStyle.SetNormal(Box(LobbyGold.CopyWithNewOpacity(.12f)));
-    // The one button everybody is waiting for.
-    StartStyle = ActionStyle;
-    StartStyle.SetNormal(Box(LobbyCoral.CopyWithNewOpacity(.80f), LobbyGold)).SetHovered(Box(FLinearColor(1.f, .36f, .10f, .95f), LobbyCream));
-    TitleStyle = RailStyle;
-    TitleStyle.SetNormalPadding(FMargin(0)).SetPressedPadding(FMargin(0));
-    TagBrush = FSlateRoundedBoxBrush(LobbyCoral, 6.f);
-    DotBrush = FSlateRoundedBoxBrush(FLinearColor::White, 7.f);
-    RowSelectedStyle = ActionStyle;
-    RowSelectedStyle.SetNormal(Box(LobbyGold.CopyWithNewOpacity(.14f), LobbyGold.CopyWithNewOpacity(.7f)));
-    CodeStyle = FCoreStyle::Get().GetWidgetStyle<FEditableTextBoxStyle>("NormalEditableTextBox");
-    CodeStyle.SetBackgroundImageNormal(Box(FLinearColor(.020f, .009f, .030f), LobbyLine))
-        .SetBackgroundImageHovered(Box(LobbyInk, LobbyMuted)).SetBackgroundImageFocused(Box(LobbyInk, LobbyGold))
-        .SetBackgroundImageReadOnly(Box(LobbyInk, LobbyLine)).SetForegroundColor(LobbyCream).SetFocusedForegroundColor(LobbyCream)
-        .SetTextStyle(FTextBlockStyle().SetFont(Font(17, true)).SetColorAndOpacity(LobbyCream))
-        .SetPadding(FMargin(12, 9));
-    VolumeStyle = FCoreStyle::Get().GetWidgetStyle<FSliderStyle>("Slider");
-    VolumeStyle.SetNormalBarImage(Box(LobbyMuted.CopyWithNewOpacity(.5f)))
-        .SetHoveredBarImage(Box(LobbyGold.CopyWithNewOpacity(.5f)))
-        .SetNormalThumbImage(FSlateRoundedBoxBrush(LobbyGold, 6.f, FVector2f(14.f, 18.f)))
-        .SetHoveredThumbImage(FSlateRoundedBoxBrush(LobbyCream, 6.f, FVector2f(14.f, 18.f)));
-}
-
 void SHouseLobbyWidget::Construct(const FArguments& Args)
 {
     OwnerHUD = Args._OwnerHUD;
-    InitStyles();
-    LoadSettings();
-    if (GConfig)
-    {
-        GConfig->GetString(TEXT("/Script/EngineSettings.GeneralProjectSettings"), TEXT("ProjectVersion"), Version, GGameIni);
-    }
+    Kit.HUD = OwnerHUD;
+    Kit.Elapsed = TAttribute<float>::CreateLambda([this] { return IntroElapsed; });
+    const TAttribute<bool> Usable = TAttribute<bool>::CreateLambda([this] { return Confirmation == EConfirmation::None; });
 
-    SAssignNew(Views, SWidgetSwitcher)
+    SAssignNew(Rails, SWidgetSwitcher)
         + SWidgetSwitcher::Slot()[BuildTitle()]
+        + SWidgetSwitcher::Slot()[BuildConnected()];
+    // In the order of EHouseLobbyView. Title and Connected are the rail alone.
+    SAssignNew(Panes, SWidgetSwitcher)
+        + SWidgetSwitcher::Slot()[SNullWidget::NullWidget]
         + SWidgetSwitcher::Slot()[BuildBrowser()]
-        + SWidgetSwitcher::Slot()[BuildConnected()]
-        + SWidgetSwitcher::Slot()[BuildOptions()];
+        + SWidgetSwitcher::Slot()[SNullWidget::NullWidget]
+        + SWidgetSwitcher::Slot()
+        [
+            SAssignNew(Settings, SHouseSettingsPanel).OwnerHUD(OwnerHUD)
+            .OnBack_Lambda([this] { SetView(GetBase()); })
+            .OnGuide_Lambda([this] { OpenGuide(); })
+        ]
+        + SWidgetSwitcher::Slot()[BuildClips()]
+        + SWidgetSwitcher::Slot()
+        [
+            SAssignNew(Guide, SHouseGuideDrawer).OwnerHUD(OwnerHUD)
+            .OnBack_Lambda([this] { SetView(GuideFrom); })
+            // Only where leaving this house disturbs nobody.
+            .CanStartTutorial_Lambda([this]
+            {
+                const UWorld* World = OwnerHUD.IsValid() ? OwnerHUD->GetWorld() : nullptr;
+                return World && World->GetNetMode() == NM_Standalone && !IsBusy();
+            })
+            .OnTutorial_Lambda([this] { if (UHouseGameInstance* Service = Instance()) { Service->PlayTutorial(); } })
+        ]
+        + SWidgetSwitcher::Slot()[BuildMatch()]
+        + SWidgetSwitcher::Slot()[BuildInvite()]
+        + SWidgetSwitcher::Slot()[BuildRules()];
 
     ChildSlot
     [
         SNew(SOverlay)
-        + SOverlay::Slot()[SNew(SCinematicScrim).Visibility(EVisibility::HitTestInvisible)]
-        + SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Fill).Padding(FMargin(52, 30, 0, 66))
+        + SOverlay::Slot()[SNew(HouseMenu::SCinematicScrim).Visibility(EVisibility::HitTestInvisible)]
+        + SOverlay::Slot()
         [
-            SNew(SBox)
-            .WidthOverride_Lambda([this] { return FOptionalSize(RailWidth); })
-            .IsEnabled_Lambda([this] { return Confirmation == EConfirmation::None; })
-            [
-                SNew(SScaleBox).Stretch(EStretch::ScaleToFit)
-                .HAlign(HAlign_Left).VAlign(VAlign_Center).Clipping(EWidgetClipping::ClipToBounds)
-                [
-                    SNew(SMenuMotion).Elapsed_Lambda([this] { return IntroElapsed; }).Delay(0.f)
-                    [
-                        SNew(SBox).WidthOverride_Lambda([this] { return FOptionalSize(View == EHouseLobbyView::Title ? 494.f : 586.f); })
-                        [Views.ToSharedRef()]
-                    ]
-                ]
-            ]
+            SNew(SHouseSafeZoneContainer).Area(EHouseUiArea::Rail).IsEnabled(Usable)
+            [SNew(HouseMenu::SMenuMotion).Elapsed(Kit.Elapsed)[Rails.ToSharedRef()]]
         ]
-        + SOverlay::Slot().VAlign(VAlign_Bottom).Padding(FMargin(52, 0, 36, 20))
+        + SOverlay::Slot()
         [
-            SNew(SVerticalBox)
-            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 9)
-            [SNew(SBox).HeightOverride(1.f)[SNew(SImage).Image(&RuleBrush)]]
-            + SVerticalBox::Slot().AutoHeight()
+            SNew(SHouseSafeZoneContainer).Area(EHouseUiArea::Pane).IsEnabled(Usable)
+            .Visibility_Lambda([this] { return View == GetBase() ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible; })
+            [SNew(HouseMenu::SMenuMotion).Elapsed_Lambda([this] { return PaneElapsed; })[Panes.ToSharedRef()]]
+        ]
+        + SOverlay::Slot()
+        [
+            // The stage takes the emote keys. Said once, then out of the way.
+            SNew(SHouseSafeZoneContainer)
+            .Visibility_Lambda([this]
+            {
+                return View == EHouseLobbyView::Connected && IntroElapsed < EmoteHintSeconds && !FHouseInputDevice::Get().IsGamepad() ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+            })
             [
-                SNew(SHorizontalBox)
-                + SHorizontalBox::Slot().FillWidth(1.f)
-                [SNew(STextBlock).Text(this, &SHouseLobbyWidget::GetNetworkLabel).Font(Font(13, true, false, 95)).ColorAndOpacity(LobbyCream)]
-                + SHorizontalBox::Slot().AutoWidth()
-                [SNew(STextBlock).Text(this, &SHouseLobbyWidget::GetLegend).Font(Font(13, true)).ColorAndOpacity(LobbyCream)]
+                SNew(SBox).HAlign(HAlign_Right).VAlign(VAlign_Bottom).Padding(FMargin(FHouseUIStyle::EdgeX, FHouseUIStyle::EdgeY))
+                [
+                    SNew(SBorder).BorderImage(FStyleDefaults::GetNoBrush()).Padding(0)
+                    .ColorAndOpacity_Lambda([this] { return FLinearColor(1.f, 1.f, 1.f, FMath::Clamp((EmoteHintSeconds - IntroElapsed) / FHouseUIStyle::FadeOutSeconds, 0.f, 1.f)); })
+                    [SNew(SHorizontalBox)
+                    + SHorizontalBox::Slot().AutoWidth()
+                    [SKeycapBadge::MakeHint({EHouseAction::Laugh, EHouseAction::Flop, EHouseAction::Dance, EHouseAction::Spin}, Text(TEXT("Emote")), Font(15), HouseMenu::Cream, 6.f)]
+                    + SHorizontalBox::Slot().AutoWidth().Padding(18, 0, 0, 0)
+                    [SKeycapBadge::MakeHint({EHouseAction::Fart}, Text(TEXT("Toot")), Font(15), HouseMenu::Cream, 6.f)]]
+                ]
             ]
         ]
         + SOverlay::Slot()[BuildModal()]
@@ -543,7 +373,7 @@ void SHouseLobbyWidget::Construct(const FArguments& Args)
 void SHouseLobbyWidget::Show()
 {
     SetVisibility(EVisibility::Visible);
-    SetView(IsTitle() ? EHouseLobbyView::Title : EHouseLobbyView::Connected);
+    SetView(GetBase());
     IntroElapsed = 0.f;
     NextOnlineCheck = 0.0;
     NextListRefresh = 0.0;
@@ -552,9 +382,24 @@ void SHouseLobbyWidget::Show()
 
 void SHouseLobbyWidget::Hide()
 {
-    SaveAudio();
+    Settings->Close();
+    if (UHouseVoiceClips* Voice = Clips())
+    {
+        Voice->CancelRecording();
+        Voice->StopPreview();
+    }
     SetConfirmation(EConfirmation::None);
     SetVisibility(EVisibility::Collapsed);
+}
+
+EHouseLobbyView SHouseLobbyWidget::GetBase() const
+{
+    return IsTitle() ? EHouseLobbyView::Title : EHouseLobbyView::Connected;
+}
+
+TSharedPtr<SWidget> SHouseLobbyWidget::GetColumn() const
+{
+    return View == GetBase() ? Rails->GetActiveWidget() : Panes->GetActiveWidget();
 }
 
 void SHouseLobbyWidget::Tick(const FGeometry& Geometry, double Time, float Delta)
@@ -564,16 +409,17 @@ void SHouseLobbyWidget::Tick(const FGeometry& Geometry, double Time, float Delta
     {
         return;
     }
-    const FVector2f Size = Geometry.GetLocalSize();
-    // Limit the rail by both axes so a 21:9 viewport still gives the room most of its width.
-    RailWidth = FMath::Clamp(FMath::Min(Size.X * .377f - 52.f, Size.Y * .70f), 210.f, 770.f);
-    IntroElapsed += FMath::Min(Delta, .06f);
-    const bool bTitle = IsTitle();
-    if ((View == EHouseLobbyView::Connected && bTitle) ||
-        ((View == EHouseLobbyView::Title || View == EHouseLobbyView::Browser) && !bTitle))
+    const UHouseGameInstance* Game = Instance();
+    IntroElapsed += Game && Game->IsBehindLogos() ? 0.f : FMath::Min(Delta, .06f);
+    PaneElapsed += FMath::Min(Delta, .06f);
+    // Settings and the guide are on both screens; everything else belongs to one of them.
+    const bool bTitlePage = View == EHouseLobbyView::Title || View == EHouseLobbyView::Browser;
+    const bool bAnywhere = View == EHouseLobbyView::Options || View == EHouseLobbyView::Guide;
+    if (!bAnywhere && bTitlePage != IsTitle())
     {
-        SetView(bTitle ? EHouseLobbyView::Title : EHouseLobbyView::Connected);
+        SetView(GetBase());
     }
+    Rails->SetActiveWidgetIndex(IsTitle() ? 0 : 1);
     if (Time >= NextOnlineCheck)
     {
         UHouseGameInstance* Service = Instance();
@@ -583,42 +429,34 @@ void SHouseLobbyWidget::Tick(const FGeometry& Geometry, double Time, float Delta
     if (Time >= NextListRefresh)
     {
         RefreshLists();
+        ReadNotice(Time);
         NextListRefresh = Time + .20;
     }
-    if (bNeedsFocus)
+    // A controller has no pointer, so something is always selected for it, also after a level change took the focus away.
+    if (bNeedsFocus || (FHouseInputDevice::Get().IsGamepad() && !HasFocusedDescendants()))
     {
         RestoreFocus();
     }
 }
 
-TSharedPtr<SWidget> SHouseLobbyWidget::FirstFocusable(const TSharedPtr<SWidget>& Root) const
+void SHouseLobbyWidget::ReadNotice(const double Time)
 {
-    if (!Root || !Root->GetVisibility().IsVisible() || !Root->IsEnabled())
+    const UHouseGameInstance* Service = Instance();
+    const AHouseGameState* Game = State();
+    const FString Status = Service ? Service->GetLobbyStatus() : FString();
+    const FString Result = Game && !IsTitle() ? Game->Round.Result : FString();
+    const bool bNewStatus = Status != SeenStatus;
+    if (bNewStatus || Result != SeenResult)
     {
-        return nullptr;
+        Notice = FText::FromString(bNewStatus ? Status : HideNames(Result));
+        NoticeUntil = Time + NoticeSeconds;
+        SeenStatus = Status;
+        SeenResult = Result;
     }
-    if (Root->SupportsKeyboardFocus() && Root != JoinCodeInput)
+    else if (Time >= NoticeUntil && !IsBusy())
     {
-        return Root;
+        Notice = FText::GetEmpty();
     }
-    // Only the visible tab or view participates. A switcher still owns its inactive children.
-    if (Root == Views)
-    {
-        return FirstFocusable(Views->GetActiveWidget());
-    }
-    if (Root == OptionPages)
-    {
-        return FirstFocusable(OptionPages->GetActiveWidget());
-    }
-    FChildren* Children = Root->GetChildren();
-    for (int32 Index = 0; Children && Index < Children->Num(); ++Index)
-    {
-        if (TSharedPtr<SWidget> Child = FirstFocusable(Children->GetChildAt(Index)))
-        {
-            return Child;
-        }
-    }
-    return nullptr;
 }
 
 void SHouseLobbyWidget::RestoreFocus()
@@ -630,17 +468,25 @@ void SHouseLobbyWidget::RestoreFocus()
     {
         return;
     }
-    TSharedPtr<SWidget> Target = Confirmation != EConfirmation::None ? ModalCancel : FirstFocusable(Views->GetActiveWidget());
-    if (Confirmation == EConfirmation::None && PreviousFocus.IsValid())
+    if (Confirmation == EConfirmation::None)
     {
         const TSharedPtr<SWidget> Previous = PreviousFocus.Pin();
-        if (Previous->IsEnabled() && User->SetFocus(Previous.ToSharedRef(), EFocusCause::SetDirectly))
+        PreviousFocus.Reset();
+        if (Previous && Previous->IsEnabled() && User->SetFocus(Previous.ToSharedRef(), EFocusCause::SetDirectly))
         {
-            PreviousFocus.Reset();
             bNeedsFocus = false;
             return;
         }
-        PreviousFocus.Reset();
+    }
+    TSharedPtr<SWidget> Target = Confirmation != EConfirmation::None ? ModalCancel : nullptr;
+    if (!Target && View == EHouseLobbyView::Connected && !IsBusy())
+    {
+        // Enter starts the round or says ready, whatever else is above the button.
+        Target = FirstFocusable(StartSlot);
+    }
+    if (!Target)
+    {
+        Target = FirstFocusable(GetColumn());
     }
     bNeedsFocus = !User->SetFocus(Target ? Target.ToSharedRef() : AsShared(), EFocusCause::Navigation);
 }
@@ -648,60 +494,43 @@ void SHouseLobbyWidget::RestoreFocus()
 FReply SHouseLobbyWidget::OnPreviewKeyDown(const FGeometry& Geometry, const FKeyEvent& Event)
 {
     const FKey Key = Event.GetKey();
-    bGamepad = Key.IsGamepadKey();
+    if (TakeKey(Key, Event.IsRepeat()))
+    {
+        return FReply::Handled();
+    }
+    if (AHouseController* Player = Controller(); Player && !Event.IsRepeat() && Player->AnswerVote(Key))
+    {
+        return FReply::Handled();
+    }
     if (Key == EKeys::Escape || Key == EKeys::Gamepad_FaceButton_Right)
     {
         Back();
         return FReply::Handled();
     }
-    if (IsEditingCode())
+    if (IsEditingCode() && !Key.IsGamepadKey())
     {
         return FReply::Unhandled();
     }
-    const int32 Direction = Key == EKeys::Down || Key == EKeys::Gamepad_DPad_Down ? 1
-        : Key == EKeys::Up || Key == EKeys::Gamepad_DPad_Up ? -1 : 0;
+    const FIntPoint Arrow = HouseMenu::ReadDirection(Key);
     if (Confirmation != EConfirmation::None)
     {
-        return Direction && NavigateFocus(Direction, Event.GetUserIndex()) ? FReply::Handled() : FReply::Unhandled();
+        return Arrow != FIntPoint::ZeroValue && HouseMenu::NavigateFocus(ModalContent, Arrow, Event.GetUserIndex()) ? FReply::Handled() : FReply::Unhandled();
     }
-    if (Event.IsRepeat() && !Direction)
+    if (Event.IsRepeat() && Arrow == FIntPoint::ZeroValue)
     {
         return FReply::Unhandled();
     }
-    if (View == EHouseLobbyView::Title && !IsBusy())
+    if (View == EHouseLobbyView::Title && !IsBusy() && bOnlineServiceReady && (Key == EKeys::F1 || Key == EKeys::F2))
     {
-        if (Key == EKeys::F1 && bOnlineServiceReady)
-        {
-            if (AHouseController* Player = Controller())
-            {
-                if (OwnerHUD.IsValid()) { OwnerHUD->PlayUiClick(); }
-                Player->LobbyHost();
-            }
-            return FReply::Handled();
-        }
-        if (Key == EKeys::F2 && bOnlineServiceReady)
-        {
-            if (OwnerHUD.IsValid()) { OwnerHUD->PlayUiClick(); }
-            OpenBrowser();
-            return FReply::Handled();
-        }
-    }
-    if (View == EHouseLobbyView::Connected)
-    {
-        // X is the fart key in a round, so it toots here as well.
-        if (const EHouseEmote Emote = Key == EKeys::X ? EHouseEmote::Toot : AHouseController::EmoteForKey(Key); Emote != EHouseEmote::None)
-        {
-            if (AHouseController* Player = Controller()) { Player->RequestEmote(Emote); }
-            return FReply::Handled();
-        }
+        Kit.Click(false);
+        if (Key == EKeys::F2) { OpenBrowser(); }
+        else if (AHouseController* Player = Controller()) { Player->LobbyHost(); }
+        return FReply::Handled();
     }
     if (View == EHouseLobbyView::Connected && Key == EKeys::I && IsSteamHost() && !IsBusy())
     {
-        if (AHouseController* Player = Controller())
-        {
-            if (OwnerHUD.IsValid()) { OwnerHUD->PlayUiClick(); }
-            Player->LobbyInvite();
-        }
+        Kit.Click(false);
+        if (AHouseController* Player = Controller()) { Player->LobbyInvite(); }
         return FReply::Handled();
     }
     if (View == EHouseLobbyView::Connected && Key == EKeys::F4 && CanLeave() && !IsBusy())
@@ -709,7 +538,18 @@ FReply SHouseLobbyWidget::OnPreviewKeyDown(const FGeometry& Geometry, const FKey
         SetConfirmation(EConfirmation::Leave);
         return FReply::Handled();
     }
-    if (View == EHouseLobbyView::Browser && !IsBusy())
+    // Whatever moves about in the menu or presses its buttons does only that in here.
+    if (View == EHouseLobbyView::Connected && !Key.IsGamepadKey() && Arrow == FIntPoint::ZeroValue && Key != EKeys::Enter && Key != EKeys::SpaceBar && Key != EKeys::Tab)
+    {
+        // The fart key of a round toots here as well.
+        if (const EHouseEmote Emote = FHouseBindings::Get().Matches(EHouseAction::Fart, Key) ? EHouseEmote::Toot : AHouseController::EmoteForKey(Key); Emote != EHouseEmote::None)
+        {
+            if (AHouseController* Player = Controller()) { Player->RequestEmote(Emote); }
+            return FReply::Handled();
+        }
+    }
+    const bool bInRail = Rails->HasUserFocusedDescendants(Event.GetUserIndex());
+    if (View == EHouseLobbyView::Browser && !IsBusy() && !bInRail)
     {
         if (Key == EKeys::J)
         {
@@ -723,52 +563,34 @@ FReply SHouseLobbyWidget::OnPreviewKeyDown(const FGeometry& Geometry, const FKey
             JoinSelected();
             return FReply::Handled();
         }
-        if (bRowsFocused && Player && Direction && BrowserRows.IsValidIndex(Player->SelectedLobby + Direction))
+        if (bRowsFocused && Player && Arrow.Y && BrowserRows.IsValidIndex(Player->SelectedLobby + Arrow.Y))
         {
-            SelectLobby(Player->SelectedLobby + Direction, true);
+            SelectLobby(Player->SelectedLobby + Arrow.Y, true);
             return FReply::Handled();
         }
     }
-    if (Direction && NavigateFocus(Direction, Event.GetUserIndex()))
+    // Left and right turn the guide's cards, and change a slider or a stepped value.
+    const bool bTurns = View == EHouseLobbyView::Guide && !bInRail;
+    const bool bMoves = Arrow.Y != 0 || (Arrow.X != 0 && !bTurns && !HouseMenu::IsOnStepper(Event.GetUserIndex()));
+    if (bMoves && HouseMenu::NavigateColumns(Rails->GetActiveWidget(), View == GetBase() ? nullptr : Panes->GetActiveWidget(), RailEntry.Pin(), Arrow, Event.GetUserIndex()))
     {
         return FReply::Handled();
     }
     return SCompoundWidget::OnPreviewKeyDown(Geometry, Event);
 }
 
-bool SHouseLobbyWidget::NavigateFocus(int32 Step, uint32 UserIndex)
+bool SHouseLobbyWidget::TakeKey(const FKey& Key, const bool bRepeat)
 {
-    TArray<TSharedPtr<SWidget>> Items;
-    TFunction<void(const TSharedPtr<SWidget>&)> Collect = [&](const TSharedPtr<SWidget>& Node)
-    {
-        if (!Node || !Node->GetVisibility().IsVisible() || !Node->IsEnabled()) { return; }
-        if (Node == OptionPages)
-        {
-            Collect(OptionPages->GetActiveWidget());
-            return;
-        }
-        if (Node->SupportsKeyboardFocus())
-        {
-            Items.Add(Node);
-            return;
-        }
-        FChildren* Children = Node->GetChildren();
-        for (int32 Index = 0; Children && Index < Children->Num(); ++Index)
-        {
-            Collect(Children->GetChildAt(Index));
-        }
-    };
-    Collect(Confirmation == EConfirmation::None ? Views->GetActiveWidget() : ModalContent);
-    if (Items.IsEmpty()) { return false; }
-    FSlateApplication& Slate = FSlateApplication::Get();
-    const int32 Current = Items.IndexOfByKey(Slate.GetUserFocusedWidget(UserIndex));
-    const int32 Next = Current == INDEX_NONE ? 0 : WrapIndex(Current, Step, Items.Num());
-    return Slate.SetUserFocus(UserIndex, Items[Next], EFocusCause::Navigation);
+    return View == EHouseLobbyView::Options && Confirmation == EConfirmation::None && Settings->TakeKey(Key, bRepeat);
+}
+
+FReply SHouseLobbyWidget::OnPreviewMouseButtonDown(const FGeometry&, const FPointerEvent& Event)
+{
+    return TakeKey(Event.GetEffectingButton(), false) ? FReply::Handled() : FReply::Unhandled();
 }
 
 FReply SHouseLobbyWidget::OnMouseButtonDown(const FGeometry&, const FPointerEvent&)
 {
-    bGamepad = false;
     if (!HasFocusedDescendants())
     {
         bNeedsFocus = true;
@@ -778,39 +600,39 @@ FReply SHouseLobbyWidget::OnMouseButtonDown(const FGeometry&, const FPointerEven
 
 void SHouseLobbyWidget::SetView(EHouseLobbyView Next)
 {
-    if (Next != View)
+    if (Next == View)
     {
-        if (View == EHouseLobbyView::Options)
-        {
-            SaveAudio();
-        }
-        if (Next == EHouseLobbyView::Options)
-        {
-            LoadSettings();
-            ReadResolutions();
-        }
-        SetConfirmation(EConfirmation::None);
-        PreviousFocus.Reset();
-        View = Next;
-        Views->SetActiveWidgetIndex(static_cast<int32>(View));
-        IntroElapsed = 0.f;
-        bNeedsFocus = true;
-        RefreshLists();
+        return;
     }
-}
-
-void SHouseLobbyWidget::SetTab(EOptionsTab Next)
-{
-    if (Next != Tab)
+    if (View == EHouseLobbyView::Options)
     {
-        SaveAudio();
-        Tab = Next;
-        OptionPages->SetActiveWidgetIndex(static_cast<int32>(Tab));
-        for (int32 Index = 0; Index < Tabs.Num(); ++Index)
+        Settings->Close();
+    }
+    if (View == EHouseLobbyView::Clips)
+    {
+        // The microphone is only ever open while this pane is.
+        if (UHouseVoiceClips* Voice = Clips())
         {
-            Tabs[Index]->SetButtonStyle(Index == static_cast<int32>(Tab) ? &TabActiveButtonStyle : &TabInactiveButtonStyle);
+            Voice->CancelRecording();
+            Voice->StopPreview();
         }
     }
+    if (Next == EHouseLobbyView::Options)
+    {
+        Settings->Open();
+    }
+    SetConfirmation(EConfirmation::None);
+    if (Rails->HasFocusedDescendants())
+    {
+        RailEntry = FSlateApplication::Get().GetKeyboardFocusedWidget();
+    }
+    View = Next;
+    Panes->SetActiveWidgetIndex(static_cast<int32>(View));
+    // Closing a pane leads back to the entry that opened it.
+    PreviousFocus = View == GetBase() ? RailEntry : nullptr;
+    PaneElapsed = 0.f;
+    bNeedsFocus = true;
+    RefreshLists();
 }
 
 void SHouseLobbyWidget::SetConfirmation(EConfirmation Next)
@@ -829,13 +651,22 @@ void SHouseLobbyWidget::SetConfirmation(EConfirmation Next)
 void SHouseLobbyWidget::Back()
 {
     if (OwnerHUD.IsValid()) { OwnerHUD->PlayUiTab(); }
-    if (Confirmation != EConfirmation::None)
+    UHouseGameInstance* Service = Instance();
+    if (Service && Service->IsJoining())
+    {
+        Service->CancelJoin();
+    }
+    else if (Confirmation != EConfirmation::None)
     {
         SetConfirmation(EConfirmation::None);
     }
-    else if (View == EHouseLobbyView::Options || View == EHouseLobbyView::Browser)
+    else if (View == EHouseLobbyView::Guide)
     {
-        SetView(IsTitle() ? EHouseLobbyView::Title : EHouseLobbyView::Connected);
+        SetView(GuideFrom);
+    }
+    else if (View != EHouseLobbyView::Title && View != EHouseLobbyView::Connected)
+    {
+        SetView(GetBase());
     }
     else if (View == EHouseLobbyView::Connected && CanLeave() && !IsBusy())
     {
@@ -853,6 +684,24 @@ void SHouseLobbyWidget::OpenBrowser()
     if (AHouseController* Player = Controller()) { Player->LobbyFind(); }
 }
 
+void SHouseLobbyWidget::OpenGuide(const int32 Card)
+{
+    if (View != EHouseLobbyView::Guide)
+    {
+        GuideFrom = View;
+    }
+    Guide->Show(Card);
+    SetView(EHouseLobbyView::Guide);
+}
+
+TSharedPtr<SWidget> SHouseLobbyWidget::FirstFocusable(const TSharedPtr<SWidget>& Root) const
+{
+    TArray<TSharedPtr<SWidget>> Items;
+    // The code box is for typing into, not a stop on the way down the menu.
+    HouseMenu::CollectFocusable(Root, Items, JoinCodeInput);
+    return Items.IsEmpty() ? nullptr : Items[0];
+}
+
 AHouseController* SHouseLobbyWidget::Controller() const
 {
     return OwnerHUD.IsValid() ? Cast<AHouseController>(OwnerHUD->PlayerOwner) : nullptr;
@@ -868,6 +717,11 @@ const AHousePlayerState* SHouseLobbyWidget::LocalState() const
 {
     const AHouseController* Player = Controller();
     return Player ? Player->GetPlayerState<AHousePlayerState>() : nullptr;
+}
+
+UHouseVoiceClips* SHouseLobbyWidget::Clips() const
+{
+    return OwnerHUD.IsValid() ? UHouseVoiceClips::Get(OwnerHUD->GetWorld()) : nullptr;
 }
 
 UHouseGameInstance* SHouseLobbyWidget::Instance() const
@@ -910,125 +764,6 @@ bool SHouseLobbyWidget::IsEditingCode() const
     return JoinCodeInput && (JoinCodeInput->HasAnyUserFocus().IsSet() || JoinCodeInput->HasFocusedDescendants());
 }
 
-FText SHouseLobbyWidget::GetNetworkLabel() const
-{
-    const UWorld* World = OwnerHUD.IsValid() ? OwnerHUD->GetWorld() : nullptr;
-    const UHouseGameInstance* Service = Instance();
-    const TCHAR* Network = World && World->IsPlayInEditor() ? TEXT("EDITOR")
-        : !bOnlineServiceReady ? TEXT("OFFLINE")
-        : Service && Service->IsLanPlay() ? TEXT("LAN") : TEXT("STEAM");
-    return FText::FromString(Version.IsEmpty() ? FString(Network) : FString::Printf(TEXT("%s   /   v%s"), Network, *Version));
-}
-
-FText SHouseLobbyWidget::GetLegend() const
-{
-    if (bGamepad)
-    {
-        return Text(TEXT("[A] Select     [B] Back"));
-    }
-    if (Confirmation != EConfirmation::None)
-    {
-        return Text(TEXT("[Enter] Select     [Esc] Cancel"));
-    }
-    if (View == EHouseLobbyView::Title)
-    {
-        return Text(TEXT("[Enter] Select     [Esc] Quit     [F1] Host     [F2] Browse"));
-    }
-    if (View == EHouseLobbyView::Browser)
-    {
-        return Text(TEXT("[Enter] Select / join     [Esc] Back     [J] Join selected"));
-    }
-    if (View == EHouseLobbyView::Connected)
-    {
-        return IsSteamHost() ? Text(TEXT("[Enter] Select     [I] Invite     [F4] Leave     [4-7] Emote     [X] Toot"))
-            : Text(TEXT("[Enter] Select     [Esc] Back     [4-7] Emote     [X] Toot"));
-    }
-    return Text(TEXT("[Enter] Select     [Esc] Back"));
-}
-
-FText SHouseLobbyWidget::GetStatus() const
-{
-    const UHouseGameInstance* Service = Instance();
-    return Service ? FText::FromString(Service->GetLobbyStatus()) : FText::GetEmpty();
-}
-
-TSharedRef<SButton> SHouseLobbyWidget::Button(TAttribute<FText> Caption, TFunction<void()> Action,
-    TAttribute<bool> Enabled, bool bTabSound, const FButtonStyle* Style)
-{
-    TSharedRef<SButton> Result = SNew(SToyButton)
-        .ButtonStyle(Style ? Style : &ActionStyle)
-        .IsEnabled(MoveTemp(Enabled))
-        .HAlign(HAlign_Center)
-        .OnHovered_Lambda([this] { bGamepad = false; if (OwnerHUD.IsValid()) { OwnerHUD->PlayUiHover(); } })
-        .OnClicked_Lambda([this, Action = MoveTemp(Action), bTabSound]
-        {
-            if (OwnerHUD.IsValid())
-            {
-                if (bTabSound) { OwnerHUD->PlayUiTab(); }
-                else { OwnerHUD->PlayUiClick(); }
-            }
-            Action();
-            return FReply::Handled();
-        })
-        [Label(MoveTemp(Caption), 17, LobbyCream, true)];
-    Result->SetOnFocusReceived(FSimpleDelegate::CreateLambda([this] { if (OwnerHUD.IsValid()) { OwnerHUD->PlayUiHover(); } }));
-    return Result;
-}
-
-TSharedRef<SWidget> SHouseLobbyWidget::RailAction(TAttribute<FText> Caption, TFunction<void()> Action,
-    int32 Order, TAttribute<bool> Enabled)
-{
-    TSharedRef<STextBlock> Title = SNew(STextBlock).Text(MoveTemp(Caption))
-        .Font(Font(34, true, true, 90)).ShadowOffset(FVector2D(0, 2)).ShadowColorAndOpacity(LobbyInk);
-    TSharedRef<SButton> Link = SNew(SRailButton)
-        .ButtonStyle(&RailStyle).HAlign(HAlign_Left).IsEnabled(MoveTemp(Enabled))
-        .OnHovered_Lambda([this] { bGamepad = false; if (OwnerHUD.IsValid()) { OwnerHUD->PlayUiHover(); } })
-        .OnClicked_Lambda([this, Action = MoveTemp(Action)]
-        {
-            if (OwnerHUD.IsValid()) { OwnerHUD->PlayUiClick(); }
-            Action();
-            return FReply::Handled();
-        })
-        [Title];
-    Link->SetOnFocusReceived(FSimpleDelegate::CreateLambda([this] { if (OwnerHUD.IsValid()) { OwnerHUD->PlayUiHover(); } }));
-    Title->SetColorAndOpacity(TAttribute<FSlateColor>::CreateLambda([Weak = Link.ToWeakPtr(), Order]
-    {
-        if (const TSharedPtr<SButton> Button = Weak.Pin())
-        {
-            if (Button->IsHovered() || Button->HasAnyUserFocus().IsSet()) { return FSlateColor(LobbyGold); }
-        }
-        return FSlateColor(Order == 0 ? LobbyCream : LobbyCream.CopyWithNewOpacity(.85f));
-    }));
-    TSharedRef<SRailHighlight> Highlight = SNew(SRailHighlight).Visibility(EVisibility::HitTestInvisible);
-    return SNew(SMenuMotion)
-        .Elapsed_Lambda([this] { return IntroElapsed; })
-        .Delay(.07f + .045f * Order).Button(Link).Highlight(Highlight)
-        [
-            SNew(SOverlay)
-            + SOverlay::Slot()[Highlight]
-            + SOverlay::Slot()[Link]
-        ];
-}
-
-TSharedRef<SWidget> SHouseLobbyWidget::Heading(const TCHAR* Caption)
-{
-    return SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight()
-        [
-            SNew(STextBlock).Text(Text(Caption)).Font(Font(42, true, true, 85)).ColorAndOpacity(LobbyCream)
-            .ShadowOffset(FVector2D(0, 2)).ShadowColorAndOpacity(LobbyInk)
-        ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 7, 0, 17)
-        [SNew(SBox).HeightOverride(1.f)[SNew(SImage).Image(&RuleBrush)]];
-}
-
-TSharedRef<SWidget> SHouseLobbyWidget::Drawer(TSharedRef<SWidget> Content)
-{
-    // The blur is limited to the drawer's own rectangle.
-    return SNew(SBackgroundBlur).BlurStrength(6.f).BlurRadius(10)
-        [SNew(SBorder).BorderImage(&DrawerBrush).Padding(FMargin(25, 23))[Content]];
-}
-
 TSharedRef<SWidget> SHouseLobbyWidget::BuildTitle()
 {
     const TSharedRef<STitleSlipper> Slipper = SNew(STitleSlipper);
@@ -1038,9 +773,11 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildTitle()
         Content->SetRenderTransform(FSlateRenderTransform(FQuat2f(FMath::DegreesToRadians(Degrees))));
         return Content;
     };
-    // Kept out of keyboard and gamepad navigation, which is for the four real actions.
+    FSlateFontInfo Hero = FHouseUIStyle::Logo(56, 12);
+    Hero.OutlineSettings = FFontOutlineSettings(2, HouseMenu::Ink);
+    // Kept out of keyboard and gamepad navigation, which is for the real actions.
     SAssignNew(TitleLockup, SButton)
-        .ButtonStyle(&TitleStyle).IsFocusable(false).HAlign(HAlign_Left)
+        .ButtonStyle(&Styles.TitleStyle).IsFocusable(false).HAlign(HAlign_Left)
         .OnClicked_Lambda([this, Slipper]
         {
             Slipper->Pop();
@@ -1055,194 +792,118 @@ TSharedRef<SWidget> SHouseLobbyWidget::BuildTitle()
                 SNew(SHorizontalBox)
                 + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Bottom).Padding(0, 0, 0, 6)
                 [
-                    Tilt(SNew(SBorder).BorderImage(&TagBrush).Padding(FMargin(15, 0, 9, 3))
+                    Tilt(SNew(SBorder).BorderImage(&Styles.TagBrush).Padding(FMargin(13, 0, 8, 3))
                     [
-                        SNew(STextBlock).Text(Text(TEXT("MOM'S"))).Font(Font(37, true, true, 170)).ColorAndOpacity(LobbyCream)
-                        .ShadowOffset(FVector2D(0, 2)).ShadowColorAndOpacity(LobbyInk.CopyWithNewOpacity(.55f))
+                        SNew(STextBlock).Text(Text(TEXT("MOM'S"))).Font(FHouseUIStyle::Logo(30, 170)).ColorAndOpacity(HouseMenu::Cream)
+                        .ShadowOffset(FVector2D(0, 2)).ShadowColorAndOpacity(HouseMenu::Ink.CopyWithNewOpacity(.55f))
                     ], -5.f)
                 ]
-                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Bottom).Padding(20, 0, 0, 5)[Slipper]
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Bottom).Padding(18, 0, 0, 5)[Slipper]
             ]
             + SVerticalBox::Slot().AutoHeight()
             [
-                Tilt(SNew(STextBlock).Text(Text(TEXT("COMING HOME"))).Font(HeroFont()).ColorAndOpacity(LobbyCream)
-                    .ShadowOffset(FVector2D(3, 6)).ShadowColorAndOpacity(FLinearColor(.55f, .07f, .06f, .95f)), -1.6f)
+                Tilt(SNew(STextBlock).Text(Text(TEXT("COMING HOME"))).Font(Hero).ColorAndOpacity(HouseMenu::Cream)
+                    .ShadowOffset(FVector2D(3, 5)).ShadowColorAndOpacity(FLinearColor(.55f, .07f, .06f, .95f)), -1.6f)
             ]
         ];
-    return SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)[TitleLockup.ToSharedRef()]
-        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(4, 8, 0, 10)
-        [SNew(SBox).WidthOverride(112).HeightOverride(4)[SNew(SImage).Image(&TagBrush)]]
-        + SVerticalBox::Slot().AutoHeight().Padding(4, 0, 0, 24)
-        [
-            SNew(STextBlock).Font(Font(20, true)).ShadowOffset(FVector2D(0, 1)).ShadowColorAndOpacity(LobbyInk)
-            .ColorAndOpacity_Lambda([this]
-            {
-                // Each line fades in and out.
-                const float Beat = FMath::Fmod(IntroElapsed, TaglineSeconds);
-                return FSlateColor(LobbyGold.CopyWithNewOpacity(FMath::Clamp(FMath::Min(Beat, TaglineSeconds - Beat) / .35f, 0.f, 1.f)));
-            })
-            .Text_Lambda([this]
-            {
-                static const TCHAR* Lines[] = {TEXT("Hide the Legos. She's in the driveway."), TEXT("Don't sneeze in the closet."),
-                    TEXT("Nobody thawed the chicken."), TEXT("5 seconds till bedtime."), TEXT("Who turned the blender on?!"),
-                    TEXT("The couch saw everything."), TEXT("You have time for one good hiding spot.")};
-                return Text(Lines[static_cast<int32>(IntroElapsed / TaglineSeconds) % UE_ARRAY_COUNT(Lines)]);
-            })
-        ]
+    const auto CanPlay = TAttribute<bool>::CreateLambda([this] { return bOnlineServiceReady && !IsBusy(); });
+    return SNew(SBox).VAlign(VAlign_Center)
+    [
+        SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 0, 0, 26)[TitleLockup.ToSharedRef()]
         + SVerticalBox::Slot().AutoHeight()
-        [RailAction(TAttribute<FText>::CreateLambda([this]
+        [Kit.RailAction(TAttribute<FText>::CreateLambda([this]
         {
             const UHouseGameInstance* Service = Instance();
-            return Text(Service && Service->IsHosting() ? TEXT("OPENING HOUSE…") : TEXT("HOST LOBBY"));
-        }), [this] { if (AHouseController* Player = Controller()) { Player->LobbyHost(); } }, 0,
-            TAttribute<bool>::CreateLambda([this] { return bOnlineServiceReady && !IsBusy(); }))]
+            return Text(Service && Service->IsHosting() ? TEXT("OPENING…") : TEXT("HOST HOUSE"));
+        }), [this] { if (AHouseController* Player = Controller()) { Player->LobbyHost(); } }, 0, CanPlay)]
+        + SVerticalBox::Slot().AutoHeight()[Kit.RailAction(Text(TEXT("JOIN HOUSE")), [this] { OpenBrowser(); }, 1, CanPlay)]
         + SVerticalBox::Slot().AutoHeight()
-        [RailAction(Text(TEXT("JOIN LOBBY")), [this] { OpenBrowser(); }, 1,
-            TAttribute<bool>::CreateLambda([this] { return bOnlineServiceReady && !IsBusy(); }))]
+        [
+            SNew(SOverlay)
+            + SOverlay::Slot()[Kit.RailAction(Text(TEXT("HOW TO PLAY")), [this] { OpenGuide(); GuideFrom = GetBase(); }, 2)]
+            // The tutorial is in there, and this player has not seen it yet.
+            + SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Center)
+            [
+                SNew(SImage).Image(&Styles.DotBrush).DesiredSizeOverride(FVector2D(9, 9))
+                .Visibility_Lambda([] { return FHouseSocialSettings::Get().bTutorialCompleted ? EVisibility::Collapsed : EVisibility::HitTestInvisible; })
+                .ColorAndOpacity_Lambda([this] { return FSlateColor(HouseMenu::Gold.CopyWithNewOpacity(.7f + .3f * FMath::Sin(IntroElapsed * 3.f))); })
+            ]
+        ]
+        + SVerticalBox::Slot().AutoHeight()[Kit.RailAction(Text(TEXT("SETTINGS")), [this] { SetView(EHouseLobbyView::Options); }, 3)]
+        + SVerticalBox::Slot().AutoHeight()[Kit.RailAction(Text(TEXT("QUIT")), [this] { SetConfirmation(EConfirmation::Quit); }, 4)]
+        + SVerticalBox::Slot().AutoHeight().Padding(16, 16, 0, 0)[BuildNotice()]
+    ];
+}
+
+TSharedRef<SWidget> SHouseLobbyWidget::BuildNotice()
+{
+    // Online play being off on this PC stays put, so that a greyed out HOST HOUSE explains itself.
+    const auto Banner = [this]
+    {
+        const UHouseGameInstance* Service = Instance();
+        return Service && IsTitle() ? Service->GetSteamBanner() : FString();
+    };
+    return SNew(SVerticalBox)
         + SVerticalBox::Slot().AutoHeight()
-        [RailAction(Text(TEXT("OPTIONS")), [this] { SetView(EHouseLobbyView::Options); }, 2)]
-        + SVerticalBox::Slot().AutoHeight()
-        [RailAction(Text(TEXT("QUIT TO DESKTOP")), [this] { SetConfirmation(EConfirmation::Quit); }, 3)]
-        + SVerticalBox::Slot().AutoHeight().Padding(2, 15, 0, 0)
-        [SNew(STextBlock).Text(this, &SHouseLobbyWidget::GetStatus).Font(Font(15)).ColorAndOpacity(LobbyMuted).AutoWrapText(true)];
+        [
+            SNew(STextBlock).Font(Font(16)).AutoWrapText(true).ShadowOffset(FVector2D(0, 1)).ShadowColorAndOpacity(HouseMenu::Ink)
+            .ColorAndOpacity_Lambda([this] { return FSlateColor(Notice.IsEmpty() ? HouseMenu::Coral : HouseMenu::Gold); })
+            .Text_Lambda([this, Banner] { return Notice.IsEmpty() ? FText::FromString(Banner()) : Notice; })
+            .Visibility_Lambda([this, Banner] { return Notice.IsEmpty() && Banner().IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible; })
+        ]
+        // A join that hangs on an unreachable host is never a dead end: Esc or this button gives it up.
+        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
+        [
+            SNew(SBox).Padding(FMargin(0, 10, 0, 0))
+            .Visibility_Lambda([this]
+            {
+                const UHouseGameInstance* Service = Instance();
+                return Service && Service->IsJoining() ? EVisibility::Visible : EVisibility::Collapsed;
+            })
+            [Kit.Button(Text(TEXT("CANCEL JOIN")), [this] { if (UHouseGameInstance* Service = Instance()) { Service->CancelJoin(); } }, true, true)]
+        ];
 }
 
 TSharedRef<SWidget> SHouseLobbyWidget::BuildBrowser()
 {
     const auto NotBusy = TAttribute<bool>::CreateLambda([this] { return !IsBusy(); });
-    return Drawer(SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight()[Heading(TEXT("JOIN LOBBY"))]
-        + SVerticalBox::Slot().AutoHeight().Padding(4, 0, 3, 7)
+    return Kit.Page(Kit.Heading(Text(TEXT("JOIN HOUSE"))),
+        SNew(SBox).MinDesiredHeight(210.f)[SAssignNew(LobbyList, SVerticalBox)],
+        SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 12)
         [
             SNew(SHorizontalBox)
-            + SHorizontalBox::Slot().FillWidth(1.f)[Label(Text(TEXT("HOUSE NAME")), 14, LobbyMuted, true)]
-            + SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(77)[Label(Text(TEXT("FRIEND")), 14, LobbyMuted, true)]]
-            + SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(93)[Label(Text(TEXT("PLAYERS")), 14, LobbyMuted, true)]]
-            + SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(63)[Label(Text(TEXT("PING")), 14, LobbyMuted, true)]]
-        ]
-        + SVerticalBox::Slot().AutoHeight()
-        [
-            SNew(SBox).HeightOverride(205)
-            [
-                SAssignNew(LobbyScroll, SScrollBox)
-                + SScrollBox::Slot()[SAssignNew(LobbyList, SVerticalBox)]
-            ]
-        ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 0)
-        [
-            SNew(SHorizontalBox)
-            + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 8, 0)
+            + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, FHouseUIStyle::Gap, 0)
             [
                 SAssignNew(JoinCodeInput, SEditableTextBox)
-                .Style(&CodeStyle).HintText(Text(TEXT("Paste a join code"))).SelectAllTextWhenFocused(false)
+                .Style(&Styles.CodeStyle).HintText(Text(TEXT("Paste a join code"))).SelectAllTextWhenFocused(false)
                 .IsPassword_Lambda([] { return FHouseSocialSettings::Get().bStreamerMode; })
                 .ClearKeyboardFocusOnCommit(false).IsEnabled(NotBusy)
                 .OnTextCommitted_Lambda([this](const FText&, ETextCommit::Type Method)
                 {
                     if (Method == ETextCommit::OnEnter)
                     {
-                        if (OwnerHUD.IsValid()) { OwnerHUD->PlayUiClick(); }
+                        Kit.Click(false);
                         JoinCode();
                     }
                 })
             ]
             + SHorizontalBox::Slot().AutoWidth()
-            [Button(Text(TEXT("Join by code")), [this] { JoinCode(); },
+            [Kit.Button(Text(TEXT("Use code")), [this] { JoinCode(); },
                 TAttribute<bool>::CreateLambda([this] { return !IsBusy() && JoinCodeInput && !JoinCodeInput->GetText().IsEmpty(); }))]
-        ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 15)
-        [
-            SNew(STextBlock).Font(Font(15)).ColorAndOpacity(LobbyMuted).AutoWrapText(true).Text_Lambda([this]
-            {
-                const UHouseGameInstance* Service = Instance();
-                if (Service && Service->IsSearching()) { return Text(TEXT("Looking for open houses…")); }
-                if (Service && Service->IsJoining()) { return Text(TEXT("Connecting to house…")); }
-                return GetStatus();
-            })
         ]
         + SVerticalBox::Slot().AutoHeight()
         [
             SNew(SHorizontalBox)
-            + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 8, 0)
-            [Button(Text(TEXT("Back")), [this] { SetView(EHouseLobbyView::Title); }, true, true)]
-            + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 8, 0)
-            [Button(Text(TEXT("Refresh")), [this] { if (AHouseController* Player = Controller()) { Player->LobbyFind(); } }, NotBusy, true)]
-            + SHorizontalBox::Slot().FillWidth(1.f)
-            [Button(Text(TEXT("Join selected house")), [this] { JoinSelected(); },
-                TAttribute<bool>::CreateLambda([this] { return !IsBusy() && !BrowserRows.IsEmpty(); }))]
-        ]);
-}
-
-TSharedRef<SWidget> SHouseLobbyWidget::BuildOptions()
-{
-    const TCHAR* Names[] = {TEXT("General"), TEXT("Sound"), TEXT("Video"), TEXT("Controls")};
-    constexpr float TabWidths[] = {1.1f, .95f, .9f, 1.25f};
-    const TSharedRef<SHorizontalBox> TabBar = SNew(SHorizontalBox);
-    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Names); ++Index)
-    {
-        const EOptionsTab Page = static_cast<EOptionsTab>(Index);
-        TSharedRef<SButton> TabButton = Button(Text(Names[Index]), [this, Page] { SetTab(Page); }, true, true,
-            Index == 0 ? &TabActiveButtonStyle : &TabInactiveButtonStyle);
-        Tabs.Add(TabButton);
-        TabBar->AddSlot().FillWidth(TabWidths[Index]).Padding(0, 0, Index + 1 < UE_ARRAY_COUNT(Names) ? 5 : 0, 0)
-        [
-            SNew(SVerticalBox)
-            + SVerticalBox::Slot().AutoHeight()[TabButton]
-            + SVerticalBox::Slot().AutoHeight()
-            [
-                SNew(SBox).HeightOverride(2)
-                [SNew(SImage).Image(FCoreStyle::Get().GetBrush("WhiteBrush"))
-                    .ColorAndOpacity_Lambda([this, Page] { return Tab == Page ? LobbyGold : LobbyLine; })]
-            ]
-        ];
-    }
-    return Drawer(SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight()[Heading(TEXT("OPTIONS"))]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 15)[TabBar]
-        + SVerticalBox::Slot().AutoHeight()
-        [
-            SAssignNew(OptionPages, SWidgetSwitcher)
-            + SWidgetSwitcher::Slot()[BuildGeneral()]
-            + SWidgetSwitcher::Slot()[BuildSound()]
-            + SWidgetSwitcher::Slot()[BuildVideo()]
-            + SWidgetSwitcher::Slot()[BuildControls()]
-        ]
-        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 16, 0, 0)
-        [Button(Text(TEXT("Back")), [this] { SetView(IsTitle() ? EHouseLobbyView::Title : EHouseLobbyView::Connected); }, true, true)]);
-}
-
-TSharedRef<SWidget> SHouseLobbyWidget::BuildGeneral()
-{
-    const auto OnOff = [](bool FHouseSocialSettings::*Value)
-    {
-        return TAttribute<FText>::CreateLambda([Value] { return Text(FHouseSocialSettings::Get().*Value ? TEXT("ON") : TEXT("OFF")); });
-    };
-    const auto Hint = [](const TCHAR* Value)
-    {
-        return SNew(STextBlock).Text(Text(Value)).Font(Font(13)).ColorAndOpacity(LobbyMuted).AutoWrapText(true);
-    };
-    return SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)
-        [Setting(TEXT("Streamer mode"), OnOff(&FHouseSocialSettings::bStreamerMode), [this](int32) { ToggleStreamerMode(); })]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 18)
-        [Hint(TEXT("Hides join codes on screen. Copy join code still copies the real one."))]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)
-        [Setting(TEXT("Hide names"), OnOff(&FHouseSocialSettings::bHideLobbyNames), [](int32)
-        {
-            FHouseSocialSettings& Social = FHouseSocialSettings::Get();
-            Social.bHideLobbyNames = !Social.bHideLobbyNames;
-            Social.Save();
-        })]
-        + SVerticalBox::Slot().AutoHeight()
-        [Hint(TEXT("With streamer mode on, strangers' lobbies are listed as House #1, House #2. Friends keep their names."))];
-}
-
-void SHouseLobbyWidget::ToggleStreamerMode()
-{
-    FHouseSocialSettings& Social = FHouseSocialSettings::Get();
-    Social.bStreamerMode = !Social.bStreamerMode;
-    Social.Save();
+            + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, FHouseUIStyle::Gap, 0)
+            [Kit.Button(Text(TEXT("Back")), [this] { SetView(EHouseLobbyView::Title); }, true, true)]
+            + SHorizontalBox::Slot().AutoWidth()
+            [Kit.Button(Text(TEXT("Refresh")), [this] { if (AHouseController* Player = Controller()) { Player->LobbyFind(); } }, NotBusy, true)]
+            + SHorizontalBox::Slot().FillWidth(1.f).HAlign(HAlign_Right)
+            [Kit.Button(Text(TEXT("Join")), [this] { JoinSelected(); },
+                TAttribute<bool>::CreateLambda([this] { return !IsBusy() && !BrowserRows.IsEmpty(); }), false, &Styles.StartStyle)]
+        ], &LobbyScroll);
 }
 
 FText SHouseLobbyWidget::GetShownJoinCode() const
@@ -1260,403 +921,346 @@ void SHouseLobbyWidget::CopyJoinCode()
     }
 }
 
-TSharedRef<SWidget> SHouseLobbyWidget::BuildSound()
+TSharedRef<SWidget> SHouseLobbyWidget::BuildConnected()
 {
-    // One row per channel: name and level, a slider that previews live, and its own mute toggle.
-    // The ini is written once a drag ends (mouse or controller capture), never on every tick.
-    auto Channel = [this](const TCHAR* Name, float FHouseVolumeSettings::*Level, bool FHouseVolumeSettings::*Muted,
-        const TCHAR* Hint)
+    const auto NotBusy = TAttribute<bool>::CreateLambda([this] { return !IsBusy(); });
+    const TSharedRef<SHorizontalBox> Pills = SNew(SHorizontalBox);
+    const auto Pill = [this, &Pills](const TCHAR* Caption, TFunction<void()> Open, TFunction<bool()> When = nullptr, TAttribute<bool> Enabled = true)
     {
-        const TSharedRef<SButton> MuteButton = Button(TAttribute<FText>::CreateLambda([this, Muted]
-            {
-                return Text(Volumes.*Muted ? TEXT("Unmute") : TEXT("Mute"));
-            }),
-            [this, Muted] { Volumes.*Muted = !(Volumes.*Muted); bAudioDirty = true; PreviewAudio(); SaveAudio(); });
-        MuteButton->SetToolTipText(FText::FromString(FString::Printf(TEXT("Mute or unmute %s"), Name)));
-        return SNew(SVerticalBox)
-            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
-            [
-                SNew(SHorizontalBox)
-                + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)[Label(Text(Name), 18)]
-                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-                [Label(TAttribute<FText>::CreateLambda([this, Level, Muted]
-                    {
-                        return Volumes.*Muted ? Text(TEXT("Muted")) : FText::AsPercent(Volumes.*Level);
-                    }), 18, LobbyGold, true)]
-            ]
-            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 2)
-            [
-                SNew(SHorizontalBox)
-                + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(0, 0, 12, 0)
-                [
-                    SNew(SSlider).Style(&VolumeStyle).StepSize(.025f)
-                    .Value_Lambda([this, Level] { return Volumes.*Level; })
-                    .OnValueChanged_Lambda([this, Level](float Value)
-                    {
-                        Volumes.*Level = Value;
-                        bAudioDirty = true;
-                        PreviewAudio();
-                    })
-                    .OnMouseCaptureEnd(this, &SHouseLobbyWidget::SaveAudio)
-                    .OnControllerCaptureEnd(this, &SHouseLobbyWidget::SaveAudio)
-                ]
-                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[MuteButton]
-            ]
-            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 14)[Label(Text(Hint), 13, LobbyMuted)];
+        Pills->AddSlot().AutoWidth()
+        [
+            SNew(SBox).Padding(FMargin(0, 0, FHouseUIStyle::Gap, 0))
+            .Visibility_Lambda([When = MoveTemp(When)] { return !When || When() ? EVisibility::Visible : EVisibility::Collapsed; })
+            [Kit.Button(Text(Caption), MoveTemp(Open), MoveTemp(Enabled), true, &Styles.SmallStyle)]
+        ];
     };
-    return SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight()
-        [Channel(TEXT("Master"), &FHouseVolumeSettings::Master, &FHouseVolumeSettings::bMasterMuted, TEXT("Everything you hear."))]
-        + SVerticalBox::Slot().AutoHeight()
-        [Channel(TEXT("Music"), &FHouseVolumeSettings::Music, &FHouseVolumeSettings::bMusicMuted,
-            TEXT("Home screen theme and round-end music."))]
-        + SVerticalBox::Slot().AutoHeight()
-        [Channel(TEXT("Sound effects"), &FHouseVolumeSettings::Sfx, &FHouseVolumeSettings::bSfxMuted,
-            TEXT("Footsteps, slipper, farts, crying, doors, chimes and menu clicks."))];
-}
+    // A second click on a pill closes its pane again.
+    const auto Turn = [this](const EHouseLobbyView Pane) { return [this, Pane] { SetView(View == Pane ? GetBase() : Pane); }; };
+    Pill(TEXT("Voice"), Turn(EHouseLobbyView::Clips), nullptr, NotBusy);
+    Pill(TEXT("Invite"), Turn(EHouseLobbyView::Invite), [this] { return IsSteamHost(); });
+    Pill(TEXT("Settings"), Turn(EHouseLobbyView::Options));
+    Pill(TEXT("Leave"), [this] { SetConfirmation(EConfirmation::Leave); }, [this] { return CanLeave(); }, NotBusy);
 
-TSharedRef<SWidget> SHouseLobbyWidget::Setting(const TCHAR* Name, TAttribute<FText> Value, TFunction<void(int32)> Change)
-{
-    const TSharedRef<SButton> Previous = Button(Text(TEXT("‹")), [Change] { Change(-1); }, true, true);
-    const TSharedRef<SButton> Next = Button(Text(TEXT("›")), [Change] { Change(1); }, true, true);
-    Previous->SetToolTipText(FText::FromString(FString(TEXT("Previous ")) + Name));
-    Next->SetToolTipText(FText::FromString(FString(TEXT("Next ")) + Name));
-    return SNew(SHorizontalBox)
-        + SHorizontalBox::Slot().FillWidth(.38f).VAlign(VAlign_Center)[Label(Text(Name), 17)]
-        + SHorizontalBox::Slot().AutoWidth()[Previous]
-        + SHorizontalBox::Slot().FillWidth(.62f).HAlign(HAlign_Center).VAlign(VAlign_Center)
-        [Label(MoveTemp(Value), 17, LobbyGold, true)]
-        + SHorizontalBox::Slot().AutoWidth()[Next];
-}
+    const TSharedRef<SButton> Mode = Kit.Button(FText::GetEmpty(), Turn(EHouseLobbyView::Match), true, true);
+    Mode->SetContent(SNew(SHorizontalBox)
+        + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+        [Label(TAttribute<FText>::CreateLambda([this] { const AHouseGameState* Game = State(); return Text(HouseMatch::GetInfo(Game ? Game->MatchMode : EHouseMatchMode::Classic).Title); }), 19, HouseMenu::Gold, true)]
+        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[Label(Text(TEXT("›")), 19, HouseMenu::Gold, true)]);
+    Mode->SetHAlign(HAlign_Fill);
+    Mode->SetToolTipText(Text(TEXT("Match and bots")));
 
-TSharedRef<SWidget> SHouseLobbyWidget::BuildVideo()
-{
-    return SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 7)
-        [Setting(TEXT("Display mode"), TAttribute<FText>::CreateLambda([this] { return Text(ModeName(PendingMode)); }),
-            [this](int32 Step) { PendingMode = static_cast<EWindowMode::Type>(WrapIndex(PendingMode, Step, 3)); })]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 7)
-        [Setting(TEXT("Resolution"), TAttribute<FText>::CreateLambda([this]
-        {
-            return FText::FromString(FString::Printf(TEXT("%d × %d"), PendingResolution.X, PendingResolution.Y));
-        }), [this](int32 Step)
-        {
-            if (!Resolutions.IsEmpty()) { PendingResolution = Resolutions[WrapIndex(Resolutions.IndexOfByKey(PendingResolution), Step, Resolutions.Num())]; }
-        })]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 7)
-        [Setting(TEXT("Quality"), TAttribute<FText>::CreateLambda([this]
-        {
-            static const TCHAR* Quality[] = {TEXT("Low"), TEXT("Medium"), TEXT("High"), TEXT("Epic"), TEXT("Cinematic")};
-            return Text(PendingQuality >= 0 && PendingQuality < UE_ARRAY_COUNT(Quality) ? Quality[PendingQuality] : TEXT("Custom"));
-        }), [this](int32 Step)
-        {
-            PendingQuality = WrapIndex(PendingQuality, Step, 5);
-            if (PendingQuality >= 0 && PendingQuality < UE_ARRAY_COUNT(UHouseGameInstance::PresetResolutionScales))
+    const TSharedRef<SButton> Rules = Kit.Button(FText::GetEmpty(), Turn(EHouseLobbyView::Rules), true, true, &Styles.SmallStyle);
+    const TSharedRef<STextBlock> RulesName = Label(TAttribute<FText>::CreateLambda([this] { return FText::FromString(GetRules().DescribeButton()); }), FHouseUIStyle::ButtonSize, HouseMenu::Cream, true);
+    RulesName->SetColorAndOpacity(TAttribute<FSlateColor>::CreateLambda([this] { return FSlateColor(GetRules().IsStandard() ? HouseMenu::Cream : HouseMenu::Gold); }));
+    Rules->SetContent(RulesName);
+
+    return Kit.Page(
+        SNew(SOverlay)
+        + SOverlay::Slot()[Kit.Heading(Text(TEXT("THE HOUSE")))]
+        + SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(0, 12, 0, 0)
+        [
+            Label(TAttribute<FText>::CreateLambda([this]
             {
-                PendingResolutionScale = UHouseGameInstance::PresetResolutionScales[PendingQuality];
-            }
-        })]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 7)
-        [Setting(TEXT("Resolution scale"), TAttribute<FText>::CreateLambda([this]
+                const AHouseGameState* Game = State();
+                const int32 Mom = Game ? Game->Round.MomWins : 0, Kids = Game ? Game->Round.KidsWins : 0;
+                return Mom + Kids > 0 ? FText::FromString(FString::Printf(TEXT("Mom %d – %d Kids"), Mom, Kids))
+                    : FText::FromString(FString::Printf(TEXT("%d/%d"), Game ? Game->PlayerArray.Num() : 0, HouseBots::FullHouse));
+            }), FHouseUIStyle::LabelSize, HouseMenu::Muted)
+        ],
+        SAssignNew(Roster, SHouseRosterList).OwnerHUD(OwnerHUD).Lobby(true).OnAsk_Lambda([this](const HouseRoster::FQuestion& Question)
         {
-            const TCHAR* Mode = PendingQuality <= 1 ? TEXT("TAA") : TEXT("TSR");
-            return FText::FromString(FString::Printf(TEXT("%d%% (%s)"), FMath::RoundToInt(PendingResolutionScale), Mode));
-        }), [this](int32 Step)
-        {
-            int32 Current = UE_ARRAY_COUNT(ResolutionScales) - 1;
-            for (int32 Index = 0; Index < UE_ARRAY_COUNT(ResolutionScales); ++Index)
-            {
-                if (FMath::Abs(ResolutionScales[Index] - PendingResolutionScale) <= 2.5f)
+            RosterQuestion = Question;
+            SetConfirmation(EConfirmation::Roster);
+        }),
+        SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight()[Mode]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, FHouseUIStyle::Gap, 0, 0)[Rules]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, FHouseUIStyle::Gap, 0, 0)[Pills]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 0)[BuildNotice()]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)
+        [
+            SAssignNew(StartSlot, SBox).MinDesiredHeight(54.f)
+            [
+                Kit.Button(TAttribute<FText>::CreateLambda([this]
                 {
-                    Current = Index;
-                    break;
-                }
-            }
-            PendingResolutionScale = ResolutionScales[WrapIndex(Current, Step, UE_ARRAY_COUNT(ResolutionScales))];
-        })]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 7)
-        [Setting(TEXT("V-Sync"), TAttribute<FText>::CreateLambda([this] { return Text(bPendingVSync ? TEXT("On") : TEXT("Off")); }),
-            [this](int32) { bPendingVSync = !bPendingVSync; })]
-        + SVerticalBox::Slot().AutoHeight()
-        [Setting(TEXT("Frame limit"), TAttribute<FText>::CreateLambda([this]
+                    const AHousePlayerState* Me = LocalState();
+                    return Text(IsHost() ? TEXT("START MATCH") : Me && Me->bReady ? TEXT("WAITING FOR HOST") : TEXT("READY"));
+                }), [this]
+                {
+                    AHouseController* Player = Controller();
+                    const AHousePlayerState* Me = LocalState();
+                    if (Player && IsHost())
+                    {
+                        // Whatever stops the round is worth saying again.
+                        SeenResult.Reset();
+                        Player->LobbyStartRound();
+                    }
+                    else if (Player && Me)
+                    {
+                        Player->LobbySetReady(!Me->bReady);
+                    }
+                }, NotBusy, false, &Styles.StartStyle)
+            ]
+        ]);
+}
+
+TSharedRef<SWidget> SHouseLobbyWidget::BuildMatch()
+{
+    // Everyone reads the rules; only the host changes them.
+    const auto Host = TAttribute<bool>::CreateLambda([this] { return IsHost() && !IsBusy(); });
+    const TSharedRef<SVerticalBox> Rows = SNew(SVerticalBox);
+    const auto Row = [this, &Rows, &Host](const TCHAR* Name, TFunction<FText(const AHouseGameState&)> Value, TFunction<void(AHouseController&, int32)> Change)
+    {
+        Rows->AddSlot().AutoHeight().Padding(0, 0, 0, 10)
+        [
+            Kit.Setting(Name, TAttribute<FText>::CreateLambda([this, Value = MoveTemp(Value)] { const AHouseGameState* Game = State(); return Game ? Value(*Game) : FText::GetEmpty(); }),
+                [this, Change = MoveTemp(Change)](const int32 Step) { if (AHouseController* Player = Controller()) { Change(*Player, Step); } }, nullptr, Host)
+        ];
+    };
+    const auto OnOff = [](const bool bOn) { return Text(bOn ? TEXT("ON") : TEXT("OFF")); };
+    Row(TEXT("Mode"), [](const AHouseGameState& Game) { return Text(HouseMatch::GetInfo(Game.MatchMode).Title); },
+        [](AHouseController& Player, const int32 Step) { Player.LobbyChangeMatchMode(Step); });
+    Row(TEXT("Mom"), [](const AHouseGameState& Game) { return Text(HouseBots::GetRolesName(Game.Roles)); },
+        [](AHouseController& Player, const int32 Step) { Player.LobbyChangeRoles(Step); });
+    Row(TEXT("Bots"), [](const AHouseGameState& Game) { return FText::AsNumber(Game.PlayerArray.Num() - HouseBots::CountHumans(Game.GetWorld())); },
+        [](AHouseController& Player, const int32 Step)
         {
-            return PendingFrameRate <= 0 ? Text(TEXT("Unlimited"))
-                : FText::FromString(FString::Printf(TEXT("%d FPS"), FMath::RoundToInt(PendingFrameRate)));
-        }), [this](int32 Step)
+            if (Step > 0) { Player.LobbyAddBot(); }
+            else { Player.LobbyRemoveBot(); }
+        });
+    Row(TEXT("Bot skill"), [](const AHouseGameState& Game) { return Text(HouseBots::GetSkillName(Game.BotSkill)); },
+        [](AHouseController& Player, int32) { Player.LobbyCycleBotSkill(); });
+    Row(TEXT("Chaos events"), [OnOff](const AHouseGameState& Game) { return OnOff(Game.GetChaos()->AreEventsEnabled()); },
+        [](AHouseController& Player, int32) { Player.LobbyToggleChaosEvents(); });
+    Row(TEXT("Intro"), [](const AHouseGameState& Game) { return Text(Game.Intro == EHouseIntro::On ? TEXT("ON") : Game.Intro == EHouseIntro::Fast ? TEXT("FAST") : TEXT("OFF")); },
+        [](AHouseController& Player, int32) { Player.LobbyCycleIntro(); });
+    Row(TEXT("Baby voices"), [OnOff](const AHouseGameState& Game) { return OnOff(Game.bBabyVoicePitch); },
+        [](AHouseController& Player, int32) { Player.LobbyToggleBabyVoice(); });
+    return Kit.Page(Kit.Heading(Text(TEXT("MATCH"))),
+        SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 14)
+        [Label(TAttribute<FText>::CreateLambda([this] { const AHouseGameState* Game = State(); return Text(HouseMatch::GetInfo(Game ? Game->MatchMode : EHouseMatchMode::Classic).Objective); }))]
+        + SVerticalBox::Slot().AutoHeight()[Rows], BuildBack());
+}
+
+const FHouseRulesConfig& SHouseLobbyWidget::GetRules() const { return HouseRules::Get(OwnerHUD.IsValid() ? OwnerHUD->GetWorld() : nullptr); }
+
+TSharedRef<SWidget> SHouseLobbyWidget::BuildRules()
+{
+    // The host changes them, and everyone else watches it happen.
+    const auto Host = TAttribute<bool>::CreateLambda([this] { return IsHost() && !IsBusy(); });
+    const auto HostOnly = TAttribute<EVisibility>::CreateLambda([this] { return IsHost() ? EVisibility::Visible : EVisibility::Collapsed; });
+    const auto Apply = [this](const EHouseRulesPreset Preset)
+    {
+        return [this, Preset] { if (AHouseController* Player = Controller()) { Player->LobbyApplyHouseRules(FHouseRulesConfig::GetPreset(Preset)); } };
+    };
+    // The usual rules across the top, and the four parties under them two by two.
+    const FMargin PresetGap(0, 0, FHouseUIStyle::Gap, FHouseUIStyle::Gap);
+    const TSharedRef<SUniformGridPanel> Parties = SNew(SUniformGridPanel).SlotPadding(PresetGap);
+    const TSharedRef<SVerticalBox> Presets = SNew(SVerticalBox);
+    for (int32 Index = 0; Index < HouseRulesTuning::PresetCount; ++Index)
+    {
+        const EHouseRulesPreset Preset = static_cast<EHouseRulesPreset>(Index);
+        const TSharedRef<SButton> Pick = Kit.Button(FText::GetEmpty(), Apply(Preset), Host, true, &HouseMenu::FStyles::Get().SmallStyle);
+        const TSharedRef<STextBlock> Name = Label(Text(FHouseRulesConfig::GetPresetName(Preset)), FHouseUIStyle::SmallestText, HouseMenu::Cream, true);
+        Name->SetColorAndOpacity(TAttribute<FSlateColor>::CreateLambda([this, Preset] { return FSlateColor(GetRules().FindPreset() == Preset ? HouseMenu::Gold : HouseMenu::Cream); }));
+        Pick->SetContent(Name);
+        if (Preset == EHouseRulesPreset::Standard)
         {
-            int32 Current = INDEX_NONE;
-            for (int32 Index = 0; Index < UE_ARRAY_COUNT(FrameRates); ++Index)
-            {
-                if (FMath::IsNearlyEqual(FrameRates[Index], PendingFrameRate)) { Current = Index; break; }
-            }
-            PendingFrameRate = FrameRates[WrapIndex(Current, Step, UE_ARRAY_COUNT(FrameRates))];
-        })]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 15, 0, 0)
+            Presets->AddSlot().AutoHeight().Padding(PresetGap)[Pick];
+            continue;
+        }
+        Pick->SetToolTipText(FText::FromString(FHouseRulesConfig::GetPreset(Preset).DescribeChanges()));
+        Parties->AddSlot((Index - 1) % 2, (Index - 1) / 2)[Pick];
+    }
+    Presets->AddSlot().AutoHeight()[Parties];
+
+    const TSharedRef<SVerticalBox> Rows = SNew(SVerticalBox);
+    for (int32 Index = 0; Index < HouseRulesTuning::RuleCount; ++Index)
+    {
+        const EHouseRule Rule = static_cast<EHouseRule>(Index);
+        Rows->AddSlot().AutoHeight().Padding(0, 0, 0, FHouseUIStyle::Gap)
+        [
+            Kit.Setting(FHouseRulesConfig::GetRuleName(Rule), TAttribute<FText>::CreateLambda([this, Rule] { return FText::FromString(GetRules().DescribeValue(Rule)); }),
+                [this, Rule](const int32 Step) { if (AHouseController* Player = Controller()) { Player->LobbyChangeHouseRule(Rule, Step); } }, nullptr, Host,
+                TAttribute<FSlateColor>::CreateLambda([this, Rule] { return FSlateColor(GetRules().IsChanged(Rule) ? HouseMenu::Gold : HouseMenu::Cream); }))
+        ];
+    }
+
+    const auto CanReset = TAttribute<bool>::CreateLambda([this] { return IsHost() && !IsBusy() && !GetRules().IsStandard(); });
+    return Kit.Page(Kit.Heading(Text(TEXT("HOUSE RULES"))),
+        SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, FHouseUIStyle::Gap)[SNew(SBox).Visibility(HostOnly)[Presets]]
+        + SVerticalBox::Slot().AutoHeight()[Rows],
+        SNew(SHorizontalBox)
+        + SHorizontalBox::Slot().FillWidth(1.f)[BuildBack()]
+        + SHorizontalBox::Slot().AutoWidth()
+        [SNew(SBox).Visibility(HostOnly)[Kit.Button(Text(TEXT("RESET TO STANDARD")), Apply(EHouseRulesPreset::Standard), CanReset)]]);
+}
+
+TSharedRef<SWidget> SHouseLobbyWidget::BuildInvite()
+{
+    const auto HasCode = TAttribute<bool>::CreateLambda([this] { const UHouseGameInstance* Service = Instance(); return Service && !Service->GetHostedLobbyCode().IsEmpty(); });
+    const auto NotBusy = TAttribute<bool>::CreateLambda([this] { return !IsBusy(); });
+    const TSharedRef<SButton> Eye = Kit.Button(FText::GetEmpty(), [] { FHouseSocialSettings::Get().Flip(&FHouseSocialSettings::bStreamerMode); });
+    Eye->SetContent(SNew(SStreamerEye));
+    Eye->SetToolTipText(TAttribute<FText>::CreateLambda([] { return Text(FHouseSocialSettings::Get().bStreamerMode ? TEXT("Show the code") : TEXT("Hide the code")); }));
+    return Kit.Page(Kit.Heading(Text(TEXT("INVITE"))),
+        SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 12)
         [
             SNew(SHorizontalBox)
             + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
-            [Label(TAttribute<FText>::CreateLambda([this]
+            [Label(TAttribute<FText>::CreateSP(this, &SHouseLobbyWidget::GetShownJoinCode), 20, HouseMenu::Gold, true)]
+            + SHorizontalBox::Slot().AutoWidth().Padding(FHouseUIStyle::Gap, 0, 0, 0)[Eye]
+            + SHorizontalBox::Slot().AutoWidth().Padding(FHouseUIStyle::Gap, 0, 0, 0)
+            [Kit.Toggle(TEXT("Copy code"), TEXT("Copied!"), [this] { return FPlatformTime::Seconds() < CopiedUntil; }, [this] { CopyJoinCode(); }, HasCode)]
+        ]
+        + SVerticalBox::Slot().AutoHeight()
+        [
+            Kit.Setting(TEXT("Lobby"), TAttribute<FText>::CreateLambda([this]
             {
-                return Text(IsVideoDirty() ? TEXT("Unapplied changes") : TEXT("Settings up to date"));
-            }), 15, LobbyMuted)]
-            + SHorizontalBox::Slot().AutoWidth()
-            [Button(Text(TEXT("Apply video")), [this] { ApplyVideo(); }, TAttribute<bool>::CreateLambda([this] { return IsVideoDirty(); }))]
-        ];
+                const UHouseGameInstance* Service = Instance();
+                return Text(Service && Service->IsHostedLobbyPublic() ? TEXT("PUBLIC") : TEXT("PRIVATE"));
+            }), [this](int32) { if (UHouseGameInstance* Service = Instance()) { Service->ToggleLobbyVisibility(); } }, nullptr, NotBusy)
+        ],
+        SNew(SHorizontalBox)
+        + SHorizontalBox::Slot().FillWidth(1.f).HAlign(HAlign_Left)[BuildBack()]
+        + SHorizontalBox::Slot().AutoWidth()
+        [Kit.Button(Text(TEXT("Invite friends")), [this] { if (AHouseController* Player = Controller()) { Player->LobbyInvite(); } }, NotBusy, false, &Styles.StartStyle)]);
 }
 
-TSharedRef<SWidget> SHouseLobbyWidget::BuildControls()
+TSharedRef<SWidget> SHouseLobbyWidget::BuildBack()
 {
-    struct FBinding
-    {
-        const TCHAR* Keys[4];
-        EHouseMouseButton MouseButton;
-        const TCHAR* Action;
-    };
-    const FBinding Bindings[] = {
-        {{TEXT("W"), TEXT("A"), TEXT("S"), TEXT("D")}, EHouseMouseButton::None, TEXT("Move")},
-        {{TEXT("MOUSE"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Look")},
-        {{TEXT("SPACE"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Jump / mantle")},
-        {{TEXT("CTRL"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Crouch")},
-        {{TEXT("C"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Dodge roll")},
-        {{TEXT("R"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Faint / play dead")},
-        {{TEXT("E"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Hide, grab Lego, switch on / off, carry or check")},
-        {{TEXT("1"), TEXT("2"), TEXT("3"), nullptr}, EHouseMouseButton::None, TEXT("Moon / Star / Cloud")},
-        {{TEXT("Q"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("YEET a prop")},
-        {{TEXT("F"), TEXT("G"), TEXT("H"), nullptr}, EHouseMouseButton::None, TEXT("Hold in a sneeze. G also spills Lego")},
-        {{TEXT("X"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Fart (works while carried or hidden)")},
-        {{nullptr, nullptr, nullptr, nullptr}, EHouseMouseButton::Left, TEXT("Kid: cry for help while carried")},
-        {{nullptr, nullptr, nullptr, nullptr}, EHouseMouseButton::Left, TEXT("Mom: throw tactical slipper")},
-        {{nullptr, nullptr, nullptr, nullptr}, EHouseMouseButton::Right, TEXT("Hold to charge the slipper")},
-        {{TEXT("V"), nullptr, nullptr, nullptr}, EHouseMouseButton::None, TEXT("Proximity voice")},
-        {{TEXT("4"), TEXT("5"), TEXT("6"), TEXT("7")}, EHouseMouseButton::None, TEXT("Emotes: laugh, flop or wag, dance, T-pose")}
-    };
-    const TSharedRef<SVerticalBox> Left = SNew(SVerticalBox);
-    const TSharedRef<SVerticalBox> Right = SNew(SVerticalBox);
-    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Bindings); ++Index)
-    {
-        const FBinding& Entry = Bindings[Index];
-        const TSharedRef<SHorizontalBox> KeysRow = SNew(SHorizontalBox);
-        if (Entry.MouseButton != EHouseMouseButton::None)
-        {
-            KeysRow->AddSlot().AutoWidth().VAlign(VAlign_Center)
-            [SNew(SKeycapBadge).MouseButton(Entry.MouseButton).Style(EHouseKeycapStyle::Highlight).Compact(true)];
-        }
-        else
-        {
-            for (const TCHAR* KeyText : Entry.Keys)
-            {
-                if (!KeyText) { break; }
-                KeysRow->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 4, 0)
-                [SNew(SKeycapBadge).KeyLabel(Text(KeyText)).Compact(true)];
-            }
-        }
-        (Index < (UE_ARRAY_COUNT(Bindings) + 1) / 2 ? Left : Right)->AddSlot().AutoHeight().Padding(0, 0, 0, 9)
-        [
-            SNew(SVerticalBox)
-            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 2)[KeysRow]
-            + SVerticalBox::Slot().AutoHeight()
-            [SNew(STextBlock).Text(Text(Entry.Action)).Font(Font(15)).ColorAndOpacity(LobbyCream).AutoWrapText(true)]
-        ];
-    }
-    return SNew(SHorizontalBox)
-        + SHorizontalBox::Slot().FillWidth(.44f).Padding(0, 0, 12, 0)[Left]
-        + SHorizontalBox::Slot().FillWidth(.56f)[Right];
+    return SNew(SBox).HAlign(HAlign_Left)[Kit.Button(Text(TEXT("Back")), [this] { SetView(GetBase()); }, true, true)];
 }
 
-TSharedRef<SWidget> SHouseLobbyWidget::BuildConnected()
+TSharedRef<SWidget> SHouseLobbyWidget::BuildClips()
 {
-    auto SteamHostOnly = TAttribute<EVisibility>::CreateLambda([this]
+    const TSharedRef<SVerticalBox> Rows = SNew(SVerticalBox);
+    const auto Side = [&Rows](const TCHAR* Name, const FLinearColor& Color)
     {
-        return IsSteamHost() ? EVisibility::Visible : EVisibility::Collapsed;
-    });
-    const auto NotBusy = TAttribute<bool>::CreateLambda([this] { return !IsBusy(); });
-    const TSharedRef<SButton> Eye = Button(FText::GetEmpty(), [this] { ToggleStreamerMode(); });
-    Eye->SetContent(SNew(SStreamerEye));
-    Eye->SetToolTipText(TAttribute<FText>::CreateLambda([]
-    {
-        return Text(FHouseSocialSettings::Get().bStreamerMode ? TEXT("Streamer mode is on: show the code") : TEXT("Streamer mode: hide the code"));
-    }));
-    return Drawer(SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight()[Heading(TEXT("THE HOUSE"))]
-        + SVerticalBox::Slot().AutoHeight()
+        Rows->AddSlot().AutoHeight().Padding(0, Rows->NumSlots() ? 9 : 0, 0, 5)[Label(Text(Name), FHouseUIStyle::SmallestText, Color, true)];
+    };
+    const auto Add = [this, &Rows](const EHouseVoiceEvent Slot, const TCHAR* Name) { Rows->AddSlot().AutoHeight().Padding(0, 0, 0, 5)[BuildClipRow(Slot, Name)]; };
+    Side(TEXT("AS MOM"), HouseMenu::Gold);
+    Add(EHouseVoiceEvent::Mom_Arrives, TEXT("Mom is home"));
+    Add(EHouseVoiceEvent::Mom_CatchKid, TEXT("Kid caught"));
+    Add(EHouseVoiceEvent::Mom_SlipperBonk, TEXT("Slipper bonk"));
+    Add(EHouseVoiceEvent::Mom_LegoStep, TEXT("Lego or stink"));
+    Side(TEXT("AS A KID"), HouseMenu::Mint);
+    Add(EHouseVoiceEvent::Kid_PickedUp, TEXT("Picked up"));
+    Add(EHouseVoiceEvent::Kid_Cry, TEXT("Crying"));
+    Add(EHouseVoiceEvent::Kid_Fart, TEXT("Fart"));
+    Add(EHouseVoiceEvent::Kid_Jailbreak, TEXT("Jailbreak"));
+    return Kit.Page(
+        SNew(SOverlay)
+        + SOverlay::Slot()[Kit.Heading(Text(TEXT("VOICE CLIPS")))]
+        + SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(0, 12, 0, 0)
         [
-            SNew(STextBlock).Font(Font(33, true, true, 50)).ColorAndOpacity(LobbyGold).Text_Lambda([this]
+            Label(TAttribute<FText>::CreateLambda([this]
             {
-                const AHouseGameState* Game = State();
-                return FText::FromString(FString::Printf(TEXT("MOM  %02d    /    %02d  KIDS"),
-                    Game ? Game->Round.MomWins : 0, Game ? Game->Round.KidsWins : 0));
-            })
-        ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 14)
+                const UHouseVoiceClips* Voice = Clips();
+                return Voice && !Voice->GetNotice().IsEmpty() ? Voice->GetNotice() : Text(Voice && Voice->IsSending() ? TEXT("Sending…") : TEXT("5 s max · never saved"));
+            }), FHouseUIStyle::SmallestText, HouseMenu::Muted)
+        ],
+        Rows,
+        SNew(SHorizontalBox)
+        + SHorizontalBox::Slot().FillWidth(1.f).HAlign(HAlign_Left)[BuildBack()]
+        + SHorizontalBox::Slot().AutoWidth()
         [
-            SNew(STextBlock).Font(Font(15)).ColorAndOpacity(LobbyMuted).Text_Lambda([this]
-            {
-                const AHouseGameState* Game = State();
-                return FText::FromString(FString::Printf(TEXT("Round %d    •    %d in the house"),
-                    Game ? Game->Round.RoundNumber + 1 : 1, Game ? Game->PlayerArray.Num() : 0));
-            })
-        ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)
-        [SNew(STextBlock).Text(Text(TEXT("HOUSE ROSTER"))).Font(Font(14, true, false, 115)).ColorAndOpacity(LobbyMuted)]
-        + SVerticalBox::Slot().AutoHeight()
-        [
-            SNew(SBox).MaxDesiredHeight(193)
-            [
-                SNew(SScrollBox) + SScrollBox::Slot()[SAssignNew(Roster, SVerticalBox)]
-            ]
-        ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 3)
-        [
-            SNew(SBorder).Visibility(SteamHostOnly).BorderImage(&DrawerBrush).Padding(FMargin(11, 8))
-            [
-                SNew(SVerticalBox)
-                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
-                [
-                    SNew(SHorizontalBox)
-                    + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 10, 0)
-                    [
-                        SNew(STextBlock).Font(Font(14, true, false, 90)).ColorAndOpacity(LobbyGold).Text_Lambda([this]
-                        {
-                            const UHouseGameInstance* Service = Instance();
-                            return Service ? Text(Service->IsHostedLobbyPublic() ? TEXT("PUBLIC") : TEXT("PRIVATE")) : FText::GetEmpty();
-                        })
-                    ]
-                    + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
-                    [
-                        SNew(STextBlock).Font(Font(14, true)).ColorAndOpacity(LobbyCream)
-                        .OverflowPolicy(ETextOverflowPolicy::Ellipsis).Clipping(EWidgetClipping::ClipToBounds)
-                        .Text(this, &SHouseLobbyWidget::GetShownJoinCode)
-                        .Visibility_Lambda([this]
-                        {
-                            const UHouseGameInstance* Service = Instance();
-                            return Service && !Service->GetHostedLobbyCode().IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed;
-                        })
-                    ]
-                    + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(8, 0, 0, 0)[Eye]
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [
-                    SNew(SHorizontalBox)
-                    + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 6, 0)
-                    [Button(TAttribute<FText>::CreateLambda([this]
-                    {
-                        const UHouseGameInstance* Service = Instance();
-                        return Text(Service && Service->IsHostedLobbyPublic() ? TEXT("Make private") : TEXT("Make public"));
-                    }), [this] { if (UHouseGameInstance* Service = Instance()) { Service->ToggleLobbyVisibility(); } }, NotBusy)]
-                    + SHorizontalBox::Slot().FillWidth(1.f)
-                    [Button(TAttribute<FText>::CreateLambda([this]
-                    {
-                        return Text(FPlatformTime::Seconds() < CopiedUntil ? TEXT("Code copied") : TEXT("Copy join code"));
-                    }), [this] { CopyJoinCode(); }, TAttribute<bool>::CreateLambda([this]
-                    {
-                        const UHouseGameInstance* Service = Instance();
-                        return Service && !Service->GetHostedLobbyCode().IsEmpty();
-                    }))]
-                ]
-            ]
-        ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 7, 0, 2)
-        [
-            SNew(STextBlock).Font(Font(15, true)).ColorAndOpacity(LobbyGold).AutoWrapText(true)
-            .Text_Lambda([this]
-            {
-                const AHouseGameState* Game = State();
-                return Game ? FText::FromString(Game->Round.Result) : FText::GetEmpty();
-            })
-            .Visibility_Lambda([this] { return State() && !State()->Round.Result.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed; })
-        ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 1, 0, 10)
-        [
-            SNew(STextBlock).Font(Font(15)).ColorAndOpacity(LobbyMuted).AutoWrapText(true)
-            .Text(this, &SHouseLobbyWidget::GetStatus)
-        ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 9)
-        [
-            SNew(SHorizontalBox)
-            + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 6, 0)
-            [
-                Button(TAttribute<FText>::CreateLambda([this]
-                {
-                    return IsHost() ? Text(TEXT("Start round")) : Text(TEXT("Waiting for host"));
-                }), [this] { if (AHouseController* Player = Controller()) { Player->LobbyStartRound(); } },
-                    TAttribute<bool>::CreateLambda([this] { return IsHost() && !IsBusy(); }), false, &StartStyle)
-            ]
-            + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
-            [
-                SNew(SBox).Visibility(SteamHostOnly)
-                [Button(Text(TEXT("Invite friends")), [this] { if (AHouseController* Player = Controller()) { Player->LobbyInvite(); } }, NotBusy)]
-            ]
-            + SHorizontalBox::Slot().AutoWidth()
-            [Button(Text(TEXT("Options")), [this] { SetView(EHouseLobbyView::Options); })]
-        ]
-        + SVerticalBox::Slot().AutoHeight()
-        [
-            SNew(SHorizontalBox)
-            + SHorizontalBox::Slot().AutoWidth()
-            [
-                SNew(SBox).Padding(FMargin(0, 0, 6, 0))
-                .Visibility_Lambda([this] { return CanLeave() ? EVisibility::Visible : EVisibility::Collapsed; })
-                [Button(Text(TEXT("Leave lobby")), [this] { SetConfirmation(EConfirmation::Leave); }, NotBusy, true)]
-            ]
-            + SHorizontalBox::Slot().FillWidth(1.f)
-            [
-                // Everyone sees the setting; only the host can change it.
-                Button(TAttribute<FText>::CreateLambda([this]
-                {
-                    const AHouseGameState* Game = State();
-                    return Text(Game && Game->bBabyVoicePitch ? TEXT("Baby voice pitch: ON") : TEXT("Baby voice pitch: OFF"));
-                }), [this] { if (AHouseController* Player = Controller()) { Player->LobbyToggleBabyVoice(); } },
-                    TAttribute<bool>::CreateLambda([this] { return IsHost() && !IsBusy(); }))
-            ]
-        ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
-        [
-            Button(TAttribute<FText>::CreateLambda([this]
-            {
-                const AHouseGameState* Game = State();
-                return Text(Game && Game->GetChaos()->AreEventsEnabled() ? TEXT("CHAOS EVENTS: ON") : TEXT("CHAOS EVENTS: OFF"));
-            }), [this] { if (AHouseController* Player = Controller()) { Player->LobbyToggleChaosEvents(); } },
-                TAttribute<bool>::CreateLambda([this] { return IsHost() && !IsBusy(); }))
+            Kit.Button(Text(TEXT("Clear all")), [this] { if (UHouseVoiceClips* Voice = Clips()) { Voice->ClearAllMine(); } },
+                TAttribute<bool>::CreateLambda([this] { const UHouseVoiceClips* Voice = Clips(); return Voice && Voice->CountMine() > 0; }))
         ]);
+}
+
+TSharedRef<SWidget> SHouseLobbyWidget::BuildClipRow(const EHouseVoiceEvent Slot, const TCHAR* Name)
+{
+    const auto IsRecording = [this, Slot] { const UHouseVoiceClips* Voice = Clips(); return Voice && Voice->GetRecordingSlot() == Slot; };
+    const auto HasClip = [this, Slot] { const UHouseVoiceClips* Voice = Clips(); return Voice && Voice->FindMine(Slot); };
+    // Every row has the same three, so the columns line up by themselves.
+    const auto Small = [](const TSharedRef<SButton>& Button) { return SNew(SBox).MinDesiredWidth(100.f).Padding(FMargin(5, 0, 0, 0))[Button]; };
+    return SNew(SBorder).BorderImage(&Styles.RowBrush).Padding(FMargin(12, 5, 6, 5))
+        [
+            SNew(SHorizontalBox)
+            + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+            [
+                SNew(SOverlay)
+                + SOverlay::Slot().VAlign(VAlign_Center)
+                [
+                    SNew(SHorizontalBox).Visibility_Lambda([IsRecording] { return IsRecording() ? EVisibility::Hidden : EVisibility::HitTestInvisible; })
+                    + SHorizontalBox::Slot().FillWidth(1.f)[Label(Text(Name))]
+                    + SHorizontalBox::Slot().AutoWidth().Padding(FHouseUIStyle::Gap, 0, 3, 0)
+                    [Label(TAttribute<FText>::CreateLambda([this, Slot]
+                    {
+                        const UHouseVoiceClips* Voice = Clips();
+                        const FHouseVoiceClip* Clip = Voice ? Voice->FindMine(Slot) : nullptr;
+                        return Clip ? FText::FromString(FString::Printf(TEXT("%.1f s"), Clip->Samples->GetSeconds())) : FText::GetEmpty();
+                    }), FHouseUIStyle::LabelSize, HouseMenu::Gold, true)]
+                ]
+                + SOverlay::Slot().VAlign(VAlign_Center)
+                [
+                    SNew(SClipMeter)
+                    .Visibility_Lambda([IsRecording] { return IsRecording() ? EVisibility::HitTestInvisible : EVisibility::Hidden; })
+                    .Seconds_Lambda([this] { const UHouseVoiceClips* Voice = Clips(); return Voice ? Voice->GetRecordedSeconds() : 0.f; })
+                    .Level_Lambda([this] { const UHouseVoiceClips* Voice = Clips(); return Voice ? Voice->GetMicLevel() : 0.f; })
+                ]
+            ]
+            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+            [
+                Small(Kit.Toggle(TEXT("REC"), TEXT("STOP"), IsRecording, [this, Slot, IsRecording]
+                {
+                    if (UHouseVoiceClips* Voice = Clips())
+                    {
+                        if (IsRecording()) { Voice->StopRecording(); }
+                        else { Voice->StartRecording(Slot); }
+                    }
+                }, TAttribute<bool>::CreateLambda([this, IsRecording]
+                {
+                    // Another line's button must not throw away the one being recorded.
+                    const UHouseVoiceClips* Voice = Clips();
+                    return Voice && (!Voice->IsRecording() || IsRecording());
+                }), false, &Styles.RecordStyle))
+            ]
+            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+            [
+                Small(Kit.Toggle(TEXT("PLAY"), TEXT("STOP"), [this, Slot] { const UHouseVoiceClips* Voice = Clips(); return Voice && Voice->IsPreviewing(Slot); },
+                    [this, Slot] { if (UHouseVoiceClips* Voice = Clips()) { Voice->Preview(Slot); } },
+                    TAttribute<bool>::CreateLambda([this] { const UHouseVoiceClips* Voice = Clips(); return Voice && !Voice->IsRecording(); }), false, &Styles.SmallStyle))
+            ]
+            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+            [
+                Small(Kit.Button(Text(TEXT("CLEAR")), [this, Slot] { if (UHouseVoiceClips* Voice = Clips()) { Voice->ClearMine(Slot); } },
+                    TAttribute<bool>::CreateLambda(HasClip), false, &Styles.SmallStyle))
+            ]
+        ];
 }
 
 TSharedRef<SWidget> SHouseLobbyWidget::BuildModal()
 {
-    return SAssignNew(ModalContent, SBorder)
-        .BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0, 0, 0, .40f))
-        .Padding(FMargin(52, 28)).HAlign(HAlign_Left).VAlign(VAlign_Center)
-        .Visibility_Lambda([this] { return Confirmation == EConfirmation::None ? EVisibility::Collapsed : EVisibility::Visible; })
-        [
-            SNew(SBox).WidthOverride_Lambda([this] { return FOptionalSize(RailWidth); })
-            [
-                Drawer(SNew(SVerticalBox)
-                    + SVerticalBox::Slot().AutoHeight()
-                    [Label(TAttribute<FText>::CreateLambda([this]
-                    {
-                        return Text(Confirmation == EConfirmation::Leave ? TEXT("Leave this lobby?") : TEXT("Quit to desktop?"));
-                    }), 27, LobbyCream, true)]
-                    + SVerticalBox::Slot().AutoHeight().Padding(0, 18, 0, 0)
-                    [
-                        SNew(SHorizontalBox)
-                        + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 8, 0)
-                        [(ModalCancel = Button(Text(TEXT("Cancel")), [this] { SetConfirmation(EConfirmation::None); }, true, true)).ToSharedRef()]
-                        + SHorizontalBox::Slot().FillWidth(1.f)
-                        [Button(TAttribute<FText>::CreateLambda([this]
-                        {
-                            return Text(Confirmation == EConfirmation::Leave ? TEXT("Leave lobby") : TEXT("Quit"));
-                        }), [this]
-                        {
-                            const EConfirmation Choice = Confirmation;
-                            SetConfirmation(EConfirmation::None);
-                            if (AHouseController* Player = Controller())
-                            {
-                                if (Choice == EConfirmation::Leave) { Player->LobbyLeave(); }
-                                else if (Choice == EConfirmation::Quit) { Player->LobbyQuit(); }
-                            }
-                        })]
-                    ])
-            ]
-        ];
+    return SAssignNew(ModalContent, SBox)
+    [
+        Kit.Modal(TAttribute<FText>::CreateLambda([this]
+        {
+            return Confirmation == EConfirmation::Roster ? RosterQuestion.GetQuestion()
+                : Text(Confirmation == EConfirmation::Leave ? TEXT("Leave this house?") : TEXT("Quit to desktop?"));
+        }), TAttribute<FText>::CreateLambda([this]
+        {
+            return Confirmation == EConfirmation::Roster ? RosterQuestion.GetConfirm()
+                : Text(Confirmation == EConfirmation::Leave ? TEXT("Leave") : TEXT("Quit"));
+        }), TAttribute<bool>::CreateLambda([this] { return Confirmation != EConfirmation::None; }),
+        [this] { SetConfirmation(EConfirmation::None); }, [this]
+        {
+            const EConfirmation Choice = Confirmation;
+            SetConfirmation(EConfirmation::None);
+            if (AHouseController* Player = Controller())
+            {
+                if (Choice == EConfirmation::Leave) { Player->LobbyLeave(); }
+                else if (Choice == EConfirmation::Quit) { Player->LobbyQuit(); }
+                else if (Choice == EConfirmation::Roster) { RosterQuestion.Run(*Player); }
+            }
+        }, ModalCancel)
+    ];
 }
 
 void SHouseLobbyWidget::RefreshLists()
@@ -1665,9 +1269,9 @@ void SHouseLobbyWidget::RefreshLists()
     {
         RebuildBrowser();
     }
-    else if (View == EHouseLobbyView::Connected)
+    if (!IsTitle())
     {
-        RebuildRoster();
+        bNeedsFocus |= Roster->Refresh();
     }
 }
 
@@ -1697,7 +1301,7 @@ void SHouseLobbyWidget::RebuildBrowser()
         {
             for (int32 Row = 0; Row < BrowserRows.Num(); ++Row)
             {
-                BrowserRows[Row]->SetButtonStyle(Row == Player->SelectedLobby ? &RowSelectedStyle : &ActionStyle);
+                BrowserRows[Row]->SetButtonStyle(Row == Player->SelectedLobby ? &Styles.RowSelectedStyle : &Styles.ActionStyle);
             }
         }
         return;
@@ -1709,7 +1313,11 @@ void SHouseLobbyWidget::RebuildBrowser()
     if (Info.IsEmpty())
     {
         LobbyList->AddSlot().AutoHeight().Padding(6, 20)
-        [Label(Text(TEXT("No open houses found. You can still join by code.")), 16, LobbyMuted)];
+        [Label(TAttribute<FText>::CreateLambda([this]
+        {
+            const UHouseGameInstance* Finder = Instance();
+            return Text(Finder && Finder->IsSearching() ? TEXT("Looking for houses…") : TEXT("No open houses."));
+        }), FHouseUIStyle::LabelSize, HouseMenu::Muted)];
         bNeedsFocus |= bHadRowFocus;
         return;
     }
@@ -1717,32 +1325,31 @@ void SHouseLobbyWidget::RebuildBrowser()
     {
         const FHouseLobbyInfo& House = Info[Index];
         const int32 Occupied = FMath::Max(1, House.MaxSlots - House.OpenSlots);
-        const FText Count = FText::FromString(FString::Printf(TEXT("%d / %d"), Occupied, FMath::Max(Occupied, House.MaxSlots)));
+        const FText Count = FText::FromString(FString::Printf(TEXT("%d/%d"), Occupied, FMath::Max(Occupied, House.MaxSlots)));
         const FText Ping = House.PingMs > 0 && House.PingMs < 9999
             ? FText::FromString(FString::Printf(TEXT("%d ms"), House.PingMs)) : Text(TEXT("—"));
         TSharedRef<SLobbyResultButton> Row = SNew(SLobbyResultButton)
-            .ButtonStyle(Player && Player->SelectedLobby == Index ? &RowSelectedStyle : &ActionStyle)
+            .ButtonStyle(Player && Player->SelectedLobby == Index ? &Styles.RowSelectedStyle : &Styles.ActionStyle)
             .IsEnabled_Lambda([this] { return !IsBusy(); })
-            .OnHovered_Lambda([this] { bGamepad = false; if (OwnerHUD.IsValid()) { OwnerHUD->PlayUiHover(); } })
+            .OnHovered_Lambda([this] { Kit.Hover(); })
             .OnClicked_Lambda([this, Index]
             {
-                if (OwnerHUD.IsValid()) { OwnerHUD->PlayUiClick(); }
+                Kit.Click(false);
                 SelectLobby(Index, true);
                 return FReply::Handled();
             })
             [
                 SNew(SHorizontalBox)
                 + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
-                [SNew(STextBlock).Font(Font(16, true)).ColorAndOpacity(LobbyCream).OverflowPolicy(ETextOverflowPolicy::Ellipsis)
-                    .Text(FText::FromString(Social.DisplayLobbyName(House.HostName, House.bFriendLobby, Index)))]
-                + SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(77)
-                    [Label(Text(House.bFriendLobby ? TEXT("FRIEND") : TEXT("—")), 14, House.bFriendLobby ? LobbyMint : LobbyMuted, true)]]
-                + SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(93)[Label(Count, 15)]]
-                + SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(43)[Label(Ping, 14, LobbyMuted)]]
+                [Label(FText::FromString(Social.DisplayLobbyName(House.HostName, House.bFriendLobby, Index)), FHouseUIStyle::LabelSize, HouseMenu::Cream, true)]
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FHouseUIStyle::Gap, 0, 0, 0)
+                [Label(Text(House.bFriendLobby ? TEXT("FRIEND") : TEXT("")), FHouseUIStyle::SmallestText, HouseMenu::Mint, true)]
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(14, 0, 0, 0)[SNew(SBox).WidthOverride(48)[Label(Count)]]
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(14, 0, 0, 0)[SNew(SBox).WidthOverride(76)[Label(Ping, FHouseUIStyle::SmallestText, HouseMenu::Muted)]]
             ];
         Row->SetOnFocusReceived(FSimpleDelegate::CreateLambda([this, Index]
         {
-            if (OwnerHUD.IsValid()) { OwnerHUD->PlayUiHover(); }
+            Kit.Hover();
             SelectLobby(Index, false);
         }));
         Row->DoubleClick = FSimpleDelegate::CreateLambda([this, Index] { SelectLobby(Index, false); JoinSelected(); });
@@ -1766,7 +1373,7 @@ void SHouseLobbyWidget::SelectLobby(int32 Index, bool bFocus)
     Player->LobbySelect(Index);
     for (int32 Row = 0; Row < BrowserRows.Num(); ++Row)
     {
-        BrowserRows[Row]->SetButtonStyle(Row == Player->SelectedLobby ? &RowSelectedStyle : &ActionStyle);
+        BrowserRows[Row]->SetButtonStyle(Row == Player->SelectedLobby ? &Styles.RowSelectedStyle : &Styles.ActionStyle);
     }
     if (bFocus)
     {
@@ -1785,6 +1392,7 @@ void SHouseLobbyWidget::JoinSelected()
 {
     if (AHouseController* Player = Controller(); Player && !IsBusy() && BrowserRows.IsValidIndex(Player->SelectedLobby))
     {
+        SeenStatus.Reset();
         Player->LobbyJoin(Player->SelectedLobby);
     }
 }
@@ -1793,171 +1401,8 @@ void SHouseLobbyWidget::JoinCode()
 {
     if (UHouseGameInstance* Service = Instance(); Service && !IsBusy() && JoinCodeInput && !JoinCodeInput->GetText().IsEmpty())
     {
+        SeenStatus.Reset();
         Service->JoinLobbyWithCode(JoinCodeInput->GetText().ToString());
-    }
-}
-
-void SHouseLobbyWidget::RebuildRoster()
-{
-    const AHouseGameState* Game = State();
-    const AHousePlayerState* Me = LocalState();
-    if (!Roster || !Game)
-    {
-        return;
-    }
-    const bool bMom = Me && Me->HouseRole == EHouseRole::Seeker;
-    const bool bCanAssign = (IsHost() || bMom) && Game->PlayerArray.Num() >= 2;
-    FString Key = FString::Printf(TEXT("%d:%d"), bCanAssign, Me ? Me->GetPlayerId() : -1);
-    for (const APlayerState* Player : Game->PlayerArray)
-    {
-        if (const AHousePlayerState* HousePlayer = Cast<AHousePlayerState>(Player))
-        {
-            Key += FString::Printf(TEXT("|%d:%d:%d:%s"), HousePlayer->GetPlayerId(), static_cast<int32>(HousePlayer->HouseRole),
-                HousePlayer->ColorIndex, *HousePlayer->GetPlayerName());
-        }
-    }
-    if (Key == RosterKey)
-    {
-        return;
-    }
-    RosterKey = MoveTemp(Key);
-    bNeedsFocus |= Roster->HasFocusedDescendants();
-    Roster->ClearChildren();
-    for (const APlayerState* Player : Game->PlayerArray)
-    {
-        const AHousePlayerState* Member = Cast<AHousePlayerState>(Player);
-        if (!Member) { continue; }
-        const bool bMemberMom = Member->HouseRole == EHouseRole::Seeker;
-        const bool bWaiting = Member->HouseRole == EHouseRole::Waiting;
-        const bool bYou = Member == Me;
-        const TSharedRef<SHorizontalBox> Row = SNew(SHorizontalBox)
-            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-            [
-                SNew(SBox).WidthOverride(68)
-                [Label(Text(bMemberMom ? TEXT("MOM") : bWaiting ? TEXT("WAITING") : TEXT("KID")),
-                    14, bMemberMom ? LobbyGold : bWaiting ? LobbyMuted : LobbyMint, true)]
-            ]
-            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 5, 0)
-            [
-                // The outfit this kid wears on stage and in the round.
-                SNew(SBox).WidthOverride(14).HeightOverride(14).Visibility(bMemberMom ? EVisibility::Hidden : EVisibility::Visible)
-                .ToolTipText(Text(HouseKidColors::GetName(Member->ColorIndex)))
-                [SNew(SImage).Image(&DotBrush).ColorAndOpacity(HouseKidColors::Get(Member->ColorIndex))]
-            ]
-            + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(4, 0)
-            [
-                SNew(STextBlock).Font(Font(17, bYou)).ColorAndOpacity(LobbyCream).OverflowPolicy(ETextOverflowPolicy::Ellipsis)
-                .Text(FText::FromString(Member->GetPlayerName() + (bYou ? TEXT("  ·  You") : TEXT(""))))
-            ];
-        if (bCanAssign && !bMemberMom)
-        {
-            Row->AddSlot().AutoWidth()
-            [
-                Button(Text(bYou ? TEXT("Be Mom") : bMom ? TEXT("Give Mom") : TEXT("Make Mom")),
-                    [this, Id = Member->GetPlayerId()] { if (AHouseController* Local = Controller()) { Local->LobbyAssignMom(Id); } })
-            ];
-        }
-        Roster->AddSlot().AutoHeight().Padding(0, 0, 0, 4)
-        [SNew(SBorder).BorderImage(&DrawerBrush).Padding(FMargin(9, 5))[Row]];
-    }
-}
-
-void SHouseLobbyWidget::LoadSettings()
-{
-    Volumes = FHouseVolumeSettings::Load();
-    PreviewAudio();
-    if (const UGameUserSettings* Settings = GEngine ? GEngine->GetGameUserSettings() : nullptr)
-    {
-        PendingResolution = Settings->GetScreenResolution();
-        PendingMode = Settings->GetFullscreenMode();
-        PendingQuality = UHouseGameInstance::GetVideoPreset(Scalability::GetQualityLevels());
-        bPendingVSync = Settings->IsVSyncEnabled();
-        PendingFrameRate = Settings->GetFrameRateLimit();
-        float CurrentScale = 100.f;
-        float MinScale = 50.f;
-        float MaxScale = 100.f;
-        Settings->GetResolutionScaleInformationEx(CurrentScale, CurrentScale, MinScale, MaxScale);
-        PendingResolutionScale = FMath::Clamp(CurrentScale, 50.f, 100.f);
-    }
-}
-
-void SHouseLobbyWidget::PreviewAudio()
-{
-    Volumes.Apply(OwnerHUD.IsValid() ? OwnerHUD->GetWorld() : nullptr);
-}
-
-void SHouseLobbyWidget::SaveAudio()
-{
-    if (bAudioDirty)
-    {
-        Volumes.Save();
-        bAudioDirty = false;
-    }
-}
-
-void SHouseLobbyWidget::ReadResolutions()
-{
-    Resolutions.Reset();
-    FScreenResolutionArray Available;
-    if (GDynamicRHI && GDynamicRHI->RHIGetAvailableResolutions(Available, true))
-    {
-        for (const FScreenResolutionRHI& Mode : Available)
-        {
-            if (Mode.Width >= 1024 && Mode.Height >= 600)
-            {
-                Resolutions.AddUnique(FIntPoint(Mode.Width, Mode.Height));
-            }
-        }
-    }
-    if (Resolutions.IsEmpty())
-    {
-        Resolutions = { {1280, 720}, {1600, 900}, {1920, 1080}, {1920, 1200}, {2560, 1440} };
-    }
-    if (PendingResolution.X > 0 && PendingResolution.Y > 0)
-    {
-        Resolutions.AddUnique(PendingResolution);
-    }
-    else
-    {
-        PendingResolution = Resolutions[0];
-    }
-    Resolutions.Sort([](const FIntPoint& A, const FIntPoint& B)
-    {
-        return A.X == B.X ? A.Y < B.Y : A.X < B.X;
-    });
-}
-
-bool SHouseLobbyWidget::IsVideoDirty() const
-{
-    const UGameUserSettings* Settings = GEngine ? GEngine->GetGameUserSettings() : nullptr;
-    if (!Settings)
-    {
-        return false;
-    }
-    float CurrentScale = 100.f;
-    float MinScale = 50.f;
-    float MaxScale = 100.f;
-    Settings->GetResolutionScaleInformationEx(CurrentScale, CurrentScale, MinScale, MaxScale);
-    return PendingResolution != Settings->GetScreenResolution() || PendingMode != Settings->GetFullscreenMode() ||
-        PendingQuality != UHouseGameInstance::GetVideoPreset(Scalability::GetQualityLevels()) || bPendingVSync != Settings->IsVSyncEnabled() ||
-        !FMath::IsNearlyEqual(PendingFrameRate, Settings->GetFrameRateLimit()) ||
-        !FMath::IsNearlyEqual(PendingResolutionScale, CurrentScale, 0.5f);
-}
-
-void SHouseLobbyWidget::ApplyVideo()
-{
-    if (UGameUserSettings* Settings = GEngine ? GEngine->GetGameUserSettings() : nullptr)
-    {
-        Settings->SetScreenResolution(PendingResolution);
-        Settings->SetFullscreenMode(PendingMode);
-        if (PendingQuality != INDEX_NONE) { Settings->SetOverallScalabilityLevel(PendingQuality); }
-        Settings->SetResolutionScaleValueEx(PendingResolutionScale);
-        Settings->SetVSyncEnabled(bPendingVSync);
-        Settings->SetFrameRateLimit(PendingFrameRate);
-        Settings->ApplySettings(false);
-        Settings->ConfirmVideoMode();
-        Settings->SaveSettings();
-        LoadSettings();
     }
 }
 
@@ -2010,7 +1455,7 @@ bool FHouseLobbySlateTest::RunTest(const FString& Parameters)
         App.ProcessKeyDownEvent(Event);
         App.ProcessKeyUpEvent(Event);
     };
-    const TSharedPtr<SWidget> First = Widget->FirstFocusable(Widget->Views->GetActiveWidget());
+    const TSharedPtr<SWidget> First = Widget->FirstFocusable(Widget->GetColumn());
     if (!TestTrue(TEXT("Title rail receives keyboard focus"), First && App.SetKeyboardFocus(First)))
     {
         return false;
@@ -2022,7 +1467,7 @@ bool FHouseLobbySlateTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Up returns to the first title action"), App.GetKeyboardFocusedWidget() == First);
     Key(EKeys::Down);
     Key(EKeys::Enter);
-    TestEqual(TEXT("Enter activates the highlighted Join Lobby action"), Widget->GetView(), EHouseLobbyView::Browser);
+    TestEqual(TEXT("Enter activates the highlighted JOIN HOUSE"), Widget->GetView(), EHouseLobbyView::Browser);
     App.Tick();
     if (!TestTrue(TEXT("The join-code box receives text focus"), App.SetKeyboardFocus(Widget->JoinCodeInput)))
     {
@@ -2054,17 +1499,18 @@ bool FHouseLobbySlateTest::RunTest(const FString& Parameters)
         FChildren* Children = Root->GetChildren();
         for (int32 Index = 0; Children && Index < Children->Num(); ++Index) { Gather(Children->GetChildAt(Index)); }
     };
-    Gather(Widget->Views->GetActiveWidget());
-    if (TestTrue(TEXT("The title has four independent targets"), Focusable.Num() == 4))
+    Gather(Widget->GetColumn());
+    constexpr int32 OptionsTarget = 3;
+    if (TestTrue(TEXT("The title has five independent targets"), Focusable.Num() == 5))
     {
         FWidgetPath Path;
-        if (TestTrue(TEXT("Options has an arranged Slate hit target"), App.GeneratePathToWidgetUnchecked(Focusable[2].ToSharedRef(), Path)))
+        if (TestTrue(TEXT("SETTINGS has an arranged Slate hit target"), App.GeneratePathToWidgetUnchecked(Focusable[OptionsTarget].ToSharedRef(), Path)))
         {
             const FGeometry& Geometry = Path.Widgets.Last().Geometry;
             const FVector2D Point = Geometry.LocalToAbsolute(Geometry.GetLocalSize() * .5f);
             const TSet<FKey> Held{EKeys::LeftMouseButton};
             // Null RHI does not paint a desktop hit-test grid or provide native pointer capture.
-            SButton& Options = static_cast<SButton&>(*Focusable[2]);
+            SButton& Options = static_cast<SButton&>(*Focusable[OptionsTarget]);
             Options.SetClickMethod(EButtonClickMethod::MouseUp);
             const FPointerEvent Down(0, Point, Point, Held, EKeys::LeftMouseButton, 0, FModifierKeysState());
             const FPointerEvent Up(0, Point, Point, {}, EKeys::LeftMouseButton, 0, FModifierKeysState());
@@ -2072,8 +1518,24 @@ bool FHouseLobbySlateTest::RunTest(const FString& Parameters)
             Options.OnMouseButtonDown(Geometry, Down);
             Options.OnMouseButtonUp(Geometry, Up);
             Options.SetClickMethod(EButtonClickMethod::DownAndUp);
-            TestEqual(TEXT("A mouse click on Options opens its drawer"), Widget->GetView(), EHouseLobbyView::Options);
+            TestEqual(TEXT("A mouse click on SETTINGS opens its pane"), Widget->GetView(), EHouseLobbyView::Options);
         }
+    }
+    // The cards turn both ways, and lead back to wherever they were opened.
+    for (const EHouseLobbyView From : {EHouseLobbyView::Options, EHouseLobbyView::Title})
+    {
+        Widget->SetView(From);
+        Widget->OpenGuide();
+        App.Tick();
+        App.SetKeyboardFocus(Widget->FirstFocusable(Widget->GetColumn()));
+        TestEqual(TEXT("How to play opens on its first card"), Widget->Guide->GetShown(), 0);
+        Key(EKeys::Left);
+        TestEqual(TEXT("Left of the first card is the last one"), Widget->Guide->GetShown(), SHouseGuideCards::CardCount - 1);
+        Key(EKeys::Right);
+        Key(EKeys::Right);
+        TestEqual(TEXT("Right turns to the next card"), Widget->Guide->GetShown(), 1);
+        Key(EKeys::Escape);
+        TestEqual(TEXT("Escape closes the cards where they were opened"), Widget->GetView(), From);
     }
     // The title is a button of its own, but not a stop for the arrow keys.
     Widget->SetView(EHouseLobbyView::Title);
@@ -2083,6 +1545,33 @@ bool FHouseLobbySlateTest::RunTest(const FString& Parameters)
         {EKeys::LeftMouseButton}, EKeys::LeftMouseButton, 0, FModifierKeysState()));
     TestTrue(TEXT("Clicking the title plays a joke"), HUD->GetLastTitlePoke() != INDEX_NONE);
     TestEqual(TEXT("Poking it opens nothing"), Widget->GetView(), EHouseLobbyView::Title);
+
+    // The microphone never outlives the drawer it belongs to.
+    UHouseVoiceClips* Voice = UHouseVoiceClips::Get(World);
+    for (const bool bEscape : {true, false})
+    {
+        Widget->SetView(EHouseLobbyView::Clips);
+        Voice->StartTestRecording(EHouseVoiceEvent::Kid_Cry);
+        App.SetKeyboardFocus(Widget->FirstFocusable(Widget->GetColumn()));
+        for (const FKey& Shortcut : {EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::X, EKeys::I, EKeys::J, EKeys::V, EKeys::F1, EKeys::F2, EKeys::F4})
+        {
+            Key(Shortcut);
+        }
+        TestTrue(TEXT("The lobby's shortcuts leave the clips drawer and the recording alone"), Widget->GetView() == EHouseLobbyView::Clips &&
+            Voice->GetRecordingSlot() == EHouseVoiceEvent::Kid_Cry && Widget->Confirmation == SHouseLobbyWidget::EConfirmation::None);
+        if (bEscape)
+        {
+            Widget->Back();
+            TestEqual(TEXT("Without a lobby Escape leads to the title"), Widget->GetView(), EHouseLobbyView::Title);
+        }
+        else
+        {
+            Widget->Hide();
+        }
+        TestFalse(TEXT("Closing the drawer closes the microphone"), Voice->IsRecording());
+    }
+    Widget->Show();
+    Widget->SetView(EHouseLobbyView::Title);
 
     // Streamer Mode: saved at once, hides the code, and still copies the real one.
     UHouseGameInstance* Service = NewObject<UHouseGameInstance>(GEngine);
@@ -2100,10 +1589,13 @@ bool FHouseLobbySlateTest::RunTest(const FString& Parameters)
     };
     FHouseSocialSettings::Get().bStreamerMode = false;
     TestEqual(TEXT("The lobby shows the code with Streamer Mode off"), Widget->GetShownJoinCode().ToString(), Service->HostedLobbyCode);
-    Widget->ToggleStreamerMode();
+    FHouseSocialSettings::Get().Flip(&FHouseSocialSettings::bStreamerMode);
     bool bSaved = false;
     GConfig->GetBool(TEXT("/Script/MomsSlipper.SocialSettings"), TEXT("bStreamerMode"), bSaved, GGameUserSettingsIni);
     TestTrue(TEXT("Streamer Mode is written to GameUserSettings"), bSaved);
+    FHouseSocialSettings::Get().bHideLobbyNames = true;
+    TestEqual(TEXT("Hide names keeps the new Mom's name out of the host's line"), HideNames(FString(TEXT("Mom left. Maxine")) + HouseMatch::IsNowMom), FString(TEXT("There is a new Mom!")));
+    TestEqual(TEXT("and leaves every other line alone"), HideNames(TEXT("The host called everybody back.")), FString(TEXT("The host called everybody back.")));
     TestEqual(TEXT("Streamer Mode hides the code in the lobby"), Widget->GetShownJoinCode().ToString(), FString(TEXT("••••••")));
     Widget->SetView(EHouseLobbyView::Browser);
     Widget->JoinCodeInput->SlatePrepass(1.f); // Bound attributes refresh with layout, which null RHI skips.
@@ -2116,9 +1608,12 @@ bool FHouseLobbySlateTest::RunTest(const FString& Parameters)
     Widget->SetView(EHouseLobbyView::Options);
     Widget->OwnerHUD.Reset(); // A connected lobby uses the same Options drawer and returns to its roster.
     App.Tick();
-    App.SetKeyboardFocus(Widget->Tabs[0]);
+    App.SetKeyboardFocus(Widget->Settings->GetTabs()[0]);
     Key(EKeys::Gamepad_FaceButton_Right);
     TestEqual(TEXT("Gamepad B returns from connected Options to the roster"), Widget->GetView(), EHouseLobbyView::Connected);
+    Widget->SetView(EHouseLobbyView::Clips);
+    Widget->Back();
+    TestEqual(TEXT("Escape returns from the clips to the roster"), Widget->GetView(), EHouseLobbyView::Connected);
     Widget->SetConfirmation(SHouseLobbyWidget::EConfirmation::Leave);
     App.Tick();
     App.SetKeyboardFocus(Widget->ModalCancel);

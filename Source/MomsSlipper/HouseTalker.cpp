@@ -105,7 +105,7 @@ void UHouseTalker::OnTalkingEnd()
     Super::OnTalkingEnd();
 }
 
-float UHouseTalker::ReadAmplitude(const APawn& Speaker, const double Now)
+float UHouseTalker::ReadAmplitude(const APlayerState* Speaker, const bool bLocal, const double Now)
 {
 #if WITH_DEV_AUTOMATION_TESTS
     if (TestAmplitude.IsSet())
@@ -113,15 +113,14 @@ float UHouseTalker::ReadAmplitude(const APawn& Speaker, const double Now)
         return TestAmplitude.GetValue();
     }
 #endif
-    const APlayerState* State = Speaker.GetPlayerState();
     const IOnlineVoicePtr Voice = Online::GetVoiceInterface(GetWorld());
-    if (!Voice.IsValid() || !State || !State->GetUniqueId().IsValid())
+    if (!Voice.IsValid() || !Speaker || !Speaker->GetUniqueId().IsValid())
     {
         return 0.f;
     }
     float Amplitude = HeldAmplitude;
     bool bFresh = false;
-    if (Speaker.IsLocallyControlled())
+    if (bLocal)
     {
         // The packet waiting to be sent this frame. Frames between packets hold the last level.
         if (const TSharedPtr<FVoicePacket> Packet = Voice->GetLocalPacket(0))
@@ -132,7 +131,7 @@ float UHouseTalker::ReadAmplitude(const APawn& Speaker, const double Now)
     }
     else
     {
-        Amplitude = Voice->GetAmplitudeOfRemoteTalker(*State->GetUniqueId());
+        Amplitude = Voice->GetAmplitudeOfRemoteTalker(*Speaker->GetUniqueId());
         bFresh = Amplitude != LastAmplitude;
         LastAmplitude = Amplitude;
     }
@@ -145,12 +144,12 @@ float UHouseTalker::ReadAmplitude(const APawn& Speaker, const double Now)
     return HeldAmplitude;
 }
 
-float UHouseTalker::UpdateLevel(const APawn& Speaker)
+float UHouseTalker::UpdateLevel(const APlayerState* Speaker, const bool bLocal)
 {
     const double Now = FPlatformTime::Seconds();
-    PendingLevels.Add({Now, ReadAmplitude(Speaker, Now)});
+    PendingLevels.Add({Now, ReadAmplitude(Speaker, bLocal, Now)});
     // Received voice waits in the jitter buffer before it plays, so the head waits with it.
-    const double Delay = Speaker.IsLocallyControlled() ? 0.0 : UVOIPStatics::GetBufferingDelay();
+    const double Delay = bLocal ? 0.0 : UVOIPStatics::GetBufferingDelay();
     int32 Current = 0;
     while (PendingLevels.IsValidIndex(Current + 1) && PendingLevels[Current + 1].Time <= Now - Delay)
     {

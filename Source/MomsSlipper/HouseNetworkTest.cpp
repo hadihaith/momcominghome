@@ -17,17 +17,21 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerStart.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/ProjectileMovementComponent.h"
 #include "HouseController.h"
 #include "HouseLobbyStage.h"
 #include "HouseCage.h"
 #include "HouseChaosEvents.h"
+#include "HouseDisguise.h"
 #include "HouseGameMode.h"
 #include "HouseGameState.h"
-#include "HouseHider.h"
+#include "HouseGameplayHud.h"
 #include "HouseHUD.h"
+#include "HouseHider.h"
 #include "HouseMischief.h"
+#include "HousePlayTest.h"
 #include "HousePlayerState.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "HouseProp.h"
@@ -39,12 +43,14 @@
 #include "HouseSpotAnimatorComponent.h"
 #include "HouseSpringArmComponent.h"
 #include "HouseTalker.h"
+#include "HouseTestWorld.h"
 #include "InputKeyEventArgs.h"
 #include "Kismet/GameplayStatics.h"
+#include "Kismet/KismetMaterialLibrary.h"
+#include "Materials/MaterialParameterCollection.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "Rendering/SkeletalMeshRenderData.h"
-#include "Settings/LevelEditorPlaySettings.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "TimerManager.h"
 
@@ -69,18 +75,6 @@ namespace
     void SendKey(APlayerController* Player, const FKey& Key, EInputEvent Event)
     {
         Player->InputKey(FInputKeyEventArgs::CreateSimulated(Key, Event, Event == IE_Released ? 0.f : 1.f));
-    }
-
-    DEFINE_LATENT_AUTOMATION_COMMAND_THREE_PARAMETER(
-        FRestoreHousePIE, EPlayNetMode, NetMode, int32, Players, bool, bOneProcess);
-
-    bool FRestoreHousePIE::Update()
-    {
-        ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-        Settings->SetPlayNetMode(NetMode);
-        Settings->SetPlayNumberOfClients(Players);
-        Settings->SetRunUnderOneProcess(bOneProcess);
-        return true;
     }
 
     class FDriveHouseRound final : public IAutomationLatentCommand
@@ -146,6 +140,33 @@ namespace
             AHouseHider* KidPawn = Cast<AHouseHider>(Kid->GetPawn());
             AHouseHider* ServerKid = FindHider(Server, KidState->GetPlayerId());
             AHouseHider* OtherClientKid = FindHider(Clients[1], KidState->GetPlayerId());
+            auto EveryHud = [Server, &Clients](TFunctionRef<bool(const SHouseGameplayHUD&)> Check)
+            {
+                for (UWorld* World : {Server, Clients[0], Clients[1]})
+                {
+                    const APlayerController* Player = World->GetFirstPlayerController();
+                    const AHouseHUD* HUD = Player ? Cast<AHouseHUD>(Player->GetHUD()) : nullptr;
+                    if (!HUD || !HUD->GetGameplayWidget()) { return false; }
+                    HUD->GetGameplayWidget()->Refresh(0.001f);
+                    if (!Check(*HUD->GetGameplayWidget())) { return false; }
+                }
+                return true;
+            };
+            auto PipEverywhere = [&EveryHud, KidState](const EHouseKidStatus Status)
+            {
+                return EveryHud([KidState, Status](const SHouseGameplayHUD& Shown)
+                {
+                    const FHouseKidPip* Pip = Shown.GetView().FindKid(KidState->GetPlayerId());
+                    return Shown.GetView().bVisible && Shown.GetView().Kids.Num() == 2 && Pip && Pip->Status == Status;
+                });
+            };
+            auto NewsEverywhere = [&EveryHud](const TCHAR* Words)
+            {
+                return EveryHud([Words](const SHouseGameplayHUD& Shown)
+                {
+                    return Shown.GetEventPill().GetLine() == Words;
+                });
+            };
             AHouseSeeker* Mom = Cast<AHouseSeeker>(Host->GetPawn());
 
             switch (Step)
@@ -192,19 +213,24 @@ namespace
                 }
                 break;
             case EStep::LobbyToot:
-                if (!bPressedEmote)
+                if (!bPressedEmote && FPlatformTime::Seconds() - StepStarted > HouseEmoteTuning::TootIntervalSeconds + 0.2)
                 {
                     CastChecked<AHouseController>(Kid)->RequestEmote(EHouseEmote::Toot);
                     bPressedEmote = true;
                 }
-                if (AllStages(Server, Clients, [](const AHouseLobbyStage& Stage) { return Stage.CountPuffs() > 0; }))
+                // The cupboard makes puffs of its own a few seconds in, so the player's emote has to have arrived too.
+                if (AllStages(Server, Clients, [KidId = KidState->GetPlayerId()](const AHouseLobbyStage& Stage)
+                    {
+                        const AHousePlayerState* Player = FindPlayer(*Stage.GetWorld(), KidId);
+                        return Player && Player->EmoteEvent.Emote == EHouseEmote::Toot && Stage.CountPuffs() > 0;
+                    }))
                 {
                     Test->TestTrue(TEXT("A client's lobby toot leaves a cloud on everyone's stage"), true);
                     bPressedEmote = false;
                     Host->LobbyAssignMom(KidState->GetPlayerId());
                     Next(EStep::RoleHandoffToClient);
                 }
-                else if (FPlatformTime::Seconds() - StepStarted > 8.0)
+                else if (FPlatformTime::Seconds() - StepStarted > 4.0)
                 {
                     Test->AddError(TEXT("A client's lobby toot did not show for everyone."));
                     return true;
@@ -234,6 +260,7 @@ namespace
             case EStep::RoleHandoffBackToHost:
                 if (HostState->HouseRole == EHouseRole::Seeker && KidState->HouseRole == EHouseRole::Hider)
                 {
+                    ServerState->SetIntro(EHouseIntro::Off);
                     Mode->GlanceSeconds = 2.f;
                     Mode->ChaosSeconds = 26.f;
                     Mode->HuntSeconds = 232.f;
@@ -249,12 +276,14 @@ namespace
                     for (UWorld* World : {Server, Clients[0], Clients[1]})
                     {
                         Test->TestEqual(TEXT("The lobby stage is struck when the round starts"), CountActors<AHouseLobbyStage>(World), 0);
+                        Test->TestTrue(TEXT("Only Mom looks into the house from above, without its roof"), IsLidOn(World) == (World != Server));
                     }
                     Next(EStep::Movement);
                 }
                 break;
             case EStep::Movement:
-                if (AllInPhase(EHousePhase::Chaos) && KidPawn && ServerKid && OtherClientKid)
+                // The roof comes back together with Mom's camera, up to a frame after the phase.
+                if (AllInPhase(EHousePhase::Chaos) && KidPawn && ServerKid && OtherClientKid && IsLidOn(Server))
                 {
                     Test->TestEqual(TEXT("Two kids spawned"), ServerState->Round.HidersRemaining, 2);
                     Test->TestNull(TEXT("Mom is held out of the room during Chaos"), Host->GetPawn());
@@ -391,7 +420,7 @@ namespace
                 if (ServerKid && ServerKid->GetCharacterMovement()->IsFalling() &&
                     ServerKid->GetActorLocation().Z <= RollStart.Z + 115)
                 {
-                    InvokePawnAction(*ServerKid, TEXT("ServerDodgeRoll"));
+                    SendKey(Kid, EKeys::C, IE_Pressed);
                     Next(EStep::LandingRoll);
                 }
                 break;
@@ -449,7 +478,7 @@ namespace
                     SendKey(Kid, EKeys::Q, IE_Released);
                     if (!Test->TestNotNull(TEXT("Playable baby has the mantle montage"), ServerKid->MantleMontage.Get()) ||
                         !Test->TestTrue(TEXT("The living room sofa has an unobstructed mantle approach"),
-                        PlaceNearMantle(KidPawn, ServerKid, TEXT("Living sofa | seat collision"), ExpectedMantleFloor)))
+                        HousePlayTest::PlaceNearMantle(KidPawn, ServerKid, TEXT("Living sofa | seat collision"), ExpectedMantleFloor)))
                     {
                         return true;
                     }
@@ -464,9 +493,9 @@ namespace
             case EStep::MantleReady:
                 if (ServerKid && FPlatformTime::Seconds() - StepStarted >= .15)
                 {
-                    InvokePawnAction(*ServerKid, TEXT("ServerTryMantle"));
-                    if (!Test->TestEqual(TEXT("The mantle entered flying movement"),
-                        ServerKid->GetCharacterMovement()->MovementMode.GetValue(), MOVE_Flying))
+                    KidPawn->SetActorRotation((ExpectedMantleFloor - KidPawn->GetActorLocation()).GetSafeNormal2D().Rotation());
+                    if (!Test->TestTrue(TEXT("The mantle starts at once on the kid's own machine"), KidPawn->TryMantle()) ||
+                        !Test->TestEqual(TEXT("The mantle entered flying movement"), KidPawn->GetCharacterMovement()->MovementMode.GetValue(), MOVE_Flying))
                     {
                         return true;
                     }
@@ -483,7 +512,7 @@ namespace
                     {
                         bCompletedSofaMantle = true;
                         if (!Test->TestTrue(TEXT("The living room coffee table has an unobstructed mantle approach"),
-                            PlaceNearMantle(KidPawn, ServerKid, TEXT("Living coffee table | top"), ExpectedMantleFloor)))
+                            HousePlayTest::PlaceNearMantle(KidPawn, ServerKid, TEXT("Living coffee table | top"), ExpectedMantleFloor)))
                         {
                             return true;
                         }
@@ -634,7 +663,8 @@ namespace
                 }
                 break;
             case EStep::ReplicatedCatch:
-                if (KidPawn && ServerKid && KidPawn->Detention == EHouseDetention::Downed && KidPawn->bRagdoll)
+                if (KidPawn && ServerKid && KidPawn->Detention == EHouseDetention::Downed && KidPawn->bRagdoll &&
+                    PipEverywhere(EHouseKidStatus::Down))
                 {
                     const double Remaining = ServerKid->KnockdownEndsAt - ServerState->GetServerWorldTimeSeconds();
                     Test->TestTrue(TEXT("First hit starts the 20-second recovery clock"), Remaining > 18.0 && Remaining <= 20.0);
@@ -681,7 +711,7 @@ namespace
                 if (KidPawn && ServerKid && OtherClientKid &&
                     KidPawn->Detention == EHouseDetention::Caged &&
                     OtherClientKid->Detention == EHouseDetention::Caged &&
-                    KidState->bCaught)
+                    KidState->bCaught && PipEverywhere(EHouseKidStatus::Caged))
                 {
                     if (!bPressedEmote && KidPawn->CanEmote() && ServerKid->CanEmote())
                     {
@@ -724,12 +754,12 @@ namespace
                     const AHouseHider* Friend = Cast<AHouseHider>(FriendClient ? FriendClient->GetPawn() : nullptr);
                     if (ClientCage && Friend)
                     {
-                        const FHousePlaypenLockData& Data = ClientCage->GetLockData();
-                        if (Data.State == EPlaypenLockState::ShowingCues && Data.ActiveRescuer == Friend)
+                        const FLullabyLockRepState& Data = ClientCage->GetLockData();
+                        if (Data.State == EPlaypenLockState::ShowingCues && ClientCage->GetActiveRescuer() == Friend)
                         {
                             bSawClientShowingCues = true;
                         }
-                        if (Data.State == EPlaypenLockState::AwaitingInput && Data.ActiveRescuer == Friend && Data.Sequence.Num() == 3)
+                        if (Data.State == EPlaypenLockState::AwaitingInput && ClientCage->GetActiveRescuer() == Friend && Data.Sequence.Num() == 3)
                         {
                             SendKey(FriendClient, EKeys::E, IE_Released);
                             Test->TestTrue(TEXT("Remote client observed ShowingCues phase before AwaitingInput"), bSawClientShowingCues);
@@ -771,10 +801,10 @@ namespace
                     const AHouseHider* Friend = Cast<AHouseHider>(FriendClient ? FriendClient->GetPawn() : nullptr);
                     if (ClientCage && Friend)
                     {
-                        const FHousePlaypenLockData& Data = ClientCage->GetLockData();
+                        const FLullabyLockRepState& Data = ClientCage->GetLockData();
                         if (Data.SequenceGenerationId > WrongSequenceGeneration &&
                             Data.State == EPlaypenLockState::AwaitingInput &&
-                            Data.ActiveRescuer == Friend && Data.Sequence.Num() == 3)
+                            ClientCage->GetActiveRescuer() == Friend && Data.Sequence.Num() == 3)
                         {
                             const FKey Keys[] = { EKeys::One, EKeys::Two, EKeys::Three };
                             for (uint8 Note : Data.Sequence)
@@ -793,7 +823,8 @@ namespace
                 }
                 break;
             case EStep::RescueVerify:
-                if (ServerKid && KidPawn && ServerKid->Detention == EHouseDetention::Free && KidPawn->Detention == EHouseDetention::Free)
+                if (ServerKid && KidPawn && ServerKid->Detention == EHouseDetention::Free && KidPawn->Detention == EHouseDetention::Free &&
+                    PipEverywhere(EHouseKidStatus::Free) && NewsEverywhere(TEXT("PLAYPEN UNLOCKED!")))
                 {
                     const AHouseCage* ServerCage = AHouseCage::FindAny(Server);
                     Test->TestFalse(TEXT("Caught status cleared after remote client rescue"), KidState->bCaught);
@@ -831,7 +862,7 @@ namespace
                         const int32 Snacks = CountActors<AHouseSnack>(World), Decoys = CountActors<AHouseDecoy>(World);
                         Test->TestTrue(FString::Printf(TEXT("3-4 snacks and 1-2 decoys are out on every machine (%d, %d)"), Snacks, Decoys),
                             Snacks >= 3 && Snacks <= 4 && Decoys >= 1 && Decoys <= 2);
-                        Test->TestEqual(TEXT("Five noisy appliances on every machine"), CountActors<AHouseAppliance>(World), 5);
+                        Test->TestEqual(TEXT("Six noisy appliances on every machine"), CountActors<AHouseAppliance>(World), 6);
                     }
                     bool bUp = false, bDown = false;
                     for (TActorIterator<AHouseLegoBucket> It(Server); It; ++It)
@@ -1012,7 +1043,7 @@ namespace
                         bool bAlreadyNamed = false;
                         SpotNames.Add(Spot->SpotName, &bAlreadyNamed);
                         bUniqueSpotNames &= !bAlreadyNamed;
-                        UpstairsSpots += Spot->GetActorLocation().Z > SecondFloorZ ? 1 : 0;
+                        UpstairsSpots += Spot->GetActorLocation().Z > SecondFloorZ && !Spot->IsBed() ? 1 : 0;
                     }
                     Test->TestEqual(TEXT("Second floor registers seven upstairs hiding spots"), UpstairsSpots, 7);
                     Test->TestTrue(TEXT("Every hiding spot in L_House has a unique name"), bUniqueSpotNames);
@@ -1088,10 +1119,7 @@ namespace
                             const FHouseLights Lights = MeasureLights(World);
                             Test->TestTrue(FString::Printf(TEXT("Machine %d: every lamp is out and only moonlight is left (%d of %d lit, %.0f%%)"),
                                 Index, Lights.Lit, HouseLights[Index].Lit, 100.0 * Lights.Total / HouseLights[Index].Total),
-                                HouseLights[Index].Lit > 20 && Lights.Lit <= 2 && Lights.Total < HouseLights[Index].Total * 0.02);
-                            FHouseChaosBanner Banner;
-                            Test->TestTrue(TEXT("Everyone gets the banner"), UHouseChaosEventComponent::Get(World)->GetBanner(Banner, Index == 0) &&
-                                Banner.Title == TEXT("POWER OUTAGE!") && !Banner.Subtitle.IsEmpty());
+                                HouseLights[Index].Lit > 20 && Lights.Lit <= 2 && Lights.Total < HouseLights[Index].Total * 0.02 && Lights.Bulbs == 0.f);
                         }
                         Test->TestTrue(TEXT("The blackout lasts 18 seconds"), ServerState->GetChaos()->GetEventSecondsLeft() > 12.f &&
                             ServerState->GetChaos()->GetEventSecondsLeft() < 17.f);
@@ -1443,7 +1471,8 @@ namespace
                         TapKey(Host, EKeys::E);
                         bTumbling = true;
                     }
-                    if (ServerKid->Detention == EHouseDetention::Carried && KidPawn->Detention == EHouseDetention::Carried && OtherClientKid->Detention == EHouseDetention::Carried)
+                    if (ServerKid->Detention == EHouseDetention::Carried && KidPawn->Detention == EHouseDetention::Carried && OtherClientKid->Detention == EHouseDetention::Carried &&
+                        PipEverywhere(EHouseKidStatus::Carried))
                     {
                         Test->TestTrue(FString::Printf(TEXT("%s: Mom picks the kid up with E"), TumbleCases[TumbleCase].Name), Mom->CarriedKid == ServerKid);
                         if (OtherClientKid->GetTalker()) { OtherClientKid->GetTalker()->TestAmplitude.Reset(); }
@@ -1471,11 +1500,12 @@ namespace
                     }
                     if (Ready == 3 && KidPawn && ServerKid && IsNearSpeed(*KidPawn, 572.f) && IsNearSpeed(*ServerKid, 572.f))
                     {
-                        FHouseChaosBanner Banner;
                         Test->TestTrue(TEXT("Bedtime Overdrive starts at 0:45 with a golden slipper and faster kids everywhere"),
                             ServerState->GetSecondsLeft() >= 43 && ServerState->GetSecondsLeft() <= 45);
-                        Test->TestTrue(TEXT("A client shows the Overdrive banner"), UHouseChaosEventComponent::Get(Clients[0])->GetBanner(Banner, false) &&
-                            Banner.Title == TEXT("FINAL 45 SECONDS — BEDTIME OVERDRIVE!") && Banner.Length == 2.f);
+                        Test->TestTrue(TEXT("Every clock turns amber and every screen says so"), EveryHud([](const SHouseGameplayHUD& Shown)
+                        {
+                            return Shown.GetClock().GetMood() == EHouseClockMood::Warning && Shown.GetEventPill().GetLine() == TEXT("0:45 OVERDRIVE");
+                        }));
                         Next(EStep::Results);
                     }
                     else if (FPlatformTime::Seconds() - StepStarted > 120.0)
@@ -1495,10 +1525,11 @@ namespace
                         Test->TestFalse(TEXT("Overdrive ends with the Hunt"), Chaos->IsOverdrive());
                         Test->TestEqual(TEXT("No chaos event outlives the Hunt"), Chaos->GetActiveEvent(), EHouseChaosEvent::None);
                     }
+                    Test->TestTrue(TEXT("The gameplay HUD leaves the victory screen alone"), EveryHud([](const SHouseGameplayHUD& Shown) { return !Shown.GetView().bVisible; }));
                     Test->TestTrue(TEXT("Hunt timeout is a kid win"),
                         ServerState->Round.Result.Contains(TEXT("KIDS WIN")));
                     Test->TestFalse(TEXT("bMomWon is false on Hunt timeout"), ServerState->Round.bMomWon);
-                    Test->TestEqual(TEXT("ClimaxBanner matches timeout"), ServerState->Round.ClimaxBanner, FString(TEXT("TIME'S UP!")));
+                    Test->TestEqual(TEXT("ClimaxBanner matches timeout"), ServerState->Round.ClimaxBanner, FString(TEXT("FREEDOM!")));
                     Test->TestTrue(TEXT("Server generated 2-3 House Awards"),
                         ServerState->Round.Awards.Num() >= 2 && ServerState->Round.Awards.Num() <= 3);
                     Test->TestEqual(TEXT("RosterSummary captured all 3 players"), ServerState->Round.RosterSummary.Num(), 3);
@@ -1517,7 +1548,7 @@ namespace
                 }
                 break;
             case EStep::ResultsEmote:
-                if (!bPressedEmote && FPlatformTime::Seconds() - StepStarted > 3.0)
+                if (!bPressedEmote && Host->GetHUD<AHouseHUD>()->AreResultsReady())
                 {
                     CastChecked<AHouseController>(Kid)->RequestEmote(EHouseEmote::VictoryDance);
                     bPressedEmote = true;
@@ -1527,7 +1558,7 @@ namespace
                     Test->TestTrue(TEXT("The victory screen acts out a client's emote for everyone"), true);
                     Next(EStep::Reset);
                 }
-                else if (FPlatformTime::Seconds() - StepStarted > 10.0)
+                else if (FPlatformTime::Seconds() - StepStarted > 15.0)
                 {
                     Test->AddError(TEXT("A client's emote did not show on the victory screen."));
                     return true;
@@ -1557,6 +1588,7 @@ namespace
             case EStep::SecondRound:
                 if (KidState->HouseRole == EHouseRole::Seeker && ServerState->Round.Phase == EHousePhase::Lobby)
                 {
+                    ServerState->SetIntro(EHouseIntro::Off);
                     Mode->GlanceSeconds = 2.f;
                     Mode->ChaosSeconds = 2.f;
                     Mode->HuntSeconds = 180.f;
@@ -1585,7 +1617,9 @@ namespace
                     AHouseSeeker* RemoteMom = Cast<AHouseSeeker>(Kid->GetPawn());
                     AHouseSeeker* ServerMom = FindMom(Server);
                     const TActorIterator<AHouseEventPhone> Phone(Server);
-                    if (!bPressedMischief && Phone && RemoteMom && ServerMom && CountActors<AHouseEventPhone>(Clients[0]) == 1)
+                    // On a slow connection a new body's controls are hooked up a moment after it appears.
+                    if (!bPressedMischief && FPlatformTime::Seconds() - StepStarted > 1.0 &&
+                        Phone && RemoteMom && ServerMom && CountActors<AHouseEventPhone>(Clients[0]) == 1)
                     {
                         if (FVector::Dist2D(ServerMom->GetActorLocation(), Phone->GetActorLocation()) > 5.0)
                         {
@@ -1659,17 +1693,21 @@ namespace
 
     private:
         static inline const FVector LegoPlace = FVector(-920, -830, 0);
-        static inline const FVector TelevisionPlace = FVector(-847, 1379, 221);
+        static inline const FVector TelevisionPlace = FVector(-847, 1422, 221);
         struct FHouseLights
         {
             int32 Lit = 0;
             double Total = 0.0;
+            /** How brightly the bulbs and lampshades themselves glow, 0 to 1. */
+            float Bulbs = 0.f;
         };
 
         /** The house's own lights: what a blackout dims and has to put back. The lobby and victory scenes add stage lights of their own. */
         static FHouseLights MeasureLights(UWorld* World)
         {
             FHouseLights Result;
+            Result.Bulbs = UKismetMaterialLibrary::GetScalarParameterValue(World,
+                LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/Game/House/Materials/MPC_House.MPC_House")), TEXT("Power"));
             for (TActorIterator<AActor> It(World); It; ++It)
             {
                 if (!It->IsNetStartupActor() || (!It->IsA<ALight>() && !It->IsA<ASkyLight>())) { continue; }
@@ -1681,6 +1719,16 @@ namespace
                 }
             }
             return Result;
+        }
+
+        static bool IsLidOn(UWorld* World)
+        {
+            int32 Shown = 0, Hidden = 0;
+            for (TActorIterator<AActor> It(World); It; ++It)
+            {
+                if (It->ActorHasTag(TEXT("HouseLid"))) { ++(It->IsHidden() ? Hidden : Shown); }
+            }
+            return Shown > 0 && Hidden == 0;
         }
 
         static bool KidsGlow(UWorld* World, const float Strength)
@@ -1696,7 +1744,7 @@ namespace
         {
             const FHouseLights Now = MeasureLights(World);
             const AHouseSeeker* Mom = FindMom(World);
-            return Now.Lit == Before.Lit && Now.Total == Before.Total && UHouseChaosEventComponent::Get(World)->GetAppliedDarkness() == 0.f &&
+            return Now.Lit == Before.Lit && Now.Total == Before.Total && Now.Bulbs == 1.f && UHouseChaosEventComponent::Get(World)->GetAppliedDarkness() == 0.f &&
                 (!Mom || !Mom->IsFlashlightOn()) && KidsGlow(World, 0.f);
         }
 
@@ -1802,7 +1850,7 @@ namespace
 
         FString StepName() const
         {
-            const TCHAR* Names[] = { TEXT("Lobby"), TEXT("lobby emote"), TEXT("role handoff to client"), TEXT("role handoff back to host"), TEXT("Glance"), TEXT("Movement"), TEXT("emotes"), TEXT("emote cancel"), TEXT("movement before roll"),
+            const TCHAR* Names[] = { TEXT("Lobby"), TEXT("lobby emote"), TEXT("lobby toot"), TEXT("role handoff to client"), TEXT("role handoff back to host"), TEXT("Glance"), TEXT("Movement"), TEXT("emotes"), TEXT("emote cancel"), TEXT("movement before roll"),
                 TEXT("grounded roll"), TEXT("airborne dodge input"), TEXT("landing roll"),
                 TEXT("ragdoll replication"), TEXT("standing"), TEXT("sabotage"), TEXT("mantle approach"), TEXT("starting mantle"), TEXT("mantle"), TEXT("living room hiding"), TEXT("sneeze"), TEXT("hidden voice"),
                 TEXT("Hunt"), TEXT("Mom emote"), TEXT("projectile miss"), TEXT("wait to recover from stun"), TEXT("exit hiding/throw"),
@@ -1816,6 +1864,7 @@ namespace
                 TEXT("Sugar Rush"), TEXT("Sugar Crash"), TEXT("grabbing a decoy"), TEXT("tucking in a decoy"), TEXT("Mom checking a decoy"), TEXT("standing a decoy up"),
                 TEXT("slippering a decoy"), TEXT("tumbling"), TEXT("picking up a tumbled kid"), TEXT("Bedtime Overdrive"), TEXT("Hunt timeout"), TEXT("victory emote"), TEXT("reset"),
                 TEXT("second round"), TEXT("second Hunt"), TEXT("remote Mom answering the phone"), TEXT("abandoning a blackout"), TEXT("lit lobby") };
+            static_assert(UE_ARRAY_COUNT(Names) == static_cast<int32>(EStep::LitLobby) + 1);
             return Names[static_cast<int32>(Step)];
         }
 
@@ -1947,11 +1996,14 @@ namespace
             return World->LineTraceSingleByChannel(Hit, Feet + FVector(0, 0, 60), Feet - FVector(0, 0, 25), ECC_Pawn) && Hit.ImpactNormal.Z > 0.7f;
         }
 
+        /** The floor of the storey a point is on. */
+        static double StoreyFloor(const FVector& Point) { return Point.Z > SecondFloorZ ? SecondFloorZ : Point.Z < -100.0 ? BasementZ : 0.0; }
+
         /** A kid on the floor can grab a snack off this surface. */
         void CheckSnackReach(UWorld* Server, const ATargetPoint& Point, const AHouseHider& AnyKid) const
         {
             const FVector Snack = Point.GetActorLocation() + FVector(0, 0, 22);
-            const double FloorZ = Snack.Z > SecondFloorZ ? SecondFloorZ : 0.0;
+            const double FloorZ = StoreyFloor(Snack);
             FCollisionQueryParams Query;
             for (TActorIterator<AHouseCharacter> Body(Server); Body; ++Body) { Query.AddIgnoredActor(*Body); }
             int32 Places = 0;
@@ -1993,11 +2045,11 @@ namespace
                     Test->TestTrue(FString::Printf(TEXT("Mom fits at %s (%s)"), *Point->GetActorLabel(), *Feet.ToCompactString()), CanStand(Server, Feet, AnyMom));
                 }
             }
-            Test->TestTrue(TEXT("Every room has mischief markers"), Markers >= 53);
+            Test->TestTrue(TEXT("Every room has mischief markers"), Markers >= 76);
             for (TActorIterator<AHouseAppliance> It(Server); It; ++It)
             {
                 const FVector Point = It->GetInteractPoint();
-                const double FloorZ = Point.Z > SecondFloorZ ? SecondFloorZ : 0.0;
+                const double FloorZ = StoreyFloor(Point);
                 for (const ACharacter* Who : {static_cast<const ACharacter*>(&AnyKid), static_cast<const ACharacter*>(&AnyMom)})
                 {
                     int32 Places = 0;
@@ -2052,6 +2104,7 @@ namespace
         }
 
         static constexpr double SecondFloorZ = 700.0;
+        static constexpr double BasementZ = -640.0;
         static inline const FVector LivingRoomRoute[] = {
             {-267, -520, 0}, {-267, -170, 0}, {-1340, -170, 0}, {-1340, 865, 0},
             {-267, 865, 0}, {-267, -170, 0}, {-267, 865, 0}, {-230, 1585, 0}
@@ -2149,65 +2202,6 @@ namespace
             return false;
         }
 
-        static bool PlaceNearMantle(AHouseHider* Client, AHouseHider* Server, const FString& Label, FVector& ExpectedFloor)
-        {
-            UWorld* World = Server->GetWorld();
-            const FVector Up = FVector::UpVector;
-            const UCapsuleComponent* Capsule = Server->GetCapsuleComponent();
-            const float Height = Capsule->GetScaledCapsuleHalfHeight();
-            const float Radius = Capsule->GetScaledCapsuleRadius();
-            const FCollisionShape Shape = FCollisionShape::MakeCapsule(Radius, Height);
-            const FCollisionQueryParams Query(SCENE_QUERY_STAT(HouseTestMantle), false, Server);
-            const FVector Sides[] = {FVector::ForwardVector, -FVector::ForwardVector, FVector::RightVector, -FVector::RightVector};
-            for (TActorIterator<AActor> Actor(World); Actor; ++Actor)
-            {
-                if (Actor->GetActorLabel() != Label || !Actor->ActorHasTag(TEXT("MantleSurface"))) { continue; }
-                FVector Origin, Extent;
-                Actor->GetActorBounds(true, Origin, Extent);
-                for (const FVector& Side : Sides)
-                {
-                    const FVector Facing = -Side;
-                    const FVector Approach = Origin + Side * (FVector::DotProduct(Side.GetAbs(), Extent) + 67.f);
-                    FHitResult Ground, Wall, Top;
-                    if (!World->LineTraceSingleByChannel(Ground, Approach + Up * 100, Approach - Up * 300, ECC_Visibility, Query) ||
-                        Ground.ImpactNormal.Z < .8)
-                    {
-                        continue;
-                    }
-                    const FVector Feet = Ground.ImpactPoint + Up * 2.5;
-                    if (World->OverlapBlockingTestByProfile(Feet + Up * Height, FQuat::Identity, TEXT("Pawn"), Shape, Query) ||
-                        !World->LineTraceSingleByChannel(Wall, Feet + Up * 35, Feet + Up * 35 + Facing * 135, ECC_Visibility, Query) ||
-                        Wall.GetActor() != *Actor || FMath::Abs(Wall.ImpactNormal.Z) > .28)
-                    {
-                        continue;
-                    }
-                    const FVector Edge = Wall.ImpactPoint + Facing * (Radius + 24);
-                    if (!World->LineTraceSingleByChannel(Top, FVector(Edge.X, Edge.Y, Feet.Z + 170),
-                        FVector(Edge.X, Edge.Y, Feet.Z + 38), ECC_Visibility, Query) ||
-                        Top.GetComponent() != Wall.GetComponent() || Top.ImpactNormal.Z < .8)
-                    {
-                        continue;
-                    }
-                    const FVector Floor = Top.ImpactPoint + Up * 3;
-                    if (World->OverlapBlockingTestByProfile(Floor + Up * Height, FQuat::Identity, TEXT("Pawn"), Shape, Query))
-                    {
-                        continue;
-                    }
-                    PlaceKid(Client, Server, Feet + Up * Height);
-                    const FRotator Rotation = Facing.Rotation();
-                    for (AHouseHider* Hider : {Client, Server})
-                    {
-                        Hider->SetActorRotation(Rotation);
-                        Hider->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
-                        if (AController* Controller = Hider->GetController()) { Controller->SetControlRotation(Rotation); }
-                    }
-                    ExpectedFloor = Floor;
-                    return true;
-                }
-            }
-            return false;
-        }
-
         FAutomationTestBase* Test;
         EStep Step = EStep::Lobby;
         double Started = FPlatformTime::Seconds();
@@ -2243,22 +2237,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHouseListenServerTest, "MomsSlipper.ListenServ
 
 bool FHouseListenServerTest::RunTest(const FString& Parameters)
 {
-    ULevelEditorPlaySettings* Settings = GetMutableDefault<ULevelEditorPlaySettings>();
-    EPlayNetMode PriorMode;
-    bool bPriorOneProcess;
-    int32 PriorPlayers;
-    Settings->GetPlayNetMode(PriorMode);
-    Settings->GetRunUnderOneProcess(bPriorOneProcess);
-    Settings->GetPlayNumberOfClients(PriorPlayers);
-    Settings->SetPlayNetMode(PIE_ListenServer);
-    Settings->SetPlayNumberOfClients(3);
-    Settings->SetRunUnderOneProcess(true);
-
-    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(TEXT("/Game/House/L_House")));
-    ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
-    ADD_LATENT_AUTOMATION_COMMAND(FDriveHouseRound(this));
-    ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
-    ADD_LATENT_AUTOMATION_COMMAND(FRestoreHousePIE(PriorMode, PriorPlayers, bPriorOneProcess));
+    HousePlayTest::Play(MakeShared<FDriveHouseRound>(this));
     return true;
 }
 
@@ -2277,9 +2256,7 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     ON_SCOPE_EXIT
     {
-        World->EndPlay(EEndPlayReason::RemovedFromWorld);
-        World->DestroyWorld(false);
-        GEngine->DestroyWorldContext(World);
+        HouseTestWorld::Destroy(*World);
     };
 
     AHouseGameState* State = World->SpawnActor<AHouseGameState>();
@@ -2562,7 +2539,18 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Mom is briefly immune to stink after recovering"), Mom->IsStinkImmune(StinkClock->GetServerWorldTimeSeconds()));
     TestFalse(TEXT("Stink during the immunity window is ignored"), Mom->ReactToStink());
 
+    // A kid who hugs the lock keeps nobody out, and a wall does.
     Mom->GetCharacterMovement()->StopMovementImmediately();
+    Mom->SetActorLocationAndRotation({330, 0, MomFloorZ()}, FRotator(0, 180, 0), false, nullptr, ETeleportType::TeleportPhysics);
+    TestTrue(TEXT("Mom reaches the playpen from here"), AHouseCage::FindReachable(*Mom) == Cage);
+    const FVector HelperPlace = Helper->GetActorLocation();
+    Helper->SetActorLocation({205, 0, KidFloorZ()}, false, nullptr, ETeleportType::TeleportPhysics);
+    TestTrue(TEXT("and past a kid who hugs the lock"), AHouseCage::FindReachable(*Mom) == Cage);
+    Helper->SetActorLocation(HelperPlace, false, nullptr, ETeleportType::TeleportPhysics);
+    Floor->SetWorldLocation({225, 0, 100});
+    TestFalse(TEXT("but not through a wall"), AHouseCage::FindReachable(*Mom) == Cage);
+    Floor->SetWorldLocation({0, 0, -20});
+
     Mom->SetActorLocationAndRotation({235, -60, MomFloorZ()}, FRotator(0, 180, 0), false, nullptr, ETeleportType::TeleportPhysics);
     EvaluateCarry(1.f / 60.f);
     Mom->HandleCarryInteraction();
@@ -2656,6 +2644,7 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     const FString Intersection = CheckSetDown();
     TestTrue(FString::Printf(TEXT("Back-side seat clears the playpen pieces at 60 Hz (%s)"), *Intersection), Intersection.IsEmpty());
     TestFalse(TEXT("The captive cannot solve the lock"), Cage->StartPuzzle(*Kid));
+    Helper->SetPlayerState(World->SpawnActor<AHousePlayerState>());
     if (!TestTrue(TEXT("The outside baby can start the puzzle"), Cage->StartPuzzle(*Helper)))
     {
         return false;
@@ -2700,13 +2689,13 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
     Helper->SetActorLocation({ 1200, 0, 51 }, false, nullptr, ETeleportType::TeleportPhysics);
     Advance(1);
     TestTrue(TEXT("Moving outside grace range cancels lock cleanly to Idle"),
-        Cage->GetLockData().State == EPlaypenLockState::Idle && Cage->GetLockData().ActiveRescuer == nullptr);
+        Cage->GetLockData().State == EPlaypenLockState::Idle && Cage->GetLockData().ActiveRescuerPlayerState == nullptr);
 
     Helper->SetActorLocation({285, 65, KidFloorZ()}, false, nullptr, ETeleportType::TeleportPhysics);
     TestTrue(TEXT("Another baby can immediately re-start after cancel"), Cage->StartPuzzle(*Helper));
     Cage->CancelPuzzle(Helper);
     TestTrue(TEXT("Explicit cancel resets lock to Idle"),
-        Cage->GetLockData().State == EPlaypenLockState::Idle && Cage->GetLockData().ActiveRescuer == nullptr);
+        Cage->GetLockData().State == EPlaypenLockState::Idle && Cage->GetLockData().ActiveRescuerPlayerState == nullptr);
 
     TestTrue(TEXT("Re-starting after cancel succeeds"), Cage->StartPuzzle(*Helper));
     Cage->ForceSequenceForTest({ 2, 2, 1 });
@@ -2774,10 +2763,21 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
             TestTrue(TEXT("Second baby deposits into playpen"), Cage->Deposit(*Mom));
             TestEqual(TEXT("Playpen reports 2 detained babies"), Cage->GetPrisonerCount(), 2);
             Advance(24);
+            AHouseHider* Kid3 = World->SpawnActor<AHouseHider>(BabyClass, FVector(285, 150, KidFloorZ()), FRotator::ZeroRotator);
+            Kid3->DispatchBeginPlay();
+            Kid3->SetPlayerState(World->SpawnActor<AHousePlayerState>());
+            TestTrue(TEXT("Two kids reach for the lock, and only the first one gets it"), Cage->StartPuzzle(*Kid3) && !Cage->StartPuzzle(*Helper));
+            TestFalse(TEXT("The other cannot play along"), Cage->SubmitNote(*Helper, Cage->GetLockData().Sequence[0]));
+            TestTrue(TEXT("A bonk takes their hand off the lock"), Kid3->KnockDown() && Cage->GetLockData().State == EPlaypenLockState::Idle);
+            Kid3->RecoverFromBonk();
             TestTrue(TEXT("Helper starts 2-prisoner puzzle"), Cage->StartPuzzle(*Helper));
             TestEqual(TEXT("2+ detained babies scale sequence length to 4 notes"), Cage->GetLockData().Sequence.Num(), 4);
             const TArray<uint8> Seq4 = Cage->GetLockData().Sequence;
-            Advance(28);
+            Kid3->SetActorLocation({215, 29, KidFloorZ()}, false, nullptr, ETeleportType::TeleportPhysics);
+            Advance(1);
+            TestTrue(TEXT("A friend stepping in between does not take the rescuer's hand off the lock"), Cage->GetLockData().Sequence == Seq4);
+            Kid3->SetActorLocation({285, 150, KidFloorZ()}, false, nullptr, ETeleportType::TeleportPhysics);
+            Advance(27);
             for (uint8 Note : Seq4)
             {
                 Cage->SubmitNote(*Helper, Note);
@@ -2785,6 +2785,30 @@ bool FHousePlaypenTest::RunTest(const FString& Parameters)
             TestTrue(TEXT("Solving unlocks and frees ALL detained babies cleanly outside"),
                 Kid->Detention == EHouseDetention::Free && Kid2->Detention == EHouseDetention::Free &&
                 Kid->GetActorLocation().X > 155 && Kid2->GetActorLocation().X > 155);
+
+            // Three kids in a row stand in the way of all seven seats.
+            const FTransform& Pen = Cage->GetActorTransform();
+            double Along = 78.0;
+            for (AHouseHider* Body : {Kid, Kid2, Helper})
+            {
+                Body->Detention = EHouseDetention::Caged;
+                Body->SetActorLocation(Pen.TransformPosition({Along, 0, 0}) + FVector(0, 0, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+                Along -= 78.0;
+            }
+            Kid3->SetActorLocation({850, 0, KidFloorZ()}, false, nullptr, ETeleportType::TeleportPhysics);
+            Mom->SetActorLocationAndRotation({730, 0, MomFloorZ()}, FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics);
+            if (TestTrue(TEXT("A fourth baby can be downed"), Kid3->KnockDown()))
+            {
+                Mom->HandleCarryInteraction();
+                Mom->SetActorLocationAndRotation({235, -60, MomFloorZ()}, FRotator(0, 180, 0), false, nullptr, ETeleportType::TeleportPhysics);
+                for (const FVector& Seat : {FVector(100, 64, 0), FVector(100, -64, 0), FVector(-100, 64, 0), FVector(-100, -64, 0), FVector(0, 64, 0), FVector(0, -64, 0), FVector(-50, 0, 0)})
+                {
+                    TestFalse(TEXT("No seat has room for another"), Kid3->EnterCage(Pen.TransformPosition(Seat), Pen));
+                }
+                TestTrue(TEXT("Mom puts the fourth one in all the same"), Cage->Deposit(*Mom) && Cage->GetPrisonerCount() == 4 && !Mom->CarriedKid);
+                const FVector Seat = Pen.InverseTransformPosition(Kid3->GetActorLocation());
+                TestTrue(TEXT("inside the rails"), FMath::Abs(Seat.X) <= 101 && FMath::Abs(Seat.Y) <= 65);
+            }
         }
     }
     return true;
@@ -2805,9 +2829,7 @@ bool FHouseBugFixRegressionTest::RunTest(const FString& Parameters)
     GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     ON_SCOPE_EXIT
     {
-        World->EndPlay(EEndPlayReason::RemovedFromWorld);
-        World->DestroyWorld(false);
-        GEngine->DestroyWorldContext(World);
+        HouseTestWorld::Destroy(*World);
     };
 
     AHouseGameState* State = World->SpawnActor<AHouseGameState>();
@@ -2841,6 +2863,7 @@ bool FHouseBugFixRegressionTest::RunTest(const FString& Parameters)
         AddError(TEXT("Could not spawn bug-fix regression actors"));
         return false;
     }
+    Helper->SetPlayerState(World->SpawnActor<AHousePlayerState>());
     World->SetBegunPlay(true);
     Kid->DispatchBeginPlay();
     Helper->DispatchBeginPlay();
@@ -2871,8 +2894,13 @@ bool FHouseBugFixRegressionTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Lock prompt resets when all prisoners leave"),
         Cage->PuzzlePrompt(*Helper, State->GetServerWorldTimeSeconds()), FString(TEXT("E  Pick Lullaby Lock")));
 
+    Mom->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+    Mom->Crouch();
+    Mom->GetCharacterMovement()->Crouch();
+    TestTrue(TEXT("Mom is creeping"), Mom->bIsCrouched);
     Mom->Stun();
     TestTrue(TEXT("Mom passed out on stun"), Mom->bPassedOut);
+    TestFalse(TEXT("from her full height"), Mom->bIsCrouched);
     TestEqual(TEXT("Mom movement disabled while passed out"), Mom->GetCharacterMovement()->MovementMode.GetValue(), MOVE_None);
     const double FirstStunUntil = Mom->StunnedUntil;
     World->Tick(LEVELTICK_All, 0.2f);
@@ -2882,6 +2910,7 @@ bool FHouseBugFixRegressionTest::RunTest(const FString& Parameters)
     Mom->OnRep_PassedOut();
     TestTrue(TEXT("OnRep_PassedOut restores movement mode out of MOVE_None"),
         Mom->GetCharacterMovement()->MovementMode != MOVE_None);
+    TestEqual(TEXT("Awake again she stands on the floor, not in it"), Mom->GetMesh()->GetRelativeLocation(), MomClass->GetDefaultObject<AHouseSeeker>()->GetMesh()->GetRelativeLocation());
 
     Helper->SetActorLocationAndRotation(FVector(880, 500, KidFloorZ()), FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics);
     UCharacterMovementComponent* HelperMove = Helper->GetCharacterMovement();
@@ -2889,11 +2918,7 @@ bool FHouseBugFixRegressionTest::RunTest(const FString& Parameters)
     Helper->Crouch();
     HelperMove->Crouch();
     TestTrue(TEXT("Helper is crouched before mantle check"), Helper->bIsCrouched);
-    if (UFunction* TryMantle = Helper->FindFunction(TEXT("ServerTryMantle")))
-    {
-        Helper->ProcessEvent(TryMantle, nullptr);
-    }
-    TestTrue(TEXT("Mantle is rejected while crouched"), HelperMove->MovementMode != MOVE_Flying);
+    TestTrue(TEXT("Mantle is rejected while crouched"), !Helper->TryMantle() && HelperMove->MovementMode != MOVE_Flying);
     const FVector FaintOrigin(-500, -500, Helper->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 3.0);
     Helper->SetActorLocation(FaintOrigin, false, nullptr, ETeleportType::TeleportPhysics);
     Helper->GetMesh()->RefreshBoneTransforms();
@@ -2958,9 +2983,7 @@ bool FHouseHidingTest::RunTest(const FString& Parameters)
     GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     ON_SCOPE_EXIT
     {
-        World->EndPlay(EEndPlayReason::RemovedFromWorld);
-        World->DestroyWorld(false);
-        GEngine->DestroyWorldContext(World);
+        HouseTestWorld::Destroy(*World);
     };
 
     AHouseGameState* State = World->SpawnActor<AHouseGameState>();
@@ -3077,7 +3100,64 @@ bool FHouseHidingTest::RunTest(const FString& Parameters)
 
     Kid2->RecoverFromBonk();
     Kid2->SetActorLocation(FVector(-125, 0, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    AHouseSpot* Nearer = World->SpawnActor<AHouseSpot>(FVector(-125, 70, 72), FRotator(0, 90, 0));
+    Nearer->DispatchBeginPlay();
+    Mom->SetActorLocation(FVector(-125, -40, MomFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+    TestTrue(TEXT("On the server another spot is nearer to both"), Kid2->FindNearbySpot() == Nearer && Mom->FindNearbySpot() == Nearer);
+    Mom->HandleCheckSpotRequest(Spot);
+    TestTrue(TEXT("Mom checks the spot she asked for, not the nearest one"), Spot->GetRepState().CheckingSeeker == Mom);
+    Spot->HandleSlipperImpact(Spot->GetActorLocation());
+    Advance(40);
+    Kid2->SetVoiceTransmitting(true);
     Kid2->HandleHideInteractRequest(Spot);
+    TestTrue(TEXT("A kid hides in the spot they asked for, not the nearest one"), Kid2->HideSpot == Spot);
+    Nearer->Destroy();
+    Advance(8);
+    TestTrue(TEXT("A kid already talking when they climb in shakes the door"), Spot->GetRepState().bOccupantTalking);
+    Kid2->SetVoiceTransmitting(false);
+    TestFalse(TEXT("The door calms down when they let go of the key"), Spot->GetRepState().bOccupantTalking);
+    const auto DoorComesToRest = [&]
+    {
+        for (int32 Frame = 0; Frame < 40 && Spot->SpotAnimator->IsComponentTickEnabled(); ++Frame)
+        {
+            Advance(1, 0.2f);
+        }
+        return !Spot->SpotAnimator->IsComponentTickEnabled();
+    };
+    TestTrue(TEXT("The door comes to rest behind them, even at five frames a second"), DoorComesToRest());
+
+    Kid2->JailbreakGraceEndsAt = World->GetTimeSeconds() + 2.0;
+    Mom->HandleCheckSpotRequest(Spot);
+    TestTrue(TEXT("Mom opens the door on a kid who was freed a moment ago"), Spot->IsDoorVisuallyOpen());
+    Advance(9);
+    TestTrue(TEXT("She cannot take them"), Spot->GetOccupant() == Kid2 && Kid2->HideSpot == Spot && !Spot->IsDoorVisuallyOpen());
+    TestTrue(TEXT("and the door falls shut again"), DoorComesToRest());
+
+    AActor* Crate = World->SpawnActor<AActor>();
+    UBoxComponent* CrateBox = NewObject<UBoxComponent>(Crate);
+    Crate->SetRootComponent(CrateBox);
+    CrateBox->SetRelativeLocation({-180, 0, 62});
+    CrateBox->InitBoxExtent({110, 110, 60});
+    CrateBox->SetCollisionProfileName(TEXT("PhysicsActor"));
+    CrateBox->RegisterComponent();
+    Kid2->HandleHideInteractRequest(Spot);
+    Advance(20);
+    TestTrue(TEXT("A kid gets out although something big was shoved in front of the door"), !Kid2->HideSpot && !Spot->GetOccupant() && Kid2->GetCharacterMovement()->MovementMode == MOVE_Walking);
+    TestFalse(TEXT("and stands beside it, not in it"), CrateBox->OverlapComponent(Kid2->GetActorLocation(), FQuat::Identity, Kid2->GetCapsuleComponent()->GetCollisionShape()));
+    Crate->Destroy();
+    Kid2->SetActorLocation(FVector(-125, 0, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+
+    // A guest who presses E twice in a row climbs in before their own screen shows them as a toy.
+    AHouseProp* Toy = World->SpawnActor<AHouseProp>(FVector(-260, -160, 20), FRotator::ZeroRotator);
+    Toy->Mesh->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube")));
+    Toy->SetActorScale3D(FVector(0.4));
+    Toy->DispatchBeginPlay();
+    State->MatchMode = EHouseMatchMode::ToyPropHunt;
+    TestTrue(TEXT("A kid turns into a toy"), Kid2->GetDisguise()->Become(Toy) && Kid2->GetDisguise()->IsDisguised());
+    Kid2->HandleHideInteractRequest(Spot);
+    TestTrue(TEXT("and hides without taking it along"), Kid2->HideSpot == Spot && !Kid2->GetDisguise()->IsDisguised());
+    State->MatchMode = EHouseMatchMode::Classic;
+    Toy->Destroy();
     Advance(8);
     TestTrue(TEXT("Second kid re-entered spot before disconnect test"),
         Spot->GetOccupant() == Kid2 && Spot->GetSpotState() == EHidingSpotState::Occupied);
@@ -3106,9 +3186,7 @@ bool FHouseRoundEndTest::RunTest(const FString& Parameters)
     ON_SCOPE_EXIT
     {
         UGameplayStatics::SetGlobalTimeDilation(World, 1.0f);
-        World->EndPlay(EEndPlayReason::RemovedFromWorld);
-        World->DestroyWorld(false);
-        GEngine->DestroyWorldContext(World);
+        HouseTestWorld::Destroy(*World);
     };
 
     AHouseGameState* State = World->SpawnActor<AHouseGameState>();
@@ -3181,7 +3259,7 @@ bool FHouseRoundEndTest::RunTest(const FString& Parameters)
     State->Round.Phase = EHousePhase::Hunt;
     Mode->Finish(TEXT("KIDS WIN! Fast round fallback check."), false);
     TestFalse(TEXT("Fast round kids win sets bMomWon=false"), State->Round.bMomWon);
-    TestEqual(TEXT("Fast round kids win sets TIME'S UP banner"), State->Round.ClimaxBanner, FString(TEXT("TIME'S UP!")));
+    TestEqual(TEXT("Fast round kids win sets FREEDOM banner"), State->Round.ClimaxBanner, FString(TEXT("FREEDOM!")));
     TestEqual(TEXT("Fast round generates 2 fallback awards"), State->Round.Awards.Num(), 2);
     TestEqual(TEXT("RosterSummary includes all 3 players"), State->Round.RosterSummary.Num(), 3);
     TestTrue(TEXT("Beat 1 sets slow-mo time dilation"), UGameplayStatics::GetGlobalTimeDilation(World) < 0.5f);
@@ -3219,12 +3297,13 @@ bool FHouseRoundEndTest::RunTest(const FString& Parameters)
     }
 
     Mode->RequestToggleAutoReturn(Host);
-    TestTrue(TEXT("Host can pause auto-return"), State->Round.bAutoReturnPaused && State->Round.EndsAt == 0.0);
+    TestTrue(TEXT("Host can pause auto-return"), State->Round.bAutoReturnPaused && State->Round.PhaseEndServerTime == 0.0);
     Mode->RequestToggleAutoReturn(Host);
-    TestTrue(TEXT("Host can resume auto-return"), !State->Round.bAutoReturnPaused && State->Round.EndsAt > 0.0);
+    TestTrue(TEXT("Host can resume auto-return"), !State->Round.bAutoReturnPaused && State->Round.PhaseEndServerTime > 0.0);
 
     Mode->RequestToggleAutoRotateMom(Host);
     TestTrue(TEXT("Host can toggle Mom auto-rotation"), State->Round.bAutoRotateMom);
+    State->Intro = EHouseIntro::Off;
     Mode->RequestPlayAgain(Host);
     TestEqual(TEXT("Play Again enters Glance phase"), State->Round.Phase, EHousePhase::Glance);
     TestEqual(TEXT("Play Again restores time dilation to 1.0"), UGameplayStatics::GetGlobalTimeDilation(World), 1.0f);
@@ -3232,14 +3311,42 @@ bool FHouseRoundEndTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Play Again resets round stats cleanly"),
         HostPS->SlipperBonks == 0 && HostPS->FirstBonkSeconds < 0.f && Kid1PS->KidsRescued == 0 && Kid2PS->PropsYeeted == 0);
 
-    Mode->RequestReturnToLobby(Host);
-    TestEqual(TEXT("RequestReturnToLobby is ignored outside Results phase"), State->Round.Phase, EHousePhase::Glance);
+    Mode->RequestReturnToLobby(Kid1Ctrl);
+    TestEqual(TEXT("Only the host can call everybody back to the lobby"), State->Round.Phase, EHousePhase::Glance);
 
+    const AController* RotatedMom = Mode->SeekerPlayer.Get();
     State->Round.Phase = EHousePhase::Hunt;
     Mode->Finish(TEXT("MOM WINS!"), true);
     Mode->RequestReturnToLobby(Host);
     TestEqual(TEXT("Host can return from Results directly to Lobby"), State->Round.Phase, EHousePhase::Lobby);
+    TestTrue(TEXT("ROTATE MOM also applies on the way back to the lobby"), Mode->SeekerPlayer.Get() != RotatedMom);
     TestEqual(TEXT("Return from Results restores time dilation to 1.0"), UGameplayStatics::GetGlobalTimeDilation(World), 1.0f);
+
+    // A kid on either side of the only start keeps nobody out of the round.
+    UClass* BabyClass = LoadClass<AHouseHider>(nullptr, TEXT("/Game/House/Blueprints/BP_Hider.BP_Hider_C"));
+    Mode->HiderClass = BabyClass;
+    Mode->SeekerClass = LoadClass<AHouseSeeker>(nullptr, TEXT("/Game/House/Blueprints/BP_Seeker.BP_Seeker_C"));
+    const auto AddStart = [World](const TCHAR* Tag, const FVector& Place)
+    {
+        APlayerStart* Start = World->SpawnActor<APlayerStart>(Place, FRotator::ZeroRotator);
+        Start->PlayerStartTag = Tag;
+        return Start;
+    };
+    APlayerStart* FrontDoor = AddStart(TEXT("Mom"), {0, 0, MomFloorZ()});
+    AddStart(TEXT("Kid"), {900, 0, KidFloorZ()});
+    for (const double Side : {-90.0, 90.0})
+    {
+        World->SpawnActor<AHouseHider>(BabyClass, FVector(0, Side, KidFloorZ()), FRotator::ZeroRotator, CtrlParams);
+    }
+    AController* LateMom = Mode->SeekerPlayer.Get();
+    // The engine only minds who stands where once the world is up.
+    World->bActorsInitialized = true;
+    Mode->RestartPlayerAtPlayerStart(LateMom, FrontDoor);
+    TestNull(TEXT("There is no room for Mom in front of the door"), LateMom->GetPawn());
+    Mode->SpawnRole(EHouseRole::Seeker, TEXT("Mom"));
+    TestNotNull(TEXT("Mom comes in all the same"), LateMom->GetPawn<AHouseSeeker>());
+    Mode->SpawnRole(EHouseRole::Hider, TEXT("Kid"));
+    TestTrue(TEXT("Two kids come in by the same start"), !State->PlayerArray.ContainsByPredicate([](const APlayerState* Each) { return !Each->GetPawn(); }));
 
     const TSharedRef<SHouseRoundEndWidget> Widget = SNew(SHouseRoundEndWidget);
     Widget->Show();
@@ -3266,9 +3373,7 @@ bool FHouseSlipperTest::RunTest(const FString& Parameters)
     GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     ON_SCOPE_EXIT
     {
-        World->EndPlay(EEndPlayReason::RemovedFromWorld);
-        World->DestroyWorld(false);
-        GEngine->DestroyWorldContext(World);
+        HouseTestWorld::Destroy(*World);
     };
 
     AHouseGameState* State = World->SpawnActor<AHouseGameState>();
@@ -3363,6 +3468,15 @@ bool FHouseSlipperTest::RunTest(const FString& Parameters)
     const FVector DirectSpawn = Mom->GetActorLocation() + FVector(65.f, 0.f, 15.f);
     const FVector DirectDir = (Kid1->GetActorLocation() - DirectSpawn).GetSafeNormal();
     Mom->Slipper->Throw(DirectDir, 0.f, &DirectSpawn);
+    {
+        // Walking up a ramp can put her feet on it the moment it leaves, and it must not carry her along.
+        const FVector InTheAir = Mom->Slipper->GetActorLocation();
+        Mom->Slipper->SetActorLocation(Mom->GetActorLocation() - FVector(0, 0, Mom->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 17.0));
+        FFindFloorResult Under;
+        Mom->GetCharacterMovement()->FindFloor(Mom->GetActorLocation(), Under, false);
+        TestTrue(TEXT("Mom never stands on her flying slipper"), Under.HitResult.GetActor() != Mom->Slipper);
+        Mom->Slipper->SetActorLocation(InTheAir);
+    }
     Advance(15);
     TestTrue(FString::Printf(TEXT("Direct throw knocks standing kid down (Detention=%d SlipperLoc=%s InFlight=%d)"),
         static_cast<int32>(Kid1->Detention), *Mom->Slipper->GetActorLocation().ToCompactString(), Mom->Slipper->bInFlight ? 1 : 0),
@@ -3488,9 +3602,7 @@ bool FHouseMovementTest::RunTest(const FString&)
     GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     ON_SCOPE_EXIT
     {
-        World->EndPlay(EEndPlayReason::RemovedFromWorld);
-        World->DestroyWorld(false);
-        GEngine->DestroyWorldContext(World);
+        HouseTestWorld::Destroy(*World);
     };
 
     AHouseGameState* State = World->SpawnActor<AHouseGameState>();
@@ -3600,6 +3712,15 @@ bool FHouseMovementTest::RunTest(const FString&)
     Kid->StopCrouch();
     Advance(20);
     TestFalse(TEXT("Kid uncrouches cleanly when unobstructed"), Kid->bIsCrouched);
+    Kid->SetActorLocation(FVector(0, 0, KidFloorZ() + 60.0), false, nullptr, ETeleportType::TeleportPhysics);
+    Move->SetMovementMode(MOVE_Falling);
+    Kid->StartCrouch();
+    Advance(1);
+    TestFalse(TEXT("Nobody crouches in mid-air"), Kid->bIsCrouched);
+    Advance(30);
+    TestTrue(TEXT("With the key still down they crouch once they land"), Kid->bIsCrouched);
+    Kid->StopCrouch();
+    Advance(20);
 
     const double NowGrounded = World->GetTimeSeconds();
     Kid->LastGroundedTime = NowGrounded;
@@ -3624,7 +3745,7 @@ bool FHouseMovementTest::RunTest(const FString&)
     Advance(3);
     FHouseMantlePlan LowPlan;
     TestTrue(TEXT("Finds LowVault on 44 cm ledge"), Kid->FindMantle(LowPlan) && LowPlan.Tier == EHouseMantleTier::LowVault && !LowPlan.bEndCrouched);
-    Kid->ServerTryMantle();
+    Kid->TryMantle();
     TestEqual(TEXT("LowVault enters MOVE_Flying"), Move->MovementMode.GetValue(), MOVE_Flying);
     Advance(20);
     TestTrue(TEXT("LowVault completes onto 44 cm ledge"), !Kid->bMantling && Kid->GetActorLocation().Z > 44.f + 90.f);
@@ -3635,7 +3756,7 @@ bool FHouseMovementTest::RunTest(const FString&)
     Advance(1);
     FHouseMantlePlan HighPlan;
     TestTrue(TEXT("Finds HighMantle from mid-air onto 108 cm ledge"), Kid->FindMantle(HighPlan) && HighPlan.Tier == EHouseMantleTier::HighMantle);
-    Kid->ServerTryMantle();
+    Kid->TryMantle();
     TestEqual(TEXT("HighMantle enters MOVE_Flying"), Move->MovementMode.GetValue(), MOVE_Flying);
     Advance(28);
     TestTrue(TEXT("HighMantle lands cleanly on 108 cm ledge"), !Kid->bMantling && Kid->GetActorLocation().Z > 108.f + 90.f);
@@ -3646,7 +3767,7 @@ bool FHouseMovementTest::RunTest(const FString&)
     Advance(3);
     FHouseMantlePlan CrouchPlan;
     TestTrue(TEXT("Low-ceiling ledge falls back to crouched landing"), Kid->FindMantle(CrouchPlan) && CrouchPlan.bEndCrouched);
-    Kid->ServerTryMantle();
+    Kid->TryMantle();
     Advance(22);
     TestTrue(TEXT("Kid auto-crouches when mantling under low clearance"), Kid->bIsCrouched);
     Kid->StopCrouch();
@@ -3683,7 +3804,6 @@ bool FHouseMovementTest::RunTest(const FString&)
         Kid->GetActorLocation().X > 660.f && Kid->GetActorLocation().X < 885.f && !Kid->bDodgeRolling);
 
     Kid->DodgeRollUntil = 0.0;
-    Kid->LocalDodgeRollUntil = 0.0;
     Kid->SetActorLocation(FVector(540, -450, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
     Move->SetMovementMode(MOVE_Walking);
     Advance(3);
@@ -3695,15 +3815,44 @@ bool FHouseMovementTest::RunTest(const FString&)
     Advance(5);
     TestFalse(TEXT("Kid stands up after moving out from under low table"), Kid->bIsCrouched);
 
+    // When a packet is lost, a guest hears of the bonk before the end of the roll it cut short.
+    Kid->DodgeRollUntil = 0.0;
+    TestTrue(TEXT("Rolls once more"), Kid->StartDodgeRoll(&RollDir) && Kid->bIsCrouched);
+    Kid->Detention = EHouseDetention::Downed;
+    Kid->EndDodgeRoll(true);
+    TestFalse(TEXT("Bonked in mid-roll, nobody gets up crouching"), Move->bWantsToCrouch);
+    Kid->Detention = EHouseDetention::Free;
+    Advance(5);
+
+    State->MatchMode = EHouseMatchMode::ToyPropHunt;
+    TestTrue(TEXT("Free kid can dress up as a toy"), Kid->GetDisguise()->CanDisguise());
     const FVector CageFloor = Cage->GetActorLocation();
     Kid->Detention = EHouseDetention::Caged;
-    Kid->OnRep_Detention();
+    Kid->ApplyDetention();
     Kid->SetActorLocation(CageFloor + FVector(0, 0, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
     Advance(2);
     FHouseMantlePlan CagePlan;
     TestFalse(TEXT("Caged kid cannot jump"), Kid->CanJump());
     TestFalse(TEXT("Caged kid cannot mantle over playpen rails"), Kid->FindMantle(CagePlan));
     TestFalse(TEXT("Caged kid cannot dodge roll out of playpen"), Kid->StartDodgeRoll(&RollDir));
+    TestFalse(TEXT("Caged kid cannot dress up as a toy"), Kid->GetDisguise()->CanDisguise());
+    Kid->StartCrouch();
+    double Furthest = 0.0;
+    int32 Escapes = 0;
+    for (int32 Direction = 0; Direction < 16; ++Direction)
+    {
+        Kid->SetActorLocation(CageFloor + FVector(0, 0, KidFloorZ()), false, nullptr, ETeleportType::TeleportPhysics);
+        for (int32 Frame = 0; Frame < 60; ++Frame)
+        {
+            Kid->AddMovementInput(FRotator(0, Direction * 22.5, 0).Vector());
+            Advance(1);
+        }
+        const FVector Place = Cage->GetActorTransform().InverseTransformPosition(Kid->GetActorLocation());
+        Furthest = FMath::Max(Furthest, Place.Size2D());
+        Escapes += FMath::Abs(Place.X) > 155.0 || FMath::Abs(Place.Y) > 116.0 ? 1 : 0;
+    }
+    TestTrue(TEXT("Caged kid can creep about"), Kid->bIsCrouched && Furthest > 60.0);
+    TestEqual(TEXT("but not out between the bars"), Escapes, 0);
 
     return true;
 }

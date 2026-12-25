@@ -3,17 +3,21 @@
 #include "GameFramework/PlayerController.h"
 #include "HouseCage.h"
 #include "HouseChaosEvents.h"
+#include "HouseCookieHeist.h"
+#include "HouseDisguise.h"
+#include "HouseFixture.h"
 #include "HouseGameState.h"
 #include "HouseHUD.h"
 #include "HouseHider.h"
+#include "HouseHudOverlay.h"
 #include "HouseKeycapWidget.h"
 #include "HouseMischief.h"
+#include "HouseNannyMonitor.h"
 #include "HouseProp.h"
 #include "HouseSeeker.h"
 #include "HouseSlipper.h"
 #include "HouseSpot.h"
-#include "InputCoreTypes.h"
-#include "Styling/CoreStyle.h"
+#include "HouseTummy.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSpacer.h"
@@ -23,826 +27,467 @@
 
 namespace
 {
-    const FLinearColor HudGlassInk(0.03f, 0.035f, 0.055f, 0.88f);
-    const FLinearColor HudGlassBorder(0.48f, 0.42f, 0.30f, 0.55f);
-    const FLinearColor HudCream(0.97f, 0.94f, 0.86f);
-    const FLinearColor HudGold(1.0f, 0.80f, 0.28f);
-    const FLinearColor HudRose(1.0f, 0.34f, 0.40f);
-    const FLinearColor HudMint(0.42f, 0.86f, 0.72f);
-    const FLinearColor HudMuted(0.65f, 0.67f, 0.72f);
+    constexpr float StripBottom = 18.f;
+    /** The middle of a prompt that belongs to nothing in the house, from the bottom of the safe frame. */
+    constexpr float PromptBottom = 96.f;
+    constexpr float LookEvery = 0.08f;
+
+    TAttribute<FText> Fixed(const TCHAR* Words) { return FText::FromString(Words); }
 }
 
 void SHouseControlsHudWidget::Construct(const FArguments& InArgs)
 {
+    using namespace HouseHud;
     OwnerHUD = InArgs._OwnerHUD;
     SetVisibility(EVisibility::HitTestInvisible);
-
+    StripBrush.OutlineSettings.Color = FSlateColor(HouseHud::Line);
+    StripBrush.OutlineSettings.Width = 1.f;
+    const TSharedRef<SHorizontalBox> Row = SNew(SHorizontalBox)
+        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 14, 0)
+        [
+            SAssignNew(CapturedPill, SHouseCapturedPill)
+            .Visibility_Lambda([this] { return bCarried ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+        ];
+    const auto Add = [this, &Row](const EAbility Which, const EHouseAction Action, const TAttribute<FText>& Words)
+    {
+        Abilities[static_cast<int32>(Which)].Action = Action;
+        Row->AddSlot().AutoWidth().VAlign(VAlign_Center)[BuildTile(Which, Words)];
+    };
+    Add(EAbility::Cry, EHouseAction::Cry, TAttribute<FText>::CreateLambda([this] { return CryWord; }));
+    Add(EAbility::Slipper, EHouseAction::Throw, Fixed(TEXT("Slipper")));
+    Add(EAbility::Interact, EHouseAction::Interact, TAttribute<FText>::CreateLambda([this] { return InteractWord; }));
+    Add(EAbility::Cam, EHouseAction::NannyCam, TAttribute<FText>::CreateLambda([this] { return CamWord; }));
+    Add(EAbility::Monitor, EHouseAction::Monitor, Fixed(TEXT("Monitor")));
+    Add(EAbility::Jump, EHouseAction::Jump, Fixed(TEXT("Jump")));
+    Add(EAbility::Crouch, EHouseAction::Crouch, Fixed(TEXT("Crouch")));
+    Add(EAbility::Roll, EHouseAction::Roll, Fixed(TEXT("Roll")));
+    Add(EAbility::Faint, EHouseAction::Faint, TAttribute<FText>::CreateLambda([this] { return FaintWord; }));
+    Add(EAbility::Yeet, EHouseAction::Yeet, Fixed(TEXT("Yeet")));
+    Add(EAbility::Lego, EHouseAction::Lego, Fixed(TEXT("Lego")));
+    Add(EAbility::Fart, EHouseAction::Fart, Fixed(TEXT("Fart")));
+    Add(EAbility::Voice, EHouseAction::Talk, Fixed(TEXT("Voice")));
     ChildSlot
     [
         SNew(SOverlay)
-        .Visibility_Lambda([this] { return Snap.bVisible ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+        + SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top)[BuildPrompt()]
+        + SOverlay::Slot()
+        [
+            SNew(SHouseSafeZoneContainer)
+            [
+                SNew(SBox).HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(FMargin(0.f, 0.f, 0.f, StripBottom))
+                [
+                    SNew(SOverlay)
+                    + SOverlay::Slot()
+                    [SAssignNew(Strip, SBorder).BorderImage(&StripBrush).BorderBackgroundColor(Ink.CopyWithNewOpacity(PanelOpacity))]
+                    + SOverlay::Slot().Padding(FMargin(14.f, 5.f, 2.f, 5.f))[Row]
+                ]
+            ]
+        ]
+    ];
+    PromptBox->SetVisibility(EVisibility::Collapsed);
+    Strip->SetVisibility(EVisibility::Collapsed);
+}
 
-        + SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(FMargin(0.f, 0.f, 0.f, 128.f))
-        [BuildPromptZone()]
-
-        + SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(FMargin(0.f, 0.f, 0.f, 18.f))
-        [BuildDockZone()]
+TSharedRef<SWidget> SHouseControlsHudWidget::BuildPrompt()
+{
+    using namespace HouseHud;
+    PillBrush.OutlineSettings.Color = FSlateColor(HouseHud::Line);
+    PillBrush.OutlineSettings.Width = 1.f;
+    return SAssignNew(PromptBox, SBorder).BorderImage(&PillBrush).BorderBackgroundColor(Ink.CopyWithNewOpacity(0.78f)).Padding(FMargin(7.f, 4.f, 11.f, 4.f))
+    [
+        SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight()
+        [
+            SNew(SHorizontalBox)
+            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 7, 0)
+            [
+                SNew(SKeycapBadge).Compact(true)
+                .Action_Lambda([this] { return Shown.Action; })
+                .Style_Lambda([this] { return Shown.bUrgent ? EHouseKeycapStyle::Danger : EHouseKeycapStyle::Highlight; })
+                .bPressed_Lambda([this] { return bPromptDown; })
+                .bUnavailable_Lambda([this] { return !Shown.bUsable; })
+            ]
+            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+            [
+                SNew(STextBlock).Font(BodyFont(16)).Text_Lambda([this] { return PromptText; })
+                .ColorAndOpacity_Lambda([this] { return FSlateColor(Shown.bUrgent ? Coral : Shown.bUsable ? Cream : Muted); })
+            ]
+        ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 1)
+        [
+            SNew(SBox).HeightOverride(4.f)
+            .Visibility_Lambda([this] { return Shown.Ratio >= 0.f ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+            [
+                SNew(SHorizontalBox)
+                + SHorizontalBox::Slot().FillWidth(TAttribute<float>::CreateLambda([this] { return FMath::Max(0.001f, Shown.Ratio); }))
+                [SNew(SBorder).BorderImage(GetRoundBrush(4)).BorderBackgroundColor(Coral)]
+                + SHorizontalBox::Slot().FillWidth(TAttribute<float>::CreateLambda([this] { return FMath::Max(0.001f, 1.f - Shown.Ratio); }))
+                [SNew(SSpacer)]
+            ]
+        ]
     ];
 }
 
-TSharedRef<SWidget> SHouseControlsHudWidget::BuildPromptZone()
+TSharedRef<SWidget> SHouseControlsHudWidget::BuildTile(const EAbility Which, TAttribute<FText> Words)
 {
-    const FSlateBrush* White = FCoreStyle::Get().GetBrush("WhiteBrush");
-
-    auto PromptLabel = [](TAttribute<FText> TextAttr, TAttribute<FSlateColor> ColorAttr)
-    {
-        return SNew(STextBlock)
-            .Text(MoveTemp(TextAttr))
-            .Font(SKeycapBadge::UiFont(14, true, 55))
-            .ColorAndOpacity(MoveTemp(ColorAttr));
-    };
-
-    return SNew(SBox)
-        .Visibility_Lambda([this] { return PromptAlpha > 0.02f ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
-        .RenderTransform_Lambda([this]
-        {
-            return FSlateRenderTransform(FVector2f(0.f, (1.f - PromptAlpha) * 8.f));
-        })
+    using namespace HouseHud;
+    FAbility& Mine = Abilities[static_cast<int32>(Which)];
+    Mine.Tile = SNew(SHorizontalBox)
+        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
         [
-            SNew(SBorder)
-            .BorderImage(&PillBrush)
-            .Padding(FMargin(1.5f))
-            .BorderBackgroundColor_Lambda([this]
-            {
-                const bool bUrgent = Snap.Prompt == EPromptType::SneezeSuppress || Snap.Prompt == EPromptType::DepositBaby;
-                const FLinearColor Base = bUrgent ? HudRose : HudGold;
-                return Base.CopyWithNewOpacity(0.82f * PromptAlpha);
-            })
-            [
-                SNew(SBorder)
-                .BorderImage(&PillBrush)
-                .BorderBackgroundColor_Lambda([this] { return HudGlassInk.CopyWithNewOpacity(0.92f * PromptAlpha); })
-                .Padding(FMargin(14.f, 8.f))
-                [
-                    SNew(SVerticalBox)
-
-                    + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
-                    [
-                        SNew(SOverlay)
-
-                        + SOverlay::Slot()
-                        [
-                            SNew(SHorizontalBox)
-                            .Visibility_Lambda([this]
-                            {
-                                return Snap.Prompt == EPromptType::SneezeSuppress ? EVisibility::Visible : EVisibility::Collapsed;
-                            })
-                            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 5, 0)
-                            [
-                                SNew(SKeycapBadge)
-                                .KeyLabel(FText::FromString(TEXT("F")))
-                                .Style_Lambda([this] { return Snap.SneezeKey == 1 ? EHouseKeycapStyle::Danger : EHouseKeycapStyle::Muted; })
-                                .bPressed_Lambda([this] { return Snap.bKeyFDown; })
-                                .bUnavailable_Lambda([this] { return Snap.SneezeKey != 1; })
-                            ]
-                            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 5, 0)
-                            [
-                                SNew(SKeycapBadge)
-                                .KeyLabel(FText::FromString(TEXT("G")))
-                                .Style_Lambda([this] { return Snap.SneezeKey == 2 ? EHouseKeycapStyle::Danger : EHouseKeycapStyle::Muted; })
-                                .bPressed_Lambda([this] { return Snap.bKeyGDown; })
-                                .bUnavailable_Lambda([this] { return Snap.SneezeKey != 2; })
-                            ]
-                            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 10, 0)
-                            [
-                                SNew(SKeycapBadge)
-                                .KeyLabel(FText::FromString(TEXT("H")))
-                                .Style_Lambda([this] { return Snap.SneezeKey == 3 ? EHouseKeycapStyle::Danger : EHouseKeycapStyle::Muted; })
-                                .bPressed_Lambda([this] { return Snap.bKeyHDown; })
-                                .bUnavailable_Lambda([this] { return Snap.SneezeKey != 3; })
-                            ]
-                            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-                            [
-                                PromptLabel(FText::FromString(TEXT("HOLD SNEEZE!")),
-                                    TAttribute<FSlateColor>::CreateLambda([this]
-                                    {
-                                        return FSlateColor(FMath::Lerp(HudGold, HudRose, UrgencyPulse));
-                                    }))
-                            ]
-                        ]
-
-                        + SOverlay::Slot()
-                        [
-                            SNew(SHorizontalBox)
-                            .Visibility_Lambda([this]
-                            {
-                                return (Snap.Prompt == EPromptType::HideSpot || Snap.Prompt == EPromptType::ExitSpot ||
-                                        Snap.Prompt == EPromptType::HideOrYeet || Snap.Prompt == EPromptType::CarryBaby ||
-                                        Snap.Prompt == EPromptType::DepositBaby || Snap.Prompt == EPromptType::CheckSpot ||
-                                        Snap.Prompt == EPromptType::TakeLegos || Snap.Prompt == EPromptType::TurnOn ||
-                                        Snap.Prompt == EPromptType::TurnOff || Snap.Prompt == EPromptType::UsePickup ||
-                                        Snap.Prompt == EPromptType::AnswerPhone)
-                                    ? EVisibility::Visible : EVisibility::Collapsed;
-                            })
-                            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 9, 0)
-                            [
-                                SNew(SKeycapBadge)
-                                .KeyLabel(FText::FromString(TEXT("E")))
-                                .Style(EHouseKeycapStyle::Highlight)
-                                .bPressed_Lambda([this] { return Snap.bKeyEDown; })
-                            ]
-                            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-                            [
-                                PromptLabel(
-                                    TAttribute<FText>::CreateLambda([this]
-                                    {
-                                        switch (Snap.Prompt)
-                                        {
-                                        case EPromptType::ExitSpot:
-                                            return Snap.SpotName.IsEmpty()
-                                                ? FText::FromString(TEXT("EXIT  •  MOUSE TO PEEK"))
-                                                : FText::FromString(FString::Printf(TEXT("EXIT  •  %s  •  PEEK"), *Snap.SpotName.ToUpper()));
-                                        case EPromptType::CarryBaby:
-                                            return FText::FromString(TEXT("CARRY BABY"));
-                                        case EPromptType::DepositBaby:
-                                            return FText::FromString(FString::Printf(TEXT("PUT IN PLAYPEN  (%ds)"), Snap.CarrySecondsLeft));
-                                        case EPromptType::TakeLegos:
-                                            return FText::FromString(TEXT("GRAB LEGO BUCKET"));
-                                        case EPromptType::TurnOn:
-                                            return FText::FromString(FString::Printf(TEXT("TURN ON  •  %s"), *Snap.ApplianceName.ToUpper()));
-                                        case EPromptType::TurnOff:
-                                            return FText::FromString(FString::Printf(TEXT("TURN OFF  •  %s"), *Snap.ApplianceName.ToUpper()));
-                                        case EPromptType::UsePickup:
-                                            return FText::FromString(Snap.ApplianceName);
-                                        case EPromptType::AnswerPhone:
-                                            return FText::FromString(TEXT("ANSWER THE PHONE"));
-                                        case EPromptType::CheckSpot:
-                                            return Snap.SpotName.IsEmpty()
-                                                ? FText::FromString(TEXT("CHECK"))
-                                                : FText::FromString(FString::Printf(TEXT("CHECK  •  %s"), *Snap.SpotName.ToUpper()));
-                                        default:
-                                            return Snap.SpotName.IsEmpty()
-                                                ? FText::FromString(TEXT("HIDE"))
-                                                : FText::FromString(FString::Printf(TEXT("HIDE  •  %s"), *Snap.SpotName.ToUpper()));
-                                        }
-                                    }),
-                                    TAttribute<FSlateColor>::CreateLambda([] { return FSlateColor(HudCream); }))
-                            ]
-                            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(12, 0, 9, 0)
-                            [
-                                SNew(SBox)
-                                .Visibility_Lambda([this] { return Snap.Prompt == EPromptType::HideOrYeet ? EVisibility::Visible : EVisibility::Collapsed; })
-                                [
-                                    SNew(SKeycapBadge)
-                                    .KeyLabel(FText::FromString(TEXT("Q")))
-                                    .Style(EHouseKeycapStyle::Highlight)
-                                    .bPressed_Lambda([this] { return Snap.bKeyQDown; })
-                                ]
-                            ]
-                            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-                            [
-                                SNew(STextBlock)
-                                .Visibility_Lambda([this] { return Snap.Prompt == EPromptType::HideOrYeet ? EVisibility::Visible : EVisibility::Collapsed; })
-                                .Text_Lambda([this] { return FText::FromString(FString::Printf(TEXT("YEET %s"), *Snap.PropName.ToUpper())); })
-                                .Font(SKeycapBadge::UiFont(14, true, 55))
-                                .ColorAndOpacity(HudGold)
-                            ]
-                        ]
-
-                        + SOverlay::Slot()
-                        [
-                            SNew(SHorizontalBox)
-                            .Visibility_Lambda([this]
-                            {
-                                return Snap.Prompt == EPromptType::YeetProp ? EVisibility::Visible : EVisibility::Collapsed;
-                            })
-                            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 9, 0)
-                            [
-                                SNew(SKeycapBadge)
-                                .KeyLabel(FText::FromString(TEXT("Q")))
-                                .Style(EHouseKeycapStyle::Highlight)
-                                .bPressed_Lambda([this] { return Snap.bKeyQDown; })
-                            ]
-                            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-                            [
-                                PromptLabel(
-                                    TAttribute<FText>::CreateLambda([this]
-                                    {
-                                        return Snap.PropName.IsEmpty()
-                                            ? FText::FromString(TEXT("YEET PROP"))
-                                            : FText::FromString(FString::Printf(TEXT("YEET  •  %s"), *Snap.PropName.ToUpper()));
-                                    }),
-                                    TAttribute<FSlateColor>::CreateLambda([] { return FSlateColor(HudGold); }))
-                            ]
-                        ]
-
-                        + SOverlay::Slot()
-                        [
-                            SNew(SHorizontalBox)
-                            .Visibility_Lambda([this]
-                            {
-                                return Snap.Prompt == EPromptType::GetUp ? EVisibility::Visible : EVisibility::Collapsed;
-                            })
-                            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 9, 0)
-                            [
-                                SNew(SKeycapBadge)
-                                .KeyLabel(FText::FromString(TEXT("R")))
-                                .Style(EHouseKeycapStyle::Mint)
-                                .bPressed_Lambda([this] { return Snap.bKeyRDown; })
-                            ]
-                            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-                            [
-                                PromptLabel(FText::FromString(TEXT("GET UP")),
-                                    TAttribute<FSlateColor>::CreateLambda([] { return FSlateColor(HudCream); }))
-                            ]
-                        ]
-
-                        + SOverlay::Slot()
-                        [
-                            SNew(SBox)
-                            .Visibility_Lambda([this]
-                            {
-                                return Snap.Prompt == EPromptType::MoveToPlaypen ? EVisibility::Visible : EVisibility::Collapsed;
-                            })
-                            [
-                                PromptLabel(
-                                    TAttribute<FText>::CreateLambda([this]
-                                    {
-                                        return FText::FromString(FString::Printf(TEXT("CARRY TO PLAYPEN  •  %ds"), Snap.CarrySecondsLeft));
-                                    }),
-                                    TAttribute<FSlateColor>::CreateLambda([] { return FSlateColor(HudGold); }))
-                            ]
-                        ]
-                    ]
-
-                    + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
-                    [
-                        SNew(SBox)
-                        .HeightOverride(4.f)
-                        .Visibility_Lambda([this]
-                        {
-                            return (Snap.Prompt == EPromptType::ExitSpot || Snap.Prompt == EPromptType::SneezeSuppress) && Snap.bDustySpot
-                                ? EVisibility::Visible : EVisibility::Collapsed;
-                        })
-                        [
-                            SNew(SOverlay)
-                            + SOverlay::Slot()
-                            [
-                                SNew(SBorder).BorderImage(White).BorderBackgroundColor(FLinearColor(0.14f, 0.16f, 0.22f, 0.9f))
-                            ]
-                            + SOverlay::Slot()
-                            [
-                                SNew(SHorizontalBox)
-                                + SHorizontalBox::Slot()
-                                .FillWidth(TAttribute<float>::CreateLambda([this]
-                                {
-                                    const float Ratio = Snap.Prompt == EPromptType::SneezeSuppress
-                                        ? Snap.SneezeTimeRatio
-                                        : (Snap.DustPercent / 100.f);
-                                    return FMath::Max(0.0001f, Ratio);
-                                }))
-                                [
-                                    SNew(SBorder)
-                                    .BorderImage(White)
-                                    .BorderBackgroundColor_Lambda([this]
-                                    {
-                                        return Snap.Prompt == EPromptType::SneezeSuppress
-                                            ? FMath::Lerp(HudGold, HudRose, UrgencyPulse)
-                                            : HudRose;
-                                    })
-                                ]
-                                + SHorizontalBox::Slot()
-                                .FillWidth(TAttribute<float>::CreateLambda([this]
-                                {
-                                    const float Ratio = Snap.Prompt == EPromptType::SneezeSuppress
-                                        ? Snap.SneezeTimeRatio
-                                        : (Snap.DustPercent / 100.f);
-                                    return FMath::Max(0.0001f, 1.f - Ratio);
-                                }))
-                                [SNew(SSpacer)]
-                            ]
-                        ]
-                    ]
-                ]
-            ]
+            SNew(SKeycapBadge).Action(Mine.Action).Compact(true)
+            .Style_Lambda([&Mine] { return Mine.Now.bLit || Mine.HintLeft > 0.f ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Neutral; })
+            .bPressed_Lambda([&Mine] { return Mine.bDown; })
+            .bUnavailable_Lambda([&Mine] { return !Mine.Now.bUsable; })
+            .CooldownRatio_Lambda([&Mine] { return Mine.Now.Ratio; })
+            .CooldownSeconds_Lambda([&Mine] { return Mine.Now.Seconds; })
+        ]
+        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 12, 0)
+        [
+            SNew(STextBlock).Text(MoveTemp(Words)).Font(BodyFont(14)).ShadowOffset(FVector2D(0.f, 1.f)).ShadowColorAndOpacity(FLinearColor(0.f, 0.f, 0.f, 0.7f))
+            .ColorAndOpacity_Lambda([&Mine] { return FSlateColor(Mine.Now.bUsable ? Cream : Muted); })
         ];
+    Mine.Tile->SetVisibility(EVisibility::Collapsed);
+    return Mine.Tile.ToSharedRef();
 }
 
-TSharedRef<SWidget> SHouseControlsHudWidget::BuildDockZone()
+float SHouseControlsHudWidget::GetBottomUsed() const
 {
-    auto DockTile = [this](const TCHAR* KeyText, EHouseMouseButton MouseBtn, TAttribute<FText> ActionText,
-        TAttribute<EHouseKeycapStyle> StyleAttr, TAttribute<bool> PressedAttr, TAttribute<bool> UnavailAttr,
-        TAttribute<float> CdRatioAttr, TAttribute<float> CdSecAttr)
+    if (PromptShow > 0.f && !Shown.Place.IsSet())
     {
-        // A carried kid can only cry (LMB) or fart, so every other kid tile folds away; the cry tile exists only
-        // while carried and vanishes the moment the kid is deposited, dropped or freed.
-        const bool bFartTile = FCString::Strcmp(KeyText, TEXT("X")) == 0;
-        const bool bCryTile = MouseBtn == EHouseMouseButton::Left;
-        const bool bLegoTile = FCString::Strcmp(KeyText, TEXT("G")) == 0;
-        return SNew(SHorizontalBox)
-            .Visibility_Lambda([this, bFartTile, bCryTile, bLegoTile]
-            {
-                if (Snap.bMom)
-                {
-                    return EVisibility::Visible;
-                }
-                if (bCryTile)
-                {
-                    return Snap.bCarried ? EVisibility::Visible : EVisibility::Collapsed;
-                }
-                if (bLegoTile && !Snap.bHasLegos)
-                {
-                    return EVisibility::Collapsed;
-                }
-                return (Snap.bCarried && !bFartTile) ? EVisibility::Collapsed : EVisibility::Visible;
-            })
-            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
-            [
-                SNew(SKeycapBadge)
-                .KeyLabel(FText::FromString(KeyText))
-                .MouseButton(MouseBtn)
-                .Style(MoveTemp(StyleAttr))
-                .bPressed(MoveTemp(PressedAttr))
-                .bUnavailable(UnavailAttr)
-                .CooldownRatio(MoveTemp(CdRatioAttr))
-                .CooldownSeconds(MoveTemp(CdSecAttr))
-                .Compact(true)
-            ]
-            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 12, 0)
-            [
-                SNew(STextBlock)
-                .Text(MoveTemp(ActionText))
-                .Font(SKeycapBadge::UiFont(11, true, 45))
-                .ColorAndOpacity_Lambda([UnavailAttr]
-                {
-                    return UnavailAttr.Get(false) ? HudMuted.CopyWithNewOpacity(0.45f) : HudCream;
-                })
-            ];
-    };
+        return PromptBottom + 20.f;
+    }
+    return bCarried ? 66.f : CountKeys() > 0 ? 54.f : 0.f;
+}
 
-    const TAttribute<float> ZeroFloat = 0.f;
-    const TAttribute<bool> AlwaysAvail = false;
+int32 SHouseControlsHudWidget::CountKeys() const
+{
+    int32 Count = 0;
+    for (const FAbility& Each : Abilities) { Count += Each.Show > 0.f ? 1 : 0; }
+    return Count;
+}
 
-    return SNew(SBox)
-        .Visibility_Lambda([this] { return Snap.bHasDock ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
-        [
-            SNew(SBorder)
-            .BorderImage(&DockBrush)
-            .BorderBackgroundColor(HudGlassBorder)
-            .Padding(FMargin(1.f))
-            [
-                SNew(SBorder)
-                .BorderImage(&DockBrush)
-                .BorderBackgroundColor(HudGlassInk)
-                .Padding(FMargin(14.f, 6.f, 4.f, 6.f))
-                [
-                    SNew(SOverlay)
+FString SHouseControlsHudWidget::GetPrompt() const
+{
+    return Prompt.Words ? FString::Printf(TEXT("%s %s"), *HouseKeys::Name(Prompt.Action), *PromptText.ToString()) : FString();
+}
 
-                    + SOverlay::Slot()
-                    [
-                        SNew(SHorizontalBox)
-                        .Visibility_Lambda([this] { return !Snap.bMom ? EVisibility::Visible : EVisibility::Collapsed; })
-                        + SHorizontalBox::Slot().AutoWidth()
-                        [
-                            DockTile(TEXT("LMB"), EHouseMouseButton::Left,
-                                FText::FromString(TEXT("CRY!")),
-                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
-                                {
-                                    return Snap.CryCooldownRemaining > 0.f ? EHouseKeycapStyle::Muted : EHouseKeycapStyle::Highlight;
-                                }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bMouseLeftDown; }),
-                                TAttribute<bool>::CreateLambda([this] { return !Snap.bCanCry; }),
-                                TAttribute<float>::CreateLambda([this] { return Snap.CryCooldownRatio; }),
-                                TAttribute<float>::CreateLambda([this] { return Snap.CryCooldownRemaining; }))
-                        ]
-                        + SHorizontalBox::Slot().AutoWidth()
-                        [
-                            DockTile(TEXT("SPACE"), EHouseMouseButton::None,
-                                TAttribute<FText>::CreateLambda([this]
-                                {
-                                    return FText::FromString(Snap.bCanMantle ? TEXT("MANTLE") : TEXT("JUMP"));
-                                }),
-                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
-                                {
-                                    return Snap.bCanMantle ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Neutral;
-                                }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bKeySpaceDown; }),
-                                TAttribute<bool>::CreateLambda([this] { return !Snap.bCanJump && !Snap.bCanMantle; }),
-                                ZeroFloat, ZeroFloat)
-                        ]
-                        + SHorizontalBox::Slot().AutoWidth()
-                        [
-                            DockTile(TEXT("CTRL"), EHouseMouseButton::None,
-                                FText::FromString(TEXT("CROUCH")),
-                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
-                                {
-                                    return Snap.bIsCrouched ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Neutral;
-                                }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bKeyCtrlDown; }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bIsHiding; }),
-                                ZeroFloat, ZeroFloat)
-                        ]
-                        + SHorizontalBox::Slot().AutoWidth()
-                        [
-                            DockTile(TEXT("C"), EHouseMouseButton::None,
-                                FText::FromString(TEXT("ROLL")),
-                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
-                                {
-                                    return (Snap.bIsHiding || Snap.RollCooldownRemaining > 0.f) ? EHouseKeycapStyle::Muted : EHouseKeycapStyle::Neutral;
-                                }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bKeyCDown; }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bIsHiding || Snap.RollCooldownRemaining > 0.f; }),
-                                TAttribute<float>::CreateLambda([this] { return Snap.RollCooldownRatio; }),
-                                TAttribute<float>::CreateLambda([this] { return Snap.RollCooldownRemaining; }))
-                        ]
-                        + SHorizontalBox::Slot().AutoWidth()
-                        [
-                            DockTile(TEXT("R"), EHouseMouseButton::None,
-                                FText::FromString(TEXT("FAINT")),
-                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
-                                {
-                                    if (Snap.bIsHiding) { return EHouseKeycapStyle::Muted; }
-                                    return Snap.bIsRagdoll ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Neutral;
-                                }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bKeyRDown; }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bIsHiding || Snap.RagdollCooldownRemaining > 0.f; }),
-                                TAttribute<float>::CreateLambda([this] { return Snap.RagdollCooldownRatio; }),
-                                TAttribute<float>::CreateLambda([this] { return Snap.RagdollCooldownRemaining; }))
-                        ]
-                        + SHorizontalBox::Slot().AutoWidth()
-                        [
-                            DockTile(TEXT("Q"), EHouseMouseButton::None,
-                                FText::FromString(TEXT("YEET")),
-                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
-                                {
-                                    return Snap.bCanYeetNow ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Neutral;
-                                }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bKeyQDown; }),
-                                TAttribute<bool>::CreateLambda([this] { return !Snap.bYeetAvailablePhase; }),
-                                ZeroFloat, ZeroFloat)
-                        ]
-                        + SHorizontalBox::Slot().AutoWidth()
-                        [
-                            DockTile(TEXT("G"), EHouseMouseButton::None,
-                                FText::FromString(TEXT("SPILL LEGO")),
-                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
-                                {
-                                    return Snap.bCanDropLegos ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Muted;
-                                }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bKeyGDown; }),
-                                TAttribute<bool>::CreateLambda([this] { return !Snap.bCanDropLegos; }),
-                                ZeroFloat, ZeroFloat)
-                        ]
-                        + SHorizontalBox::Slot().AutoWidth()
-                        [
-                            DockTile(TEXT("X"), EHouseMouseButton::None,
-                                FText::FromString(TEXT("FART")),
-                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
-                                {
-                                    if (Snap.FartCooldownRemaining > 0.f) { return EHouseKeycapStyle::Muted; }
-                                    return Snap.bCarried ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Mint;
-                                }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bKeyXDown; }),
-                                TAttribute<bool>::CreateLambda([this] { return !Snap.bCanFart; }),
-                                TAttribute<float>::CreateLambda([this] { return Snap.FartCooldownRatio; }),
-                                TAttribute<float>::CreateLambda([this] { return Snap.FartCooldownRemaining; }))
-                        ]
-                        + SHorizontalBox::Slot().AutoWidth()
-                        [
-                            DockTile(TEXT("V"), EHouseMouseButton::None,
-                                FText::FromString(TEXT("VOICE")),
-                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
-                                {
-                                    return Snap.bKeyVDown ? EHouseKeycapStyle::Mint : EHouseKeycapStyle::Neutral;
-                                }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bKeyVDown; }),
-                                AlwaysAvail, ZeroFloat, ZeroFloat)
-                        ]
-                    ]
+void SHouseControlsHudWidget::SetCooldown(const EAbility Which, const float Seconds, const float Total)
+{
+    FAbilityState& State = Ability(Which);
+    State.Seconds = FMath::Max(0.f, Seconds);
+    State.Ratio = FMath::Clamp(Seconds / FMath::Max(0.01f, Total), 0.f, 1.f);
+    State.bUsable &= Seconds <= 0.f;
+}
 
-                    + SOverlay::Slot()
-                    [
-                        SNew(SHorizontalBox)
-                        .Visibility_Lambda([this] { return Snap.bMom ? EVisibility::Visible : EVisibility::Collapsed; })
-                        + SHorizontalBox::Slot().AutoWidth()
-                        [
-                            DockTile(TEXT("LMB"), EHouseMouseButton::Left,
-                                TAttribute<FText>::CreateLambda([this]
-                                {
-                                    if (Snap.bMomSlipperInFlight)
-                                    {
-                                        return FText::FromString(TEXT("ORBITING"));
-                                    }
-                                    if (Snap.bMomCharging)
-                                    {
-                                        return FText::FromString(TEXT("CHARGED"));
-                                    }
-                                    if (Snap.MomSlipperCooldownRemaining > 0.f)
-                                    {
-                                        return FText::FromString(TEXT("COOLING"));
-                                    }
-                                    return FText::FromString(TEXT("SLIPPER"));
-                                }),
-                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
-                                {
-                                    return (Snap.bMomSlipperReady || Snap.bMomCharging) ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Muted;
-                                }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bMouseLeftDown; }),
-                                TAttribute<bool>::CreateLambda([this] { return !Snap.bMomSlipperReady; }),
-                                TAttribute<float>::CreateLambda([this] { return Snap.MomSlipperCooldownRatio; }),
-                                TAttribute<float>::CreateLambda([this] { return Snap.MomSlipperCooldownRemaining; }))
-                        ]
-                        + SHorizontalBox::Slot().AutoWidth()
-                        [
-                            DockTile(TEXT("E"), EHouseMouseButton::None,
-                                TAttribute<FText>::CreateLambda([this]
-                                {
-                                    if (Snap.bMomCarrying)
-                                    {
-                                        return FText::FromString(TEXT("DEPOSIT"));
-                                    }
-                                    if (Snap.Prompt == EPromptType::TurnOff)
-                                    {
-                                        return FText::FromString(TEXT("TURN OFF"));
-                                    }
-                                    if (Snap.Prompt == EPromptType::AnswerPhone)
-                                    {
-                                        return FText::FromString(TEXT("ANSWER"));
-                                    }
-                                    return FText::FromString(Snap.bMomCanCheckSpot ? TEXT("CHECK") : TEXT("CARRY"));
-                                }),
-                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
-                                {
-                                    return Snap.bMomCanInteract ? EHouseKeycapStyle::Highlight : EHouseKeycapStyle::Muted;
-                                }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bKeyEDown; }),
-                                TAttribute<bool>::CreateLambda([this] { return !Snap.bMomCanInteract; }),
-                                ZeroFloat, ZeroFloat)
-                        ]
-                        + SHorizontalBox::Slot().AutoWidth()
-                        [
-                            DockTile(TEXT("SPACE"), EHouseMouseButton::None,
-                                FText::FromString(TEXT("JUMP")),
-                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
-                                {
-                                    return (Snap.bMomStunned || Snap.bMomCheckingSpot) ? EHouseKeycapStyle::Muted : EHouseKeycapStyle::Neutral;
-                                }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bKeySpaceDown; }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bMomStunned || Snap.bMomCheckingSpot; }),
-                                ZeroFloat, ZeroFloat)
-                        ]
-                        + SHorizontalBox::Slot().AutoWidth()
-                        [
-                            DockTile(TEXT("V"), EHouseMouseButton::None,
-                                FText::FromString(TEXT("VOICE")),
-                                TAttribute<EHouseKeycapStyle>::CreateLambda([this]
-                                {
-                                    return Snap.bKeyVDown ? EHouseKeycapStyle::Mint : EHouseKeycapStyle::Neutral;
-                                }),
-                                TAttribute<bool>::CreateLambda([this] { return Snap.bKeyVDown; }),
-                                AlwaysAvail, ZeroFloat, ZeroFloat)
-                        ]
-                    ]
-                ]
-            ]
-        ];
+bool SHouseControlsHudWidget::IsFirstInView(const APlayerController& Player, const FVector& First, const FVector& Second) const
+{
+    FVector Eye;
+    FRotator Look;
+    Player.GetPlayerViewPoint(Eye, Look);
+    const FVector Ahead = Look.Vector();
+    return FVector::DotProduct((First - Eye).GetSafeNormal(), Ahead) >= FVector::DotProduct((Second - Eye).GetSafeNormal(), Ahead);
+}
+
+void SHouseControlsHudWidget::ReadKid(AHouseHUD& HUD, AHouseHider& Kid, const bool bLook, const float DeltaSeconds)
+{
+    static const FText Cry = FText::FromString(TEXT("Cry")), Eat = FText::FromString(TEXT("Eat")), Wipe = FText::FromString(TEXT("Wipe face"));
+    static const FText Faint = FText::FromString(TEXT("Faint")), LockWord = FText::FromString(TEXT("Lock")), Unlock = FText::FromString(TEXT("Unlock"));
+    const double ServerNow = Kid.GetWorld()->GetGameState()->GetServerWorldTimeSeconds();
+    bCarried = Kid.Detention == EHouseDetention::Carried;
+    const bool bFree = Kid.Detention == EHouseDetention::Free;
+    if (!bFree && !bCarried)
+    {
+        Reminder = nullptr;
+        return;
+    }
+    Ability(EAbility::Fart) = {true, bCarried, Kid.CanFartNow(), false};
+    SetCooldown(EAbility::Fart, Kid.GetFartCooldownRemaining(), Kid.GetFartCooldown());
+    Ability(EAbility::Voice).bListed = true;
+    CryWord = bCarried ? Cry : Eat;
+    if (bCarried)
+    {
+        Ability(EAbility::Cry) = {true, true, Kid.CanCryNow(), false};
+        SetCooldown(EAbility::Cry, Kid.GetCryCooldownRemaining(), Kid.GetCryCooldown());
+        CapturedPill->Update(FMath::Max(0.f, static_cast<float>(Kid.KnockdownEndsAt - ServerNow)), Kid.GetWorld()->GetTimeSeconds());
+        Reminder = nullptr;
+        return;
+    }
+
+    const UHouseDisguiseComponent& Disguise = *Kid.GetDisguise();
+    const bool bHiding = Kid.HideSpot != nullptr;
+    const bool bOnFoot = !Kid.bRagdoll && !bHiding;
+    const bool bCanYeet = Kid.GetWorld()->GetGameState<AHouseGameState>()->Round.Phase == EHousePhase::Chaos && !Kid.bUsedSabotage && !bHiding;
+    if (bLook)
+    {
+        NearbySpot = bOnFoot ? Kid.FindNearbySpot() : nullptr;
+        NearbyMischief = bOnFoot ? Kid.FindNearbyMischief() : nullptr;
+        NearbyDisguise = bOnFoot ? Disguise.FindPropInView() : nullptr;
+        NearbyProp = bOnFoot && bCanYeet ? Kid.FindNearbyProp() : nullptr;
+    }
+    const AHouseProp* Prop = bCanYeet ? NearbyProp.Get() : nullptr;
+    const UHouseTummyComponent& Tummy = *Kid.GetTummy();
+    const bool bMessy = Tummy.CanWipe() || Tummy.IsWiping();
+    FaintWord = bMessy ? Wipe : !Disguise.IsDisguised() ? Faint : Disguise.IsLocked() ? Unlock : LockWord;
+    Ability(EAbility::Jump) = {true, false, !bHiding};
+    Ability(EAbility::Crouch) = {true, false, !bHiding, Kid.bIsCrouched != 0};
+    Ability(EAbility::Roll) = {true, false, !bHiding};
+    SetCooldown(EAbility::Roll, Kid.GetDodgeRollCooldownRemaining(), Kid.GetDodgeRollCooldown());
+    Ability(EAbility::Faint) = {true, bMessy || Disguise.IsDisguised(), !bHiding, bMessy || Kid.bRagdoll || Disguise.IsLocked()};
+    if (Tummy.GetSnack() != EHouseSnack::None) { Ability(EAbility::Cry) = {true, true, Tummy.CanEat() || Tummy.IsEating(), Tummy.IsEating()}; }
+    Ability(EAbility::Yeet) = {true, false, bCanYeet, Prop != nullptr};
+    Ability(EAbility::Lego) = {Kid.bHasLegos, Kid.bHasLegos, Kid.CanDropLegos()};
+
+    // Said once each time, not for as long as they last.
+    const TCHAR* Wanted = bHiding ? (Kid.HideSpot->IsBed() ? TEXT("Get up") : TEXT("Leave")) : Disguise.IsDisguised() ? TEXT("Drop") : Kid.CanPlaceDecoy() ? TEXT("Plant") : nullptr;
+    ReminderAge = Wanted == Reminder ? ReminderAge + DeltaSeconds : 0.f;
+    Reminder = Wanted;
+    if (Wanted)
+    {
+        InteractWord = FText::FromString(Wanted);
+        Ability(EAbility::Interact) = {true};
+    }
+
+    const AHouseHUD::FPlaypenPrompt& Playpen = HUD.GetPlaypenPrompt(Kid);
+    const AHouseCage* Cage = Playpen.Cage.Get();
+    if (Cage && Playpen.bSolving)
+    {
+        return;
+    }
+    if (Cage && Playpen.PrisonerCount > 0)
+    {
+        const FHouseLockVisual Visual = Cage->LockVisual(Kid.GetWorld()->GetTimeSeconds());
+        const FVector Place = Cage->GetLockWorldLocation() + FVector(0, 0, 30);
+        if (Visual.State == EPlaypenLockState::Idle) { Prompt = {EHouseAction::Interact, TEXT("Unlock"), 0, Place}; }
+        else if (Visual.State == EPlaypenLockState::CooldownPenalty) { Prompt = {EHouseAction::Interact, TEXT("Jammed"), FMath::CeilToInt(Visual.TimeRemaining), Place, false}; }
+        return;
+    }
+    if (bHiding && Kid.SneezeKey != 0)
+    {
+        static constexpr EHouseAction Keys[] = {EHouseAction::Sneeze1, EHouseAction::Sneeze2, EHouseAction::Sneeze3};
+        Prompt = {Keys[FMath::Clamp<int32>(Kid.SneezeKey, 1, 3) - 1], TEXT("Hold"), 0, {}, true, true,
+            FMath::Clamp(static_cast<float>((Kid.SneezeDeadline - ServerNow) / 1.8), 0.f, 1.f)};
+        return;
+    }
+    if (Kid.bRagdoll)
+    {
+        Prompt = {EHouseAction::Faint, TEXT("Stand")};
+        return;
+    }
+
+    if (Tummy.IsEating() || Tummy.IsWiping())
+    {
+        const bool bEating = Tummy.IsEating();
+        Prompt = {bEating ? EHouseAction::Cry : EHouseAction::Faint, bEating ? TEXT("Munch") : TEXT("Wipe"), 0, {}, true, false, bEating ? Tummy.GetEatingProgress() : Tummy.GetWipingProgress()};
+        return;
+    }
+
+    // In the order the key itself goes by.
+    const AHouseSpot* Spot = NearbySpot.Get();
+    const AHouseProp* Costume = NearbyDisguise.Get();
+    const float CostumeWait = Disguise.GetCooldownRemaining();
+    const FVector Above(0, 0, 25);
+    const AHouseHeldPickup* Held = AHouseHeldPickup::FindHeldBy(Kid);
+    if (Held && !Held->IsA<AHouseCookieJar>())
+    {
+        Prompt = {EHouseAction::Interact, Held->GetKidPrompt(), 0, Held->GetInteractPoint() + Above, true, false, Held->GetProgress()};
+    }
+    else if (bHiding || Held)
+    {
+        // Nothing else within reach. A robbery has a pill of its own.
+    }
+    else if (Costume && CostumeWait <= 0.f)
+    {
+        Prompt = {EHouseAction::Interact, TEXT("Disguise"), 0, Costume->GetActorLocation() + Above};
+    }
+    else if (Disguise.IsDisguised())
+    {
+        // Only the reminder.
+    }
+    else if (const AActor* Mischief = NearbyMischief.Get())
+    {
+        const AHouseAppliance* Appliance = Cast<AHouseAppliance>(Mischief);
+        const AHouseEventPickup* Pickup = Cast<AHouseEventPickup>(Mischief);
+        Prompt = {EHouseAction::Interact, Appliance ? TEXT("Use") : Pickup ? Pickup->GetKidPrompt() : TEXT("Grab"), 0,
+            (Appliance ? Appliance->GetInteractPoint() : Pickup ? Pickup->GetInteractPoint() : Mischief->GetActorLocation()) + Above};
+    }
+    else if (Spot && Kid.CanPlaceDecoy() && !Spot->IsBed())
+    {
+        Prompt = {EHouseAction::Interact, TEXT("Plant"), 0, Spot->GetPromptLocation()};
+    }
+    else if (Spot && (!Prop || IsFirstInView(*HUD.GetOwningPlayerController(), Spot->GetActorLocation(), Prop->GetActorLocation())))
+    {
+        Prompt = {EHouseAction::Interact, Spot->IsBed() ? TEXT("Sleep") : TEXT("Hide"), 0, Spot->GetPromptLocation()};
+    }
+    else if (Prop)
+    {
+        Prompt = {EHouseAction::Yeet, TEXT("Yeet"), 0, Prop->GetActorLocation() + Above};
+    }
+    else if (Costume)
+    {
+        Prompt = {EHouseAction::Interact, TEXT("Wait"), FMath::CeilToInt(CostumeWait), Costume->GetActorLocation() + Above, false};
+    }
+    if (!Prompt.Words && Reminder && ReminderAge < HintSeconds)
+    {
+        Prompt = {EHouseAction::Interact, Reminder};
+    }
+}
+
+void SHouseControlsHudWidget::ReadMom(const AHouseSeeker& Mom, const bool bLook)
+{
+    const double ServerNow = Mom.GetWorld()->GetGameState()->GetServerWorldTimeSeconds();
+    const bool bBusy = Mom.StunnedUntil > ServerNow || Mom.CheckBusyUntil > ServerNow;
+    const bool bHandsFree = !bBusy && !Mom.CarriedKid;
+    if (bLook)
+    {
+        bNearbyPlaypen = Mom.CarriedKid && AHouseCage::FindReachable(Mom);
+        bNearbyDownedKid = bHandsFree && Mom.FindDownedKid();
+        NearbyPhone = bHandsFree ? Mom.FindRingingPhone() : nullptr;
+        NearbyNoise = bHandsFree ? Mom.FindNoisyAppliance() : nullptr;
+        NearbyFixture = bHandsFree ? Mom.FindFixture() : nullptr;
+        NearbySpot = bHandsFree ? Mom.FindNearbySpot() : nullptr;
+        FVector Mount;
+        bNearbyMount = bHandsFree && Mom.FindCamPoint(Mount);
+    }
+    const FVector Above(0, 0, 25);
+    if (Mom.CarriedKid)
+    {
+        if (const AHouseCage* Cage = bNearbyPlaypen && !bBusy ? AHouseCage::FindAny(Mom.GetWorld()) : nullptr)
+        {
+            Prompt = {EHouseAction::Interact, TEXT("Lock"), 0, Cage->GetLockWorldLocation() + FVector(0, 0, 30)};
+        }
+    }
+    else if (bHandsFree)
+    {
+        const AHouseEventPhone* Phone = NearbyPhone.Get();
+        const AHouseAppliance* Noise = NearbyNoise.Get();
+        const AHouseFixture* Fixture = NearbyFixture.Get();
+        const TCHAR* FixtureWord = Fixture ? Fixture->GetMomPrompt(Mom) : nullptr;
+        const AHouseSpot* Spot = NearbySpot.Get();
+        // Low in the middle and never over the kid: nothing on Mom's screen points at one.
+        if (bNearbyDownedKid) { Prompt = {EHouseAction::Interact, TEXT("Grab")}; }
+        else if (Phone && Phone->IsAvailable()) { Prompt = {EHouseAction::Interact, TEXT("Answer"), 0, Phone->GetInteractPoint() + Above}; }
+        else if (Noise && Noise->IsRunning()) { Prompt = {EHouseAction::Interact, TEXT("Stop"), 0, Noise->GetInteractPoint() + Above}; }
+        else if (FixtureWord) { Prompt = {EHouseAction::Interact, FixtureWord, 0, Fixture->GetInteractPoint() + Above}; }
+        else if (Spot) { Prompt = {EHouseAction::Interact, Spot->IsBed() ? TEXT("Check bed") : TEXT("Check"), 0, Spot->GetPromptLocation()}; }
+    }
+    Ability(EAbility::Slipper) = {true, false, Mom.IsSlipperReady(ServerNow), Mom.GetChargeAlpha() > 0.02f};
+    SetCooldown(EAbility::Slipper, Mom.GetSlipperCooldownRemaining(ServerNow), 1.f);
+    Ability(EAbility::Slipper).Ratio = Mom.GetSlipperCooldownRatio(ServerNow);
+    static const FText Grab = FText::FromString(TEXT("Grab")), Cam = FText::FromString(TEXT("Cam")), NextCam = FText::FromString(TEXT("Next cam"));
+    const bool bPeeking = Mom.GetMonitor().IsOpen();
+    CamWord = bPeeking ? NextCam : Cam;
+    Ability(EAbility::Cam) = {true, false, bPeeking || bHandsFree, !bPeeking && bNearbyMount};
+    Ability(EAbility::Monitor) = {true, false, Mom.CanPeek(), bPeeking};
+    InteractWord = Grab;
+    Ability(EAbility::Interact) = {true, false, Prompt.Words != nullptr, Prompt.Words != nullptr};
+    Ability(EAbility::Jump) = {true, false, !bBusy};
+    Ability(EAbility::Crouch) = {true, false, bHandsFree, Mom.bIsCrouched != 0};
+    Ability(EAbility::Voice).bListed = true;
+}
+
+void SHouseControlsHudWidget::Reveal(SWidget& Part, const float Show)
+{
+    // Slate lays it out in the next frame, and until then its words have neither a place nor a colour.
+    const bool bNew = Part.GetVisibility() == EVisibility::Collapsed;
+    Part.SetVisibility(Show > 0.f ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
+    Part.SetRenderOpacity(bNew ? 0.f : Show);
+}
+
+void SHouseControlsHudWidget::Refresh(const float DeltaSeconds)
+{
+    using namespace HouseHud;
+    AHouseHUD* HUD = OwnerHUD.Get();
+    const APlayerController* Player = HUD ? HUD->GetOwningPlayerController() : nullptr;
+    const AHouseGameState* State = Player && Player->GetWorld() ? Player->GetWorld()->GetGameState<AHouseGameState>() : nullptr;
+    for (FAbility& Each : Abilities) { Each.Now = FAbilityState(); }
+    Prompt = FPrompt();
+    bCarried = false;
+    const EHousePhase Phase = State ? State->Round.Phase : EHousePhase::Lobby;
+    APawn* Pawn = Phase == EHousePhase::Chaos || Phase == EHousePhase::Hunt ? Player->GetPawn() : nullptr;
+    AHouseHider* Kid = Cast<AHouseHider>(Pawn);
+    const AHouseSeeker* Mom = Phase == EHousePhase::Hunt ? Cast<AHouseSeeker>(Pawn) : nullptr;
+    if (!Kid && !Mom)
+    {
+        // Gone at once: the cutscenes and the menus have the screen to themselves.
+        LookedFor.Reset();
+        PromptShow = StripShow = 0.f;
+        for (FAbility& Each : Abilities) { Each.Show = Each.HintLeft = 0.f; Each.bWasNews = false; }
+        Reminder = nullptr;
+    }
+    else
+    {
+        NextLook -= DeltaSeconds;
+        const bool bLook = LookedFor.Get() != Pawn || NextLook <= 0.f;
+        if (bLook)
+        {
+            LookedFor = Pawn;
+            NextLook = LookEvery;
+        }
+        if (Kid) { ReadKid(*HUD, *Kid, bLook, DeltaSeconds); }
+        else { ReadMom(*Mom, bLook); }
+
+        // Everybody who can do anything at all can talk.
+        StripShow = Fade(StripShow, Ability(EAbility::Voice).bListed, DeltaSeconds);
+        for (int32 Index = 0; Index < AbilityCount; ++Index)
+        {
+            FAbility& Each = Abilities[Index];
+            Each.bDown = HouseKeys::IsDown(*Player, Each.Action);
+            Each.HintLeft = !Each.Now.bNews ? 0.f : Each.bWasNews ? FMath::Max(0.f, Each.HintLeft - DeltaSeconds) : HintSeconds;
+            Each.bWasNews = Each.Now.bNews;
+            Each.Show = Fade(Each.Show, Each.Now.bListed, DeltaSeconds);
+        }
+        WritePrompt();
+        bPromptDown = Prompt.Words && HouseKeys::IsDown(*Player, Prompt.Action);
+        // Out of reach is out of reach: a prompt does not linger.
+        PromptShow = Fade(PromptShow, Prompt.Words != nullptr, DeltaSeconds, FadeInSeconds, FadeInSeconds);
+    }
+    for (const FAbility& Each : Abilities)
+    {
+        Reveal(*Each.Tile, Each.Show);
+    }
+    Reveal(*Strip, StripShow);
+    Reveal(*PromptBox, PromptShow);
 }
 
 void SHouseControlsHudWidget::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
 {
     SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
-    Snap = FHudSnapshot();
+    Refresh(InDeltaTime);
+    if (PromptShow > 0.f) { PlacePrompt(FVector2f(AllottedGeometry.GetLocalSize()), InDeltaTime); }
+}
 
-    AHouseHUD* HUD = OwnerHUD.Get();
-    const APlayerController* PC = HUD ? HUD->GetOwningPlayerController() : nullptr;
-    const UWorld* World = PC ? PC->GetWorld() : nullptr;
-    const AHouseGameState* GameState = World ? World->GetGameState<AHouseGameState>() : nullptr;
-    if (!PC || !World || !GameState)
+void SHouseControlsHudWidget::WritePrompt()
+{
+    if (!Prompt.Words)
     {
-        PromptAlpha = 0.f;
         return;
     }
-
-    const EHousePhase Phase = GameState->Round.Phase;
-    if (Phase != EHousePhase::Chaos && Phase != EHousePhase::Hunt)
+    if (Prompt.Words != Shown.Words || Prompt.Seconds != Shown.Seconds || PromptText.IsEmpty())
     {
-        NearbyActionsPawn.Reset();
-        PromptAlpha = 0.f;
-        return;
+        // A new pill appears in its place. The same one follows whatever it belongs to.
+        bPromptMoved |= Prompt.Words != Shown.Words;
+        PromptText = FText::FromString(Prompt.Seconds > 0 ? FString::Printf(TEXT("%s %ds"), Prompt.Words, Prompt.Seconds) : FString(Prompt.Words));
     }
+    bPromptMoved |= PromptShow <= 0.f || Prompt.Place.IsSet() != Shown.Place.IsSet();
+    Shown = Prompt;
+}
 
-    APawn* Pawn = PC->GetPawn();
-    if (!IsValid(Pawn))
+void SHouseControlsHudWidget::PlacePrompt(const FVector2f& Size, const float DeltaSeconds)
+{
+    const APlayerController* Player = OwnerHUD->GetOwningPlayerController();
+    const FSlateRect Safe = FHouseUiFrame::Fit(Size).Safe;
+    FVector2f Wanted(0.5f * Size.X, Safe.Bottom - PromptBottom);
+    const FHouseHudLens Lens(Player, Size);
+    if (FVector2f Point; Shown.Place.IsSet() && Lens.IsValid() && Lens.Find(Shown.Place.GetValue(), Point))
     {
-        NearbyActionsPawn.Reset();
-        PromptAlpha = 0.f;
-        return;
+        // Always whole, and clear of the clock and Mom's aim.
+        Wanted.X = FMath::Clamp(Point.X, Safe.Left + 90.f, Safe.Right - 90.f);
+        Wanted.Y = FMath::Clamp(Point.Y, Safe.Top + 120.f, Safe.Bottom - PromptBottom);
+        const FVector2f Off = Wanted - 0.5f * Size;
+        if (FMath::Abs(Off.X) < 90.f && FMath::Abs(Off.Y) < 56.f) { Wanted.Y = 0.5f * Size.Y + (Off.Y > 0.f ? 56.f : -56.f); }
     }
-
-    const bool bRefreshNearby = NearbyActionsPawn.Get() != Pawn || NearbyActionsPhase != Phase ||
-        InCurrentTime >= NextNearbyActionUpdate;
-    if (bRefreshNearby)
-    {
-        NearbyActionsPawn = Pawn;
-        NearbyActionsPhase = Phase;
-        NextNearbyActionUpdate = InCurrentTime + .08;
-        NearbyProp.Reset();
-        NearbySpot.Reset();
-        NearbyMomSpot.Reset();
-        NearbyMischief.Reset();
-        NearbyNoise.Reset();
-        NearbyPhone.Reset();
-        bNearbyMantle = false;
-        bNearbyPlaypen = false;
-        bNearbyDownedKid = false;
-    }
-
-    Snap.Phase = Phase;
-    Snap.bKeySpaceDown = PC->IsInputKeyDown(EKeys::SpaceBar);
-    Snap.bKeyCtrlDown = PC->IsInputKeyDown(EKeys::LeftControl);
-    Snap.bKeyCDown = PC->IsInputKeyDown(EKeys::C);
-    Snap.bKeyRDown = PC->IsInputKeyDown(EKeys::R);
-    Snap.bKeyQDown = PC->IsInputKeyDown(EKeys::Q);
-    Snap.bKeyEDown = PC->IsInputKeyDown(EKeys::E);
-    Snap.bKeyVDown = PC->IsInputKeyDown(EKeys::V);
-    Snap.bKeyFDown = PC->IsInputKeyDown(EKeys::F);
-    Snap.bKeyGDown = PC->IsInputKeyDown(EKeys::G);
-    Snap.bKeyHDown = PC->IsInputKeyDown(EKeys::H);
-    Snap.bKeyXDown = PC->IsInputKeyDown(EKeys::X);
-    Snap.bMouseLeftDown = PC->IsInputKeyDown(EKeys::LeftMouseButton);
-
-    const float LocalNow = World->GetTimeSeconds();
-    UrgencyPulse = 0.5f + 0.5f * FMath::Sin(LocalNow * 12.f);
-
-    if (AHouseHider* Hider = Cast<AHouseHider>(Pawn))
-    {
-        Snap.bVisible = true;
-        Snap.bMom = false;
-        Snap.bCarried = Hider->Detention == EHouseDetention::Carried;
-        Snap.FartCooldownRemaining = Hider->GetFartCooldownRemaining();
-        Snap.FartCooldownRatio = FMath::Clamp(Snap.FartCooldownRemaining / HouseFartTuning::CooldownSeconds, 0.f, 1.f);
-        Snap.bCanFart = Hider->CanFartNow();
-        Snap.bCanCry = Hider->CanCryNow();
-        Snap.CryCooldownRemaining = Snap.bCarried ? Hider->GetCryCooldownRemaining() : 0.f;
-        Snap.CryCooldownRatio = FMath::Clamp(Snap.CryCooldownRemaining / HouseCryTuning::BurstCooldownSeconds, 0.f, 1.f);
-        if (Hider->Detention != EHouseDetention::Free)
-        {
-            // Mom is carrying the kid: keep only the cry and fart tiles.
-            Snap.bHasDock = Snap.bCarried;
-            Snap.Prompt = EPromptType::None;
-            PromptAlpha = FMath::FInterpTo(PromptAlpha, 0.f, InDeltaTime, 14.f);
-            return;
-        }
-
-        Snap.bHasDock = true;
-        Snap.bIsHiding = (Hider->HideSpot != nullptr);
-        Snap.bCanJump = !Snap.bIsHiding && Hider->CanJump();
-        Snap.bIsCrouched = Hider->bIsCrouched;
-        Snap.bIsRagdoll = Hider->bRagdoll;
-        Snap.bHasLegos = Hider->bHasLegos;
-        Snap.bCanDropLegos = Hider->CanDropLegos();
-        Snap.RollCooldownRemaining = Hider->GetDodgeRollCooldownRemaining();
-        Snap.RollCooldownRatio = FMath::Clamp(Snap.RollCooldownRemaining / HouseMovementTuning::DodgeRollCooldown, 0.f, 1.f);
-        Snap.RagdollCooldownRemaining = Hider->GetRagdollCooldownRemaining();
-        Snap.RagdollCooldownRatio = FMath::Clamp(Snap.RagdollCooldownRemaining / 0.45f, 0.f, 1.f);
-
-        const bool bCanProbe = !Hider->bRagdoll && !Hider->HideSpot;
-        Snap.bYeetAvailablePhase = Phase == EHousePhase::Chaos && !Hider->bUsedSabotage && !Snap.bIsHiding;
-        if (bRefreshNearby && bCanProbe)
-        {
-            bNearbyMantle = Hider->CanMantleNow();
-            NearbySpot = Hider->FindNearbySpot();
-            NearbyMischief = Hider->FindNearbyMischief();
-            if (Snap.bYeetAvailablePhase)
-            {
-                NearbyProp = Hider->FindNearbyProp();
-            }
-        }
-        const AHouseProp* Prop = bCanProbe && Snap.bYeetAvailablePhase ? NearbyProp.Get() : nullptr;
-        Snap.bCanMantle = bCanProbe && !Snap.bIsCrouched && bNearbyMantle;
-        Snap.bCanYeetNow = (Prop != nullptr);
-
-        const AHouseHUD::FPlaypenPrompt& Playpen = HUD->GetPlaypenPrompt(*Hider);
-        const bool bLockOverlayActive = Playpen.Cage.IsValid() && (Playpen.bSolving || Playpen.PrisonerCount > 0);
-
-        if (bLockOverlayActive)
-        {
-            Snap.Prompt = EPromptType::None;
-        }
-        else if (Hider->HideSpot)
-        {
-            Snap.SpotName = Hider->HideSpot->SpotName;
-            Snap.bDustySpot = Hider->HideSpot->bDusty;
-            Snap.DustPercent = Hider->DustPercent;
-            Snap.SneezeKey = Hider->SneezeKey;
-            const double ServerNow = GameState->GetServerWorldTimeSeconds();
-            Snap.SneezeTimeRatio = Snap.SneezeKey != 0
-                ? FMath::Clamp(static_cast<float>((Hider->SneezeDeadline - ServerNow) / 1.8), 0.f, 1.f)
-                : 0.f;
-            Snap.Prompt = (Hider->HideSpot->bDusty && Hider->SneezeKey != 0)
-                ? EPromptType::SneezeSuppress : EPromptType::ExitSpot;
-        }
-        else if (Hider->bRagdoll)
-        {
-            Snap.Prompt = EPromptType::GetUp;
-        }
-        else
-        {
-            const AHouseSpot* Spot = NearbySpot.Get();
-            if (const AActor* Mischief = NearbyMischief.Get())
-            {
-                // Already the closest thing E can reach.
-                const AHouseAppliance* Appliance = Cast<AHouseAppliance>(Mischief);
-                const AHouseEventPickup* Pickup = Cast<AHouseEventPickup>(Mischief);
-                Snap.ApplianceName = Appliance ? Appliance->ApplianceName : Pickup ? FString(Pickup->GetKidPrompt()) : FString();
-                Snap.Prompt = Appliance ? EPromptType::TurnOn : Pickup ? EPromptType::UsePickup : EPromptType::TakeLegos;
-            }
-            else if (Hider->CanPlaceDecoy())
-            {
-                Snap.ApplianceName = Spot ? TEXT("PLACE DECOY  •  ") + Spot->SpotName.ToUpper() : FString(TEXT("PLACE DECOY"));
-                Snap.Prompt = EPromptType::UsePickup;
-            }
-            else if (Spot && Prop)
-            {
-                Snap.SpotName = Spot->SpotName;
-                Snap.PropName = Prop->PropName;
-                Snap.Prompt = EPromptType::HideOrYeet;
-            }
-            else if (Spot)
-            {
-                Snap.SpotName = Spot->SpotName;
-                Snap.Prompt = EPromptType::HideSpot;
-            }
-            else if (Prop)
-            {
-                Snap.PropName = Prop->PropName;
-                Snap.Prompt = EPromptType::YeetProp;
-            }
-        }
-        PromptAlpha = FMath::FInterpTo(PromptAlpha, Snap.Prompt != EPromptType::None ? 1.f : 0.f, InDeltaTime, 14.f);
-        return;
-    }
-
-    if (const AHouseSeeker* Seeker = Cast<AHouseSeeker>(Pawn))
-    {
-        if (Phase != EHousePhase::Hunt)
-        {
-            return;
-        }
-        const double ServerNow = GameState->GetServerWorldTimeSeconds();
-        Snap.bVisible = true;
-        Snap.bMom = true;
-        Snap.bHasDock = true;
-        Snap.bMomStunned = (Seeker->StunnedUntil > ServerNow);
-        Snap.bMomCheckingSpot = (Seeker->CheckBusyUntil > ServerNow);
-        Snap.bMomSlipperInFlight = (Seeker->Slipper && Seeker->Slipper->bInFlight);
-        Snap.bMomCarrying = (Seeker->CarriedKid != nullptr);
-        Snap.bMomCharging = Seeker->GetChargeAlpha() > 0.02f;
-        Snap.MomSlipperCooldownRemaining = Seeker->GetSlipperCooldownRemaining(ServerNow);
-        Snap.MomSlipperCooldownRatio = Seeker->GetSlipperCooldownRatio(ServerNow);
-        Snap.bMomSlipperReady = Seeker->IsSlipperReady(ServerNow);
-
-        if (bRefreshNearby || Snap.bMomCarrying != bWasCarrying)
-        {
-            bNearbyPlaypen = Snap.bMomCarrying && AHouseCage::FindReachable(*Seeker);
-            bNearbyDownedKid = !Snap.bMomCarrying && !Snap.bMomStunned && !Snap.bMomCheckingSpot && Seeker->FindDownedKid();
-            NearbyMomSpot = (!Snap.bMomCarrying && !Snap.bMomStunned && !Snap.bMomCheckingSpot && !bNearbyDownedKid)
-                ? Seeker->FindNearbySpot() : nullptr;
-            NearbyNoise = (!Snap.bMomCarrying && !Snap.bMomStunned && !Snap.bMomCheckingSpot && !bNearbyDownedKid)
-                ? Seeker->FindNoisyAppliance() : nullptr;
-            NearbyPhone = (!Snap.bMomCarrying && !Snap.bMomStunned && !Snap.bMomCheckingSpot && !bNearbyDownedKid)
-                ? Seeker->FindRingingPhone() : nullptr;
-            bWasCarrying = Snap.bMomCarrying;
-        }
-        if (Seeker->CarriedKid)
-        {
-            Snap.bMomCanInteract = bNearbyPlaypen && !Snap.bMomStunned && !Snap.bMomCheckingSpot;
-            Snap.CarrySecondsLeft = FMath::Max(0, FMath::CeilToInt(Seeker->CarriedKid->KnockdownEndsAt - ServerNow));
-            Snap.Prompt = bNearbyPlaypen ? EPromptType::DepositBaby : EPromptType::MoveToPlaypen;
-        }
-        else if (!Snap.bMomStunned && !Snap.bMomCheckingSpot && bNearbyDownedKid)
-        {
-            Snap.bMomCanInteract = true;
-            Snap.Prompt = EPromptType::CarryBaby;
-        }
-        else if (const AHouseEventPhone* Phone = NearbyPhone.Get(); !Snap.bMomStunned && !Snap.bMomCheckingSpot && Phone && Phone->IsAvailable())
-        {
-            Snap.bMomCanInteract = true;
-            Snap.Prompt = EPromptType::AnswerPhone;
-        }
-        else if (const AHouseAppliance* Noise = NearbyNoise.Get(); !Snap.bMomStunned && !Snap.bMomCheckingSpot && Noise && Noise->IsRunning())
-        {
-            Snap.bMomCanInteract = true;
-            Snap.ApplianceName = Noise->ApplianceName;
-            Snap.Prompt = EPromptType::TurnOff;
-        }
-        else if (const AHouseSpot* Spot = NearbyMomSpot.Get(); !Snap.bMomStunned && !Snap.bMomCheckingSpot && Spot)
-        {
-            Snap.bMomCanInteract = true;
-            Snap.bMomCanCheckSpot = true;
-            Snap.SpotName = Spot->SpotName;
-            Snap.Prompt = EPromptType::CheckSpot;
-        }
-        PromptAlpha = FMath::FInterpTo(PromptAlpha, Snap.Prompt != EPromptType::None ? 1.f : 0.f, InDeltaTime, 14.f);
-    }
+    PromptAt = bPromptMoved ? Wanted : FVector2f(FMath::Vector2DInterpTo(FVector2D(PromptAt), FVector2D(Wanted), DeltaSeconds, 18.f));
+    bPromptMoved = false;
+    PromptBox->SetRenderTransform(FSlateRenderTransform(PromptAt - 0.5f * FVector2f(PromptBox->GetDesiredSize())));
 }

@@ -1,42 +1,53 @@
 #include "HouseWorldRegistry.h"
 
-void UHouseWorldRegistry::GatherCarpetAreas(const UWorld* World, TArray<FBox>& OutAreas)
+void UHouseWorldRegistry::GatherSurfaceAreas(const UWorld* World, TArray<FSurfaceArea>& OutAreas)
 {
-    static const FName CarpetTag(TEXT("StepSurface.Carpet"));
+    static const FName CarpetTag(TEXT("StepSurface.Carpet")), WaterTag(TEXT("StepSurface.Water"));
     for (TActorIterator<AActor> It(const_cast<UWorld*>(World)); It; ++It)
     {
-        if (It->ActorHasTag(CarpetTag))
+        const bool bWater = It->ActorHasTag(WaterTag);
+        if (bWater || It->ActorHasTag(CarpetTag))
         {
             FVector Origin, Extent;
             It->GetActorBounds(false, Origin, Extent);
-            OutAreas.Emplace(Origin - Extent - FVector(0.0, 0.0, 12.0), Origin + Extent + FVector(0.0, 0.0, 30.0));
+            // Feet stand a little above a rug, and well below the surface of the water.
+            const FVector Below(0.0, 0.0, bWater ? 60.0 : 12.0);
+            OutAreas.Add({FBox(Origin - Extent - Below, Origin + Extent + FVector(0.0, 0.0, bWater ? 4.0 : 30.0)),
+                bWater ? EHouseStepSurface::Water : EHouseStepSurface::Carpet});
         }
     }
 }
 
-bool UHouseWorldRegistry::IsOnCarpet(const UWorld* World, const FVector& Foot)
+bool UHouseWorldRegistry::FSurfaceArea::Contains(const FVector& Foot) const
+{
+    // The paddling pool is round.
+    const FVector Out = (Foot - Box.GetCenter()) / Box.GetExtent();
+    return Box.IsInsideOrOn(Foot) && (Surface != EHouseStepSurface::Water || Out.SizeSquared2D() <= 1.0);
+}
+
+TOptional<EHouseStepSurface> UHouseWorldRegistry::FindAreaSurface(const UWorld* World, const FVector& Foot)
 {
     if (!World)
     {
-        return false;
+        return {};
     }
     UHouseWorldRegistry* Registry = World->HasBegunPlay() ? Find(World) : nullptr;
-    TArray<FBox> Uncached;
-    if (Registry && !Registry->bCarpetAreasGathered)
+    TArray<FSurfaceArea> Uncached;
+    if (Registry && !Registry->bSurfaceAreasGathered)
     {
-        GatherCarpetAreas(World, Registry->CarpetAreas);
-        Registry->bCarpetAreasGathered = true;
+        GatherSurfaceAreas(World, Registry->SurfaceAreas);
+        Registry->bSurfaceAreasGathered = true;
     }
     else if (!Registry)
     {
-        GatherCarpetAreas(World, Uncached);
+        GatherSurfaceAreas(World, Uncached);
     }
-    for (const FBox& Area : Registry ? Registry->CarpetAreas : Uncached)
+    for (const FSurfaceArea& Area : Registry ? Registry->SurfaceAreas : Uncached)
     {
-        if (Area.IsInsideOrOn(Foot))
+        if (Area.Contains(Foot))
         {
-            return true;
+            return Area.Surface;
         }
     }
-    return false;
+    return {};
 }

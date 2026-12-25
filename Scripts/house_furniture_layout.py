@@ -165,7 +165,10 @@ def apply(actors, assets):
                 item.tags = [tag for tag in item.tags if str(tag) != "MantleSurface"]
 
     def furniture(labels, height, xy=None, width=None, depth=None, floor=0):
-        resize_group(group(*labels), xy, height, width, depth, floor)
+        # A model and the plain boxes that make it solid come from different scripts: each fills the place by itself.
+        models = [label for label in labels if label.startswith("Cute ")]
+        for part in (models, [label for label in labels if label not in models]):
+            resize_group(group(*part), xy, height, width, depth, floor)
 
     # The seating island leaves the playpen gate and the hall approach outside its chase loop.
     furniture(("Living room | rug",), 3, (-858, 338), 830, 830, 0.35)
@@ -236,8 +239,8 @@ def apply(actors, assets):
     # Reuse actual physics props, keeping decoration off the playable collision channels.
     prop("the yellow lamp", "Decorations/SM_Book_08", (-908, 220), 73, 12, -15, throwable=True)
     prop("the red toy", "Decorations/SM_Toy_03", (-1792, 568), 4, 29, 32, throwable=True)
-    prop("the floor lamp", "Decorations/SM_Toy_02", (-724, 492), 75, 31, -40, throwable=True)
-    prop("the blue tin", "Decorations/SM_Book_03", (-989, 475), 75, 10, 34, throwable=True)
+    prop("the floor lamp", "Decorations/SM_Toy_02", (-724, 461), 75, 31, 86, throwable=True)
+    prop("the blue tin", "Decorations/SM_Book_03", (-989, 457), 75, 10, 34, throwable=True)
     for internal, display in (("the yellow lamp", "the coffee-table paperback"), ("the red toy", "the playpen toy car"),
                               ("the floor lamp", "the sofa toy plane"), ("the blue tin", "the sofa picture book")):
         only(internal, ue.HouseProp).set_editor_property("prop_name", display)
@@ -264,17 +267,14 @@ def apply(actors, assets):
     else:
         retire("Living media | console")
     retire("Living Modern TV")
-    box("Living media | television chassis", (-847, 1401, 220), (278, 30, 151), "M_Wood")
-    box("Living media | television screen", (-847, 1384, 221), (260, 5, 131), "M_Ink")
-    box("Living media | standby indicator", (-725, 1382, 149), (5, 2, 3), "M_Mint")
+    box("Living media | television screen", (-847, 1427.3, 221), (260, 5, 131), "M_Ink")
+    box("Living media | standby indicator", (-725, 1425.3, 159), (5, 2, 3), "M_Mint")
     box("Living media | console collision", (-847, 1355, 47), (305, 94, 94), blocking=True, mantle=True)
-    for label, x in (("Living Speaker Left", -1047), ("Living Speaker Right", -650)):
+    for label, x in (("Living Speaker Left", -1047), ("Living Speaker Right", -674)):
         resize_group(group(label), (x, 1359), 117)
-    for index, (x, height) in enumerate(((-1005, 92), (-835, 115), (-668, 74)), 1):
-        box(f"Living gallery | frame {index}", (x, 1420, 335 + (index % 2) * 31),
-            (height * 0.82, 10, height), "M_Wood")
-        box(f"Living gallery | print {index}", (x, 1414, 335 + (index % 2) * 31),
-            (height * 0.67, 4, height - 13), ("M_Mint", "M_Yellow", "M_Rug")[index - 1])
+    for index, (x, z, height, finish) in enumerate(((-1005, 366, 92, "M_Mint"), (-852, 352, 115, "M_Yellow"), (-648, 366, 74, "M_Rug")), 1):
+        box(f"Living gallery | frame {index}", (x, 1425, z), (height * 0.82, 10, height), "M_Wood")
+        box(f"Living gallery | print {index}", (x, 1419, z), (height * 0.67, 4, height - 13), finish)
     for old_frame in group("Living gallery frame"):
         actors.destroy_actor(old_frame)
     for i, x in enumerate((-1462, -1280), 1):
@@ -285,10 +285,7 @@ def apply(actors, assets):
     for i, (x, z) in enumerate(((-1430, 13), (-1348, 97), (-1400, 178), (-1331, 248)), 1):
         prop(f"Living bookshelf | books {i}", "Decorations/SM_Book_03", (x, 1352), z, 22, i * 11)
     prop("Living | rubber plant", "Plants/SM_Plants_19", (-1699, 1295), 0, 165, 33)
-    prop("Living | media plant", "Plants/SM_Plants_15", (-604, 1347), 0, 125, -20)
-    for i, y in enumerate((-760, -705, -650, -400, -355, -310), 1):
-        box(f"Living curtains | fold {i}", (-1914 + i % 2 * 6, y, 279), (29, 52, 440), "M_Rug", shape=CYLINDER)
-    box("Living curtains | rod", (-1906, -533, 509), (14, 508, 14), "M_Wood")
+    prop("Living | media plant", "Plants/SM_Plants_15", (-478, 1340), 0, 125, -20)
     canopy = box("Living room | ceiling finish", (-970, 0, 613), (1938, 2858, 16), "M_Wall")
     canopy.static_mesh_component.set_editor_property("cast_shadow", False)
     canopy.tags = [ue.Name("LobbyScenery")]
@@ -315,7 +312,7 @@ def apply(actors, assets):
     furniture(("Fridge", "Fridge | door", "Fridge | handle", "Cute Fridge"), 330, (1500, 1110), 206, 226)
     furniture(("Washing machine", "Washing machine | porthole", "Cute Washer"), 150, (1000, 1170), 192, 174)
     furniture(("Cabinet", "Cute Kitchen Cabinet"), 150, (1740, 240), 168, 185)
-    furniture(("Kitchen Stove",), 150, (1825, -240), 151, 150)
+    furniture(("Kitchen Stove",), 150, (1825, -160), 151, 150)
     furniture(("Cute Dining Table",), 128, (1450, -678), 305, 161)
     for item in group("Cute Dining Table"):
         profile(item, False)
@@ -323,18 +320,18 @@ def apply(actors, assets):
         box("Kitchen dining | tabletop collision", (1450, -678, 121), (300, 158, 14), blocking=True, mantle=True)
         for i, (x, y) in enumerate(((1321, -736), (1579, -736), (1321, -620), (1579, -620)), 1):
             box(f"Kitchen dining | leg collision {i}", (x, y, 57), (15, 15, 114), blocking=True)
-    furniture(("Cute Dining Chair South",), 145, (1450, -836))
-    furniture(("Cute Dining Chair North",), 145, (1450, -516))
+    # To either side, so Mom has room to stand at the Blender on the table.
+    furniture(("Cute Dining Chair South",), 145, (1285, -836))
+    furniture(("Cute Dining Chair North",), 145, (1555, -516))
     furniture(("Cute Desk",), 128, (-1740, -932), 151, 233)
     furniture(("Cute Gaming Chair",), 154, (-1575, -932))
     furniture(("Cute Exercise Bike",), 176, (-1800, 1115))
     furniture(("Cute Plant NW",), 155)
-    furniture(("Cute Grandfather Clock",), 298)
+    furniture(("Cute Grandfather Clock",), 298, (-592, 1340))
     furniture(("Kitchen Sink Station",), 150, (1825, -487), 145, 154)
-    furniture(("Kitchen Range Hood",), 125, (1830, -240), 87, 137, 255)
+    furniture(("Kitchen Range Hood",), 125, (1906, -160), 87, 137, 255)
     furniture(("Bathroom Washer Dryer",), 230)
     furniture(("Kitchen recipe sheet",), 4.5, (1180, 351), None, None, 150.2)
-    furniture(("Kitchen wall cabinet",), 123, (1628, 539), 145, 145, 239)
     furniture(("Counter lamp valance",), 17, (1568, 470), 232, 18, 228)
     furniture(("Wall vent | shelf", "Wall vent | grill", "Wall vent | slat"), 114,
               (1710, 491), 203, 159, 151)
@@ -356,9 +353,11 @@ def apply(actors, assets):
     furniture(("Kids Box Step Mid",), 112, (-1375, 3825))
     furniture(("Mom King Bed", "Master Bed | Collider"), 154, (1320, 3960), 351, 371)
     furniture(("Hallway Linen Cabinet", "Hallway Cabinet | Collider"), 195, (820, 1927), 190, 114)
-    spot("Hallway cabinet", (820, 1859, 74), 90, (23, 63, 65), (-105, 0, -42))
-    spot("Under the bunk bed", (-1527, 3920, 60), 0, (23, 65, 48), (108, 0, -30))
-    spot("Under Mom's bed", (1320, 3764, 59), 90, (23, 65, 48), (-111, 0, -30))
+    # expand_house_map.py places these three together with their rooms.
+    if only("Hallway cabinet", ue.HouseSpot):
+        spot("Hallway cabinet", (820, 1859, 74), 90, (23, 63, 65), (-105, 0, -42))
+        spot("Under the bunk bed", (-1527, 3920, 60), 0, (23, 65, 48), (108, 0, -30))
+        spot("Under Mom's bed", (1320, 3764, 59), 90, (23, 65, 48), (-111, 0, -30))
     for label in ("Master Nightstand Left", "Master Nightstand Right"):
         furniture((label,), 96)
     for label, xy, z, height in (
@@ -366,7 +365,7 @@ def apply(actors, assets):
         ("Master reading book", (1180, 2650), 72, 12),
         ("Master Radio", (1745, 4153), 96, 29), ("Kids Laptop", (-750, 2740), 128, 36),
         ("Kids Homework", (-763, 2833), 128, 3),
-        ("Kids Book Stack", (-770, 2605), 128, 19), ("Kids half-built airplane", (-770, 2690), 128, 30),
+        ("Kids Book Stack", (-770, 2600), 0, 19), ("Kids half-built airplane", (-770, 2690), 128, 30),
         ("Kids homework pages", (-766, 2800), 128, 3),
         ("Cute PC", (-1780, -925), 128, 84), ("Cute Keyboard", (-1713, -926), 128, 7),
         ("Cute Mouse", (-1713, -880), 128, 5),
@@ -382,9 +381,7 @@ def apply(actors, assets):
     for label, position, radius, intensity, color in (
         ("Living floor lamp glow", (-196, 660, 203), 560, 640, (255, 192, 119)),
         ("Living table lamp glow", (-1153, 1353, 154), 480, 510, (255, 186, 102)),
-        ("Living TV bounce", (-848, 1322, 219), 385, 42, (139, 173, 232)),
-        ("Living window bounce", (-1750, -525, 406), 765, 640, (180, 210, 255)),
-        ("Living west bounce", (-1670, 10, 397), 990, 810, (255, 217, 179)),
+        ("Living TV bounce", (-848, 1365, 219), 385, 42, (139, 173, 232)),
         ("Master bedside glow", (1770, 4178, 163), 420, 325, (255, 196, 130)),
     ):
         light = spawn(label, ue.PointLight, ue.Vector(*position), ue.Rotator())

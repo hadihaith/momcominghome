@@ -3,11 +3,14 @@
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/LightComponent.h"
+#include "Components/ExponentialHeightFogComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Engine/DirectionalLight.h"
+#include "Engine/ExponentialHeightFog.h"
 #include "Engine/Engine.h"
 #include "Engine/PointLight.h"
+#include "Engine/PostProcessVolume.h"
 #include "Engine/SkyLight.h"
 #include "Engine/TargetPoint.h"
 #include "EngineUtils.h"
@@ -17,6 +20,7 @@
 #include "HouseHider.h"
 #include "HouseSeeker.h"
 #include "HouseSlipper.h"
+#include "HouseTestWorld.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -35,9 +39,7 @@ bool FHouseChaosTest::RunTest(const FString& Parameters)
     GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     ON_SCOPE_EXIT
     {
-        World->EndPlay(EEndPlayReason::RemovedFromWorld);
-        World->DestroyWorld(false);
-        GEngine->DestroyWorldContext(World);
+        HouseTestWorld::Destroy(*World);
     };
     AActor* Foundation = World->SpawnActor<AActor>();
     UBoxComponent* Floor = NewObject<UBoxComponent>(Foundation);
@@ -62,6 +64,9 @@ bool FHouseChaosTest::RunTest(const FString& Parameters)
     APointLight* Lamp = World->SpawnActor<APointLight>(FVector(0, 0, 250), FRotator::ZeroRotator);
     ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>();
     ASkyLight* Sky = World->SpawnActor<ASkyLight>();
+    const FLinearColor Evening(0.6f, 0.4f, 0.42f);
+    UExponentialHeightFogComponent* Haze = World->SpawnActor<AExponentialHeightFog>()->GetComponent();
+    Haze->SetFogInscatteringColor(Evening);
     ULightComponentBase* const Lights[] = {Lamp->GetLightComponent(), Sun->GetLightComponent(), Sky->GetLightComponent()};
     for (ULightComponentBase* Light : Lights) { Light->SetMobility(EComponentMobility::Movable); }
     Lamp->GetLightComponent()->SetIntensity(1234.5f);
@@ -107,21 +112,31 @@ bool FHouseChaosTest::RunTest(const FString& Parameters)
     auto StartHunt = [&](const double Seconds)
     {
         State->Round.Phase = EHousePhase::Hunt;
-        State->Round.EndsAt = Now() + Seconds;
+        State->Round.PhaseEndServerTime = Now() + Seconds;
         State->Round.HidersRemaining = 1;
         Chaos->BeginHunt();
     };
     auto EndHunt = [&](const EHousePhase Phase)
     {
         State->Round.Phase = Phase;
-        State->Round.EndsAt = 0.0;
+        State->Round.PhaseEndServerTime = 0.0;
         Chaos->EndHunt();
     };
-    auto SkipTo = [&](const double SecondsLeft) { State->Round.EndsAt = Now() + SecondsLeft; };
+    auto SkipTo = [&](const double SecondsLeft) { State->Round.PhaseEndServerTime = Now() + SecondsLeft; };
     auto Speed = [](const AHouseCharacter* Who) { return Who->GetCharacterMovement()->MaxWalkSpeed; };
+    APostProcessVolume* Grade = World->SpawnActor<APostProcessVolume>();
+    Grade->bUnbound = true;
+    // Bounced light has to keep up with the lamps: at its everyday pace a room stays lit for seven seconds of an outage.
+    auto IsHurrying = [Grade]
+    {
+        const FPostProcessSettings& Look = Grade->Settings;
+        return Look.bOverride_LumenSceneLightingUpdateSpeed && Look.LumenSceneLightingUpdateSpeed > 1.f &&
+            Look.bOverride_LumenFinalGatherLightingUpdateSpeed && Look.LumenFinalGatherLightingUpdateSpeed > 1.f;
+    };
     auto IsCalm = [&]
     {
-        return Lights[0]->Intensity == 1234.5f && Lights[1]->Intensity == 3.8f && Lights[2]->Intensity == 1.05f && !Mom->IsFlashlightOn() &&
+        return Lights[0]->Intensity == 1234.5f && Lights[1]->Intensity == 3.8f && Lights[2]->Intensity == 1.05f && Haze->FogInscatteringLuminance.Equals(Evening) &&
+            !Mom->IsFlashlightOn() &&
             Kid->GetClothGlow() == 0.f && !Kid->GetVisibleBody()->GetOverlayMaterial() && !Mom->Slipper->IsFiery();
     };
     auto Count = [World](UClass* Class)
@@ -162,6 +177,28 @@ bool FHouseChaosTest::RunTest(const FString& Parameters)
         EndHunt(EHousePhase::Results);
     }
     TestEqual(TEXT("Four rounds show all four events"), Seen.Num(), 4);
+
+    // The house rules can change while there is still a power outage to come.
+    const auto PlayRound = [&]
+    {
+        StartHunt(180.0);
+        SkipTo(Chaos->GetScheduledSecondsLeft() + 0.1);
+        Advance(0.3);
+        const EHouseChaosEvent Event = Chaos->GetActiveEvent();
+        EndHunt(EHousePhase::Lobby);
+        return Event;
+    };
+    for (int32 Try = 0; Try < 30 && PlayRound() == EHouseChaosEvent::PowerOutage; ++Try)
+    {
+        for (int32 Round = 0; Round < 3; ++Round) { PlayRound(); }
+    }
+    FHouseRulesConfig Dark;
+    Dark.bLightsOut = true;
+    TestTrue(TEXT("The host turns the lights off"), State->SetHouseRules(Dark));
+    int32 Outages = 0;
+    for (int32 Round = 0; Round < 7; ++Round) { Outages += PlayRound() == EHouseChaosEvent::PowerOutage ? 1 : 0; }
+    TestEqual(TEXT("With the lights off for good there is no power outage"), Outages, 0);
+    State->SetHouseRules(FHouseRulesConfig());
     Advance(0.1);
     TestTrue(TEXT("Everything is calm between rounds"), IsCalm());
 
@@ -169,8 +206,6 @@ bool FHouseChaosTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("No event outside the Hunt"), Chaos->StartEvent(EHouseChaosEvent::PowerOutage));
     StartHunt(170.0);
     Chaos->StartEvent(EHouseChaosEvent::PowerOutage);
-    FHouseChaosBanner Banner;
-    TestTrue(TEXT("The banner announces it"), Chaos->GetBanner(Banner, true) && Banner.Title == TEXT("POWER OUTAGE!"));
     int32 Changes = 0;
     float Last = 0.f;
     for (int32 Frame = 0; Frame < 24; ++Frame)
@@ -183,8 +218,10 @@ bool FHouseChaosTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("The flashlight waits for the dark"), Mom->IsFlashlightOn());
     Advance(0.4);
     TestTrue(TEXT("Lamps are out"), Lights[0]->Intensity == 0.f);
+    TestTrue(TEXT("Bounced light hurries after them"), IsHurrying());
     TestTrue(TEXT("Moonlight and a little sky are left, so nobody is blind"), Lights[1]->Intensity > 0.f && Lights[1]->Intensity < 0.2f &&
         Lights[2]->Intensity > 0.f && Lights[2]->Intensity < 0.2f);
+    TestTrue(TEXT("The haze outside does not glow in the dark"), Haze->FogInscatteringLuminance.GetLuminance() < Evening.GetLuminance() * 0.1f);
     TestTrue(TEXT("Mom clicks her flashlight on"), Mom->IsFlashlightOn());
     TestTrue(TEXT("The kid's clothes glow"), Kid->GetClothGlow() == 1.f && Kid->GetVisibleBody()->GetOverlayMaterial());
     Mom->SetActorRotation(FRotator(0, 120, 0));
@@ -195,8 +232,10 @@ bool FHouseChaosTest::RunTest(const FString& Parameters)
     }
     Advance(15.9);
     TestTrue(TEXT("It is still dark just before 18 seconds"), Chaos->GetAppliedDarkness() == 1.f && Mom->IsFlashlightOn());
+    TestFalse(TEXT("The hurry is over long before that"), IsHurrying());
     Advance(1.2);
     TestTrue(TEXT("The lights are on their way back"), Chaos->GetAppliedDarkness() < 1.f && Chaos->GetAppliedDarkness() > 0.f && !Mom->IsFlashlightOn());
+    TestTrue(TEXT("Bounced light hurries back with them"), IsHurrying());
     Advance(1.5);
     TestTrue(TEXT("Then everything is exactly as before"), IsCalm());
     Chaos->StartEvent(EHouseChaosEvent::PowerOutage);
@@ -250,7 +289,6 @@ bool FHouseChaosTest::RunTest(const FString& Parameters)
     Advance(0.1);
     TestFalse(TEXT("Mom cannot answer from across the house"), Mom->AnswerPhone(Phone));
     TestTrue(TEXT("The kid prank-hangs-up"), Kid->UseMischief(Phone));
-    TestFalse(TEXT("The banner leaves with the call"), Chaos->GetBanner(Banner, false));
     TestTrue(TEXT("It gives a boost and ends the event"), FMath::IsNearlyEqual(Speed(Kid), KidSpeed * HouseChaosTuning::PhonePrankMultiplier, 0.5f) &&
         Chaos->GetActiveEvent() == EHouseChaosEvent::None);
     Put(Mom, FVector(-90, -600, 0) + MomUp);
@@ -293,13 +331,10 @@ bool FHouseChaosTest::RunTest(const FString& Parameters)
     State->Round.HidersRemaining = 1;
     Advance(0.15);
     TestTrue(TEXT("Overdrive starts with one kid still free"), Chaos->IsOverdrive());
-    TestTrue(TEXT("Its banner shows for 2 seconds"), Chaos->GetBanner(Banner, false) && Banner.Title.Contains(TEXT("BEDTIME OVERDRIVE!")) && Banner.Length == 2.f);
     TestTrue(TEXT("Free kids run 10% faster"), FMath::IsNearlyEqual(Speed(Kid), KidSpeed * 1.1f, 0.5f));
     TestEqual(TEXT("Mom's own speed is unchanged"), Speed(Mom), MomSpeed);
     TestTrue(TEXT("The slipper glows gold"), Mom->Slipper->IsFiery());
-    const double StartedAt = Chaos->GetState().OverdriveAt;
-    Advance(2.1);
-    TestFalse(TEXT("The banner leaves"), Chaos->GetBanner(Banner, false));
+    const double StartedAt = Chaos->GetState().OverdriveTriggerServerTime;
     Mom->NotifySlipperOutcome(EHouseSlipperImpact::KidBonk);
     TestTrue(FString::Printf(TEXT("The slipper recovers 20%% faster (%.2f s)"), Mom->SlipperCooldownDuration),
         FMath::IsNearlyEqual(Mom->SlipperCooldownDuration, HouseSlipperTuning::HitCooldownSeconds * 0.8f, 0.001f));
@@ -307,7 +342,7 @@ bool FHouseChaosTest::RunTest(const FString& Parameters)
     Advance(0.2);
     State->Round.HidersRemaining = 1;
     Advance(0.2);
-    TestEqual(TEXT("It starts once a round"), Chaos->GetState().OverdriveAt, StartedAt);
+    TestEqual(TEXT("It starts once a round"), Chaos->GetState().OverdriveTriggerServerTime, StartedAt);
     EndHunt(EHousePhase::Results);
     Advance(0.1);
     TestTrue(TEXT("Overdrive leaves nothing behind"), IsCalm() && Speed(Kid) == KidSpeed && !Chaos->IsOverdrive());

@@ -1,16 +1,15 @@
 #include "HouseLullabyLockWidget.h"
 #include "Engine/World.h"
-#include "Fonts/CompositeFont.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "HouseGameState.h"
 #include "HouseHUD.h"
 #include "HouseHider.h"
+#include "HouseHudPaint.h"
+#include "HouseBindings.h"
 #include "HouseKeycapWidget.h"
+#include "HousePlayerState.h"
 #include "InputCoreTypes.h"
-#include "Misc/Paths.h"
-#include "Rendering/DrawElements.h"
-#include "Styling/CoreStyle.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSpacer.h"
@@ -21,37 +20,15 @@
 
 namespace
 {
-    const FLinearColor LockCardInk(0.03f, 0.035f, 0.055f, 0.92f);
-    const FLinearColor LockPanelInk(0.07f, 0.08f, 0.115f, 0.94f);
-    const FLinearColor LockBorderIdle(0.46f, 0.40f, 0.30f, 0.58f);
-    const FLinearColor LockCream(0.97f, 0.93f, 0.84f);
-    const FLinearColor LockGold(1.0f, 0.80f, 0.28f);
-    const FLinearColor LockMint(0.45f, 0.85f, 0.72f);
-    const FLinearColor LockRose(1.0f, 0.34f, 0.40f);
-    const FLinearColor LockMuted(0.65f, 0.66f, 0.70f);
-    const FLinearColor LockSlotDim(0.14f, 0.16f, 0.22f, 0.95f);
-
-    FSlateFontInfo LockFont(int32 Size, bool bStrong = false, int32 Tracking = 0)
-    {
-        static const TSharedRef<FCompositeFont> Family = []
-        {
-            const TSharedRef<FCompositeFont> Composite = MakeShared<FCompositeFont>();
-            const FString Folder = FPaths::ProjectContentDir() / TEXT("Slate/Fonts");
-            Composite->DefaultTypeface.Fonts.Emplace(FName(TEXT("Regular")), Folder / TEXT("Barlow-Regular.ttf"),
-                EFontHinting::Auto, EFontLoadingPolicy::LazyLoad);
-            Composite->DefaultTypeface.Fonts.Emplace(FName(TEXT("Semibold")), Folder / TEXT("Barlow-SemiBold.ttf"),
-                EFontHinting::Auto, EFontLoadingPolicy::LazyLoad);
-            return Composite;
-        }();
-        FSlateFontInfo Result(Family, Size, bStrong ? FName(TEXT("Semibold")) : FName(TEXT("Regular")));
-        Result.LetterSpacing = Tracking;
-        return Result;
-    }
-
-    const FSlateBrush* LockWhiteBrush()
-    {
-        return FCoreStyle::Get().GetBrush("WhiteBrush");
-    }
+    const FLinearColor LockCardInk = HouseHud::Ink.CopyWithNewOpacity(0.92f);
+    const FLinearColor LockPanelInk(0.065f, 0.034f, 0.090f, 0.94f);
+    const FLinearColor LockBorderIdle(0.46f, 0.34f, 0.36f, 0.58f);
+    const FLinearColor LockCream = HouseHud::Cream;
+    const FLinearColor LockGold = HouseHud::Gold;
+    const FLinearColor LockMint = HouseHud::Mint;
+    const FLinearColor LockRose = HouseHud::Coral;
+    const FLinearColor LockMuted = HouseHud::Muted;
+    const FLinearColor LockSlotDim(0.120f, 0.070f, 0.150f, 0.95f);
 
     class SLullabySymbolGlyph : public SLeafWidget
     {
@@ -77,73 +54,20 @@ namespace
         }
 
         virtual int32 OnPaint(const FPaintArgs&, const FGeometry& Geometry, const FSlateRect&,
-            FSlateWindowElementList& Elements, int32 Layer, const FWidgetStyle&, bool) const override
+            FSlateWindowElementList& Elements, int32 Layer, const FWidgetStyle& Style, bool) const override
         {
+            static constexpr EHouseIcon Notes[] = {EHouseIcon::Moon, EHouseIcon::Star, EHouseIcon::Cloud};
+            const FHouseHudPainter Painter(Geometry, Elements, Layer, Style);
+            const FVector2f Middle = 0.5f * Painter.GetSize();
+            const float Side = 2.f * FMath::Min(Middle.X, Middle.Y);
             const uint8 Note = NoteAttr.Get(0);
-            const FLinearColor Tint = ColorAttr.Get(LockCream);
-            const FVector2f Box = Geometry.GetLocalSize();
-            const float Side = FMath::Min(Box.X, Box.Y);
-            const FVector2f Origin = (Box - FVector2f(Side, Side)) * 0.5f;
-            auto Pt = [&](float X, float Y) { return Origin + FVector2f(X * Side, Y * Side); };
-            const float Stroke = FMath::Clamp(Side * 0.095f, 1.5f, 3.0f);
-
-            if (Note == 1)
+            if (Note >= 1 && Note <= UE_ARRAY_COUNT(Notes))
             {
-                TArray<FVector2f> Points;
-                constexpr int32 OuterSteps = 12;
-                for (int32 i = 0; i <= OuterSteps; ++i)
-                {
-                    const float Angle = FMath::DegreesToRadians(-68.f + (214.f * i) / OuterSteps);
-                    Points.Add(Pt(0.52f + 0.36f * FMath::Cos(Angle), 0.50f + 0.36f * FMath::Sin(Angle)));
-                }
-                constexpr int32 InnerSteps = 10;
-                for (int32 i = 0; i <= InnerSteps; ++i)
-                {
-                    const float Angle = FMath::DegreesToRadians(148.f - (196.f * i) / InnerSteps);
-                    Points.Add(Pt(0.64f + 0.26f * FMath::Cos(Angle), 0.44f + 0.26f * FMath::Sin(Angle)));
-                }
-                FSlateDrawElement::MakeLines(Elements, Layer, Geometry.ToPaintGeometry(), Points, ESlateDrawEffect::None, Tint, true, Stroke);
-            }
-            else if (Note == 2)
-            {
-                TArray<FVector2f> Points;
-                for (int32 i = 0; i <= 10; ++i)
-                {
-                    const float Radius = (i % 2 == 0) ? 0.41f : 0.17f;
-                    const float Angle = FMath::DegreesToRadians(-90.f + i * 36.f);
-                    Points.Add(Pt(0.50f + Radius * FMath::Cos(Angle), 0.53f + Radius * FMath::Sin(Angle)));
-                }
-                FSlateDrawElement::MakeLines(Elements, Layer, Geometry.ToPaintGeometry(), Points, ESlateDrawEffect::None, Tint, true, Stroke);
-            }
-            else if (Note == 3)
-            {
-                TArray<FVector2f> Points;
-                Points.Add(Pt(0.24f, 0.72f));
-                Points.Add(Pt(0.76f, 0.72f));
-                for (int32 i = 0; i <= 6; ++i)
-                {
-                    const float Angle = FMath::DegreesToRadians(90.f - i * 32.f);
-                    Points.Add(Pt(0.74f + 0.15f * FMath::Cos(Angle), 0.57f + 0.15f * FMath::Sin(Angle)));
-                }
-                for (int32 i = 0; i <= 8; ++i)
-                {
-                    const float Angle = FMath::DegreesToRadians(10.f - i * 24.f);
-                    Points.Add(Pt(0.51f + 0.23f * FMath::Cos(Angle), 0.44f + 0.22f * FMath::Sin(Angle)));
-                }
-                for (int32 i = 0; i <= 6; ++i)
-                {
-                    const float Angle = FMath::DegreesToRadians(-110.f - i * 26.f);
-                    Points.Add(Pt(0.26f + 0.14f * FMath::Cos(Angle), 0.58f + 0.14f * FMath::Sin(Angle)));
-                }
-                Points.Add(Pt(0.24f, 0.72f));
-                FSlateDrawElement::MakeLines(Elements, Layer, Geometry.ToPaintGeometry(), Points, ESlateDrawEffect::None, Tint, true, Stroke);
+                Painter.Icon(Notes[Note - 1], Middle, Side, ColorAttr.Get(LockCream));
             }
             else
             {
-                TArray<FVector2f> Diamond = {
-                    Pt(0.50f, 0.26f), Pt(0.74f, 0.50f), Pt(0.50f, 0.74f), Pt(0.26f, 0.50f), Pt(0.50f, 0.26f)
-                };
-                FSlateDrawElement::MakeLines(Elements, Layer, Geometry.ToPaintGeometry(), Diamond, ESlateDrawEffect::None, Tint, true, 1.5f);
+                Painter.Disc(Middle, 0.16f * Side, ColorAttr.Get(LockCream));
             }
             return Layer;
         }
@@ -172,7 +96,7 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
             })
             [
                 SNew(SBorder)
-                .BorderImage(LockWhiteBrush())
+                .BorderImage(HouseHud::GetRoundBrush(8))
                 .Padding(FMargin(2.f))
                 .BorderBackgroundColor_Lambda([this, SlotIdx]
                 {
@@ -195,7 +119,7 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
                 })
                 [
                     SNew(SBorder)
-                    .BorderImage(LockWhiteBrush())
+                    .BorderImage(HouseHud::GetRoundBrush(8))
                     .HAlign(HAlign_Center)
                     .VAlign(VAlign_Center)
                     .BorderBackgroundColor_Lambda([this, SlotIdx]
@@ -246,7 +170,7 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
             ];
     };
 
-    auto MakeNoteKeyTile = [this](uint8 NoteValue, const TCHAR* KeyText, const TCHAR* NameText, const TCHAR* PadText)
+    auto MakeNoteKeyTile = [this](uint8 NoteValue, const EHouseAction Action, const TCHAR* NameText)
     {
         const int32 ColorIdx = NoteValue - 1;
         return SNew(SBox)
@@ -260,7 +184,7 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
             })
             [
                 SNew(SBorder)
-                .BorderImage(LockWhiteBrush())
+                .BorderImage(HouseHud::GetRoundBrush(12))
                 .Padding(FMargin(1.5f))
                 .BorderBackgroundColor_Lambda([this, NoteValue, ColorIdx]
                 {
@@ -272,7 +196,7 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
                 })
                 [
                     SNew(SBorder)
-                    .BorderImage(LockWhiteBrush())
+                    .BorderImage(HouseHud::GetRoundBrush(12))
                     .Padding(FMargin(8.f, 7.f))
                     .BorderBackgroundColor_Lambda([this, NoteValue, ColorIdx]
                     {
@@ -303,7 +227,7 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
                             + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
                             [
                                 SNew(SKeycapBadge)
-                                .KeyLabel(FText::FromString(KeyText))
+                                .Action(Action)
                                 .Compact(true)
                                 .Style_Lambda([this, NoteValue]
                                 {
@@ -323,15 +247,8 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
                             [
                                 SNew(STextBlock)
                                 .Text(FText::FromString(NameText))
-                                .Font(LockFont(13, true, 50))
+                                .Font(HouseHud::TitleFont(15))
                                 .ColorAndOpacity(LockCream)
-                            ]
-                            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(4, 0, 0, 0)
-                            [
-                                SNew(STextBlock)
-                                .Text(FText::FromString(PadText))
-                                .Font(LockFont(10, false))
-                                .ColorAndOpacity(LockMuted)
                             ]
                         ]
                     ]
@@ -339,81 +256,19 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
             ];
     };
 
+    const TSharedRef<SHorizontalBox> Slots = SNew(SHorizontalBox);
+    for (int32 Index = 0; Index < HousePlaypenTiming::MaxCues; ++Index) { Slots->AddSlot().AutoWidth()[MakeSlotWidget(Index)]; }
+
     ChildSlot
     [
-        SNew(SBox)
+        SNew(SHouseSafeZoneContainer)
+        [SNew(SBox)
         .HAlign(HAlign_Center)
         .VAlign(VAlign_Bottom)
         .Padding(FMargin(0.f, 0.f, 0.f, 74.f))
         .Visibility_Lambda([this] { return Mode == EDisplayMode::Hidden ? EVisibility::Collapsed : EVisibility::HitTestInvisible; })
         [
             SNew(SOverlay)
-
-            + SOverlay::Slot()
-            [
-                SNew(SBox)
-                .Visibility_Lambda([this] { return Mode == EDisplayMode::Prompt ? EVisibility::Visible : EVisibility::Collapsed; })
-                [
-                    SNew(SBorder)
-                    .BorderImage(LockWhiteBrush())
-                    .BorderBackgroundColor_Lambda([this]
-                    {
-                        return Visual.State == EPlaypenLockState::CooldownPenalty ? LockRose.CopyWithNewOpacity(0.8f) : LockGold.CopyWithNewOpacity(0.75f);
-                    })
-                    .Padding(FMargin(1.5f))
-                    [
-                        SNew(SBorder)
-                        .BorderImage(LockWhiteBrush())
-                        .BorderBackgroundColor(LockCardInk)
-                        .Padding(FMargin(16.f, 10.f))
-                        [
-                            SNew(SVerticalBox)
-                            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
-                            [
-                                SNew(SHorizontalBox)
-                                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 9, 0)
-                                [
-                                    SNew(SBox)
-                                    .Visibility_Lambda([this]
-                                    {
-                                        return Visual.State == EPlaypenLockState::Idle ? EVisibility::Visible : EVisibility::Collapsed;
-                                    })
-                                    [
-                                        SNew(SKeycapBadge)
-                                        .KeyLabel(FText::FromString(TEXT("E")))
-                                        .Style(EHouseKeycapStyle::Highlight)
-                                        .bPressed_Lambda([this] { return bKeyEDown; })
-                                    ]
-                                ]
-                                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-                                [
-                                    SNew(STextBlock)
-                                    .Font(LockFont(15, true, 30))
-                                    .ColorAndOpacity_Lambda([this]
-                                    {
-                                        return Visual.State == EPlaypenLockState::CooldownPenalty ? LockRose : LockGold;
-                                    })
-                                    .Text_Lambda([this]
-                                    {
-                                        if (Visual.State == EPlaypenLockState::CooldownPenalty)
-                                        {
-                                            return FText::FromString(FString::Printf(TEXT("LOCK JAMMED!   Retry in %.1fs"), Visual.TimeRemaining));
-                                        }
-                                        if (Visual.State == EPlaypenLockState::ShowingCues || Visual.State == EPlaypenLockState::AwaitingInput)
-                                        {
-                                            const FString Name = RescuerName.IsEmpty() ? TEXT("Another baby") : RescuerName;
-                                            return FText::FromString(FString::Printf(TEXT("%s is picking the Lullaby Lock (%d/%d)"),
-                                                *Name, Visual.Progress, Visual.SequenceLength));
-                                        }
-                                        const TCHAR* Unit = PrisonerCount == 1 ? TEXT("KID") : TEXT("KIDS");
-                                        return FText::FromString(FString::Printf(TEXT("PICK LULLABY LOCK   •   FREE %d %s"), PrisonerCount, Unit));
-                                    })
-                                ]
-                            ]
-                        ]
-                    ]
-                ]
-            ]
 
             + SOverlay::Slot()
             [
@@ -425,7 +280,7 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
                 })
                 [
                     SNew(SBorder)
-                    .BorderImage(LockWhiteBrush())
+                    .BorderImage(HouseHud::GetRoundBrush(16))
                     .Padding(FMargin(1.5f))
                     .BorderBackgroundColor_Lambda([this]
                     {
@@ -436,22 +291,15 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
                     })
                     [
                         SNew(SBorder)
-                        .BorderImage(LockWhiteBrush())
+                        .BorderImage(HouseHud::GetRoundBrush(14))
                         .BorderBackgroundColor(LockCardInk)
                         .Padding(FMargin(18.f, 12.f))
                         [
                             SNew(SVerticalBox)
-                            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 0, 0, 2)
-                            [
-                                SNew(STextBlock)
-                                .Text(FText::FromString(TEXT("LULLABY LOCK")))
-                                .Font(LockFont(11, true, 140))
-                                .ColorAndOpacity(LockMuted)
-                            ]
                             + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 0, 0, 8)
                             [
                                 SNew(STextBlock)
-                                .Font(LockFont(16, true, 25))
+                                .Font(HouseHud::TitleFont(16))
                                 .ColorAndOpacity_Lambda([this]
                                 {
                                     if (Visual.State == EPlaypenLockState::CooldownPenalty) { return LockRose; }
@@ -459,38 +307,18 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
                                     if (Visual.State == EPlaypenLockState::UnlockedBurst) { return LockGold; }
                                     return LockGold;
                                 })
-                                .Text_Lambda([this]
-                                {
-                                    if (Visual.State == EPlaypenLockState::CooldownPenalty)
-                                    {
-                                        return FText::FromString(FString::Printf(TEXT("LOCK JAMMED! MOM HEARD THAT!   %.1fs"), Visual.TimeRemaining));
-                                    }
-                                    if (Visual.State == EPlaypenLockState::UnlockedBurst)
-                                    {
-                                        return FText::FromString(TEXT("JAILBREAK!"));
-                                    }
-                                    if (Visual.State == EPlaypenLockState::ShowingCues)
-                                    {
-                                        return FText::FromString(TEXT("WATCH THE LULLABY..."));
-                                    }
-                                    return FText::FromString(FString::Printf(TEXT("REPEAT NOW!   (%d / %d)   %ds"),
-                                        Visual.Progress, Visual.SequenceLength, FMath::CeilToInt32(Visual.TimeRemaining)));
-                                })
+                                .Text_Lambda([this] { return StatusLine; })
                             ]
                             + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 0, 0, 10)
                             [
-                                SNew(SHorizontalBox)
-                                + SHorizontalBox::Slot().AutoWidth()[MakeSlotWidget(0)]
-                                + SHorizontalBox::Slot().AutoWidth()[MakeSlotWidget(1)]
-                                + SHorizontalBox::Slot().AutoWidth()[MakeSlotWidget(2)]
-                                + SHorizontalBox::Slot().AutoWidth()[MakeSlotWidget(3)]
+                                Slots
                             ]
                             + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 0, 0, 8)
                             [
                                 SNew(SHorizontalBox)
-                                + SHorizontalBox::Slot().AutoWidth()[MakeNoteKeyTile(1, TEXT("1"), TEXT("MOON"), TEXT("X"))]
-                                + SHorizontalBox::Slot().AutoWidth()[MakeNoteKeyTile(2, TEXT("2"), TEXT("STAR"), TEXT("Y"))]
-                                + SHorizontalBox::Slot().AutoWidth()[MakeNoteKeyTile(3, TEXT("3"), TEXT("CLOUD"), TEXT("B"))]
+                                + SHorizontalBox::Slot().AutoWidth()[MakeNoteKeyTile(1, EHouseAction::Note1, TEXT("MOON"))]
+                                + SHorizontalBox::Slot().AutoWidth()[MakeNoteKeyTile(2, EHouseAction::Note2, TEXT("STAR"))]
+                                + SHorizontalBox::Slot().AutoWidth()[MakeNoteKeyTile(3, EHouseAction::Note3, TEXT("CLOUD"))]
                             ]
                             + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
                             [
@@ -500,7 +328,7 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
                                     SNew(SOverlay)
                                     + SOverlay::Slot()
                                     [
-                                        SNew(SBorder).BorderImage(LockWhiteBrush()).BorderBackgroundColor(LockSlotDim)
+                                        SNew(SBorder).BorderImage(HouseHud::GetRoundBrush(4)).BorderBackgroundColor(LockSlotDim)
                                     ]
                                     + SOverlay::Slot()
                                     [
@@ -512,7 +340,7 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
                                         }))
                                         [
                                             SNew(SBorder)
-                                            .BorderImage(LockWhiteBrush())
+                                            .BorderImage(HouseHud::GetRoundBrush(4))
                                             .BorderBackgroundColor_Lambda([this]
                                             {
                                                 if (Visual.State == EPlaypenLockState::CooldownPenalty) { return LockRose; }
@@ -529,22 +357,6 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
                                     ]
                                 ]
                             ]
-                            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
-                            [
-                                SNew(SHorizontalBox)
-                                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 3, 0)
-                                [SNew(SKeycapBadge).KeyLabel(FText::FromString(TEXT("1"))).Compact(true).bPressed_Lambda([this] { return bKeyOneDown; })]
-                                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 3, 0)
-                                [SNew(SKeycapBadge).KeyLabel(FText::FromString(TEXT("2"))).Compact(true).bPressed_Lambda([this] { return bKeyTwoDown; })]
-                                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
-                                [SNew(SKeycapBadge).KeyLabel(FText::FromString(TEXT("3"))).Compact(true).bPressed_Lambda([this] { return bKeyThreeDown; })]
-                                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 12, 0)
-                                [SNew(STextBlock).Text(FText::FromString(TEXT("PLAY NOTES"))).Font(LockFont(11, true, 30)).ColorAndOpacity(LockMuted)]
-                                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
-                                [SNew(SKeycapBadge).KeyLabel(FText::FromString(TEXT("ESC"))).Compact(true).bPressed_Lambda([this] { return bKeyEscDown; })]
-                                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-                                [SNew(STextBlock).Text(FText::FromString(TEXT("OR MOVE AWAY  CANCEL"))).Font(LockFont(11, true, 30)).ColorAndOpacity(LockMuted)]
-                            ]
                         ]
                     ]
                 ]
@@ -556,132 +368,28 @@ void SHouseLullabyLockWidget::Construct(const FArguments& InArgs)
                 .Visibility_Lambda([this] { return Mode == EDisplayMode::Detained ? EVisibility::Visible : EVisibility::Collapsed; })
                 [
                     SNew(SBorder)
-                    .BorderImage(LockWhiteBrush())
+                    .BorderImage(HouseHud::GetRoundBrush(14))
                     .BorderBackgroundColor_Lambda([this]
                     {
-                        if (Visual.State == EPlaypenLockState::CooldownPenalty) { return LockRose; }
-                        if (Visual.State == EPlaypenLockState::ShowingCues || Visual.State == EPlaypenLockState::AwaitingInput) { return LockMint; }
-                        return LockGold.CopyWithNewOpacity(0.7f);
+                        const FLinearColor& Rim = Visual.State == EPlaypenLockState::CooldownPenalty ? LockRose : LockGold;
+                        return Rim.CopyWithNewOpacity(0.35f + 0.5f * HouseHud::Pulse(FPlatformTime::Seconds(), HouseHud::RescuePulse));
                     })
                     .Padding(FMargin(1.5f))
                     [
                         SNew(SBorder)
-                        .BorderImage(LockWhiteBrush())
+                        .BorderImage(HouseHud::GetRoundBrush(12))
                         .BorderBackgroundColor(LockCardInk)
-                        .Padding(FMargin(18.f, 10.f))
+                        .Padding(FMargin(11.f, 3.f))
                         [
-                            SNew(SVerticalBox)
-                            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 0, 0, 4)
-                            [
-                                SNew(STextBlock)
-                                .Font(LockFont(15, true, 25))
-                                .ColorAndOpacity_Lambda([this]
-                                {
-                                    if (Visual.State == EPlaypenLockState::CooldownPenalty) { return LockRose; }
-                                    if (Visual.State == EPlaypenLockState::ShowingCues || Visual.State == EPlaypenLockState::AwaitingInput) { return LockMint; }
-                                    return LockGold;
-                                })
-                                .Text_Lambda([this]
-                                {
-                                    if (Visual.State == EPlaypenLockState::CooldownPenalty)
-                                    {
-                                        return FText::FromString(TEXT("LOCK JAMMED! MOM HEARD THE ALARM!"));
-                                    }
-                                    if (Visual.State == EPlaypenLockState::ShowingCues || Visual.State == EPlaypenLockState::AwaitingInput)
-                                    {
-                                        const FString Name = RescuerName.IsEmpty() ? TEXT("A teammate") : RescuerName;
-                                        return FText::FromString(FString::Printf(TEXT("RESCUE IN PROGRESS!   %s is picking the lock (%d/%d)"),
-                                            *Name, Visual.Progress, Visual.SequenceLength));
-                                    }
-                                    return FText::FromString(TEXT("LOCKED IN THE PLAYPEN   —   A free baby must pick the Lullaby Lock"));
-                                })
-                            ]
-                            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
-                            [
-                                SNew(SHorizontalBox)
-                                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 7, 0)
-                                [
-                                    SNew(SKeycapBadge)
-                                    .KeyLabel(FText::FromString(TEXT("V")))
-                                    .Compact(true)
-                                    .Style_Lambda([this] { return bKeyVDown ? EHouseKeycapStyle::Mint : EHouseKeycapStyle::Neutral; })
-                                    .bPressed_Lambda([this] { return bKeyVDown; })
-                                ]
-                                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-                                [
-                                    SNew(STextBlock)
-                                    .Text(FText::FromString(TEXT("Hold to warn teammates over proximity voice")))
-                                    .Font(LockFont(12, false))
-                                    .ColorAndOpacity(LockMuted)
-                                ]
-                            ]
+                            SNew(STextBlock)
+                            .Font(HouseHud::TitleFont(FHouseUIStyle::SmallestText))
+                            .ColorAndOpacity_Lambda([this] { return Visual.State == EPlaypenLockState::CooldownPenalty ? LockRose : LockGold; })
+                            .Text_Lambda([this] { return StatusLine; })
                         ]
                     ]
                 ]
             ]
-
-            + SOverlay::Slot()
-            [
-                SNew(SBox)
-                .Visibility_Lambda([this] { return Mode == EDisplayMode::Grace ? EVisibility::Visible : EVisibility::Collapsed; })
-                [
-                    SNew(SBorder)
-                    .BorderImage(LockWhiteBrush())
-                    .BorderBackgroundColor(LockGold)
-                    .Padding(FMargin(1.5f))
-                    [
-                        SNew(SBorder)
-                        .BorderImage(LockWhiteBrush())
-                        .BorderBackgroundColor(LockCardInk)
-                        .Padding(FMargin(16.f, 8.f))
-                        [
-                            SNew(SVerticalBox)
-                            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 0, 0, 5)
-                            [
-                                SNew(STextBlock)
-                                .Font(LockFont(14, true, 30))
-                                .ColorAndOpacity(LockGold)
-                                .Text_Lambda([this]
-                                {
-                                    return FText::FromString(FString::Printf(TEXT("JAILBREAK BOOST!   %.1fs   (BONK IMMUNE)"), GraceRemaining));
-                                })
-                            ]
-                            + SVerticalBox::Slot().AutoHeight()
-                            [
-                                SNew(SBox)
-                                .WidthOverride(240.f)
-                                .HeightOverride(4.f)
-                                [
-                                    SNew(SOverlay)
-                                    + SOverlay::Slot()
-                                    [
-                                        SNew(SBorder).BorderImage(LockWhiteBrush()).BorderBackgroundColor(LockSlotDim)
-                                    ]
-                                    + SOverlay::Slot()
-                                    [
-                                        SNew(SHorizontalBox)
-                                        + SHorizontalBox::Slot()
-                                        .FillWidth(TAttribute<float>::CreateLambda([this]
-                                        {
-                                            return FMath::Clamp(GraceRemaining / HousePlaypenTiming::JailbreakGrace, 0.0001f, 1.f);
-                                        }))
-                                        [
-                                            SNew(SBorder).BorderImage(LockWhiteBrush()).BorderBackgroundColor(LockGold)
-                                        ]
-                                        + SHorizontalBox::Slot()
-                                        .FillWidth(TAttribute<float>::CreateLambda([this]
-                                        {
-                                            return FMath::Max(0.0001f, 1.f - FMath::Clamp(GraceRemaining / HousePlaypenTiming::JailbreakGrace, 0.f, 1.f));
-                                        }))
-                                        [SNew(SSpacer)]
-                                    ]
-                                ]
-                            ]
-                        ]
-                    ]
-                ]
-            ]
-        ]
+        ]]
     ];
 }
 
@@ -705,12 +413,9 @@ void SHouseLullabyLockWidget::Tick(const FGeometry& AllottedGeometry, const doub
         return;
     }
 
-    bKeyOneDown = PC->IsInputKeyDown(EKeys::One);
-    bKeyTwoDown = PC->IsInputKeyDown(EKeys::Two);
-    bKeyThreeDown = PC->IsInputKeyDown(EKeys::Three);
-    bKeyEDown = PC->IsInputKeyDown(EKeys::E);
-    bKeyEscDown = PC->IsInputKeyDown(EKeys::Escape);
-    bKeyVDown = PC->IsInputKeyDown(EKeys::V);
+    bKeyOneDown = HouseKeys::IsDown(*PC, EHouseAction::Note1);
+    bKeyTwoDown = HouseKeys::IsDown(*PC, EHouseAction::Note2);
+    bKeyThreeDown = HouseKeys::IsDown(*PC, EHouseAction::Note3);
 
     const double LocalNow = World->GetTimeSeconds();
     const bool bCaged = Hider->Detention == EHouseDetention::Caged;
@@ -718,33 +423,44 @@ void SHouseLullabyLockWidget::Tick(const FGeometry& AllottedGeometry, const doub
     {
         return;
     }
+    if (const AHousePlayerState* Player = Hider->GetPlayerState<AHousePlayerState>(); bCaged && Player && Player->SwitchesSidesAt > 0.0)
+    {
+        // Tattletale: nobody is coming.
+        return;
+    }
 
+    // The way in is a key prompt like any other: see SHouseControlsHudWidget. A captive only hears of it when somebody is at the lock.
     const AHouseHUD::FPlaypenPrompt& Playpen = HUD->GetPlaypenPrompt(*Hider);
     const AHouseCage* Cage = Playpen.Cage.Get();
-    if (Cage && (bCaged || Playpen.bSolving || Playpen.PrisonerCount > 0))
+    if (!Cage || (!bCaged && !Playpen.bSolving))
     {
-        Mode = bCaged ? EDisplayMode::Detained : (Playpen.bSolving ? EDisplayMode::Solver : EDisplayMode::Prompt);
-        Visual = Cage->LockVisual(LocalNow);
-        Sequence = Cage->GetLockData().Sequence;
-        PrisonerCount = Playpen.PrisonerCount;
-        const AHouseHider* Rescuer = Playpen.bSolving ? nullptr : Cage->GetLockData().ActiveRescuer.Get();
-        const APlayerState* PS = Rescuer ? Rescuer->GetPlayerState() : nullptr;
-        RescuerName = PS ? PS->GetPlayerName() : FString();
         return;
     }
-    if (bCaged)
+    Visual = Cage->LockVisual(LocalNow);
+    if (bCaged && (Visual.State == EPlaypenLockState::Idle || HUD->IsPauseOpen()))
     {
-        Mode = EDisplayMode::Detained;
-        Visual = {};
-        PrisonerCount = 0;
-        Sequence.Reset();
-        RescuerName.Reset();
         return;
     }
+    Mode = bCaged ? EDisplayMode::Detained : EDisplayMode::Solver;
+    Sequence = Cage->GetLockData().Sequence;
+    UpdateStatusLine();
+}
 
-    if (Hider->HasJailbreakGrace())
+void SHouseLullabyLockWidget::UpdateStatusLine()
+{
+    const bool bJammed = Visual.State == EPlaypenLockState::CooldownPenalty;
+    // Whole tenths while it is jammed, whole seconds while notes are due, and nothing otherwise.
+    const int32 Countdown = bJammed ? FMath::CeilToInt32(Visual.TimeRemaining * 10.f)
+        : Mode == EDisplayMode::Solver && Visual.State == EPlaypenLockState::AwaitingInput ? FMath::CeilToInt32(Visual.TimeRemaining) : 0;
+    const FStatusKey Key{Mode, Visual.State, Countdown};
+    if (Key == StatusKey)
     {
-        Mode = EDisplayMode::Grace;
-        GraceRemaining = Hider->GetJailbreakGraceRemaining();
+        return;
     }
+    StatusKey = Key;
+    StatusLine = FText::FromString(bJammed ? FString::Printf(TEXT("JAMMED %.1fs"), Countdown / 10.f)
+        : Visual.State == EPlaypenLockState::UnlockedBurst ? FString(TEXT("JAILBREAK!"))
+        : Mode == EDisplayMode::Detained ? FString(TEXT("RESCUE IN PROGRESS!"))
+        : Visual.State == EPlaypenLockState::ShowingCues ? FString(TEXT("WATCH..."))
+        : FString::Printf(TEXT("REPEAT! %ds"), Countdown));
 }

@@ -8,7 +8,10 @@
 class AHouseGameState;
 class AHouseHider;
 class AHouseSeeker;
+class APostProcessVolume;
+class UExponentialHeightFogComponent;
 class ULightComponentBase;
+class UMaterialParameterCollection;
 
 namespace HouseRooms
 {
@@ -16,9 +19,17 @@ namespace HouseRooms
     {
         const TCHAR* Name;
         FVector Center;
+        FBox2D Plan = FBox2D(ForceInit);
     };
+    TArray<FRoom> GetAll();
     /** The room a place is in, by floor plan; the nearest one for closets and wall vents just outside a room. */
     FRoom Find(const FVector& Location);
+    /** The space the lamps of each room light, in the order of GetAll. The great room and the stairs reach past the first floor. */
+    TArray<FBox> GetSpaces();
+    /** The number in GetAll of the room whose space this is in, or INDEX_NONE. */
+    int32 FindIndex(const FVector& Place);
+    /** On a level light that no wall switch turns off: daylight, the TV and the boiler. */
+    inline const FName AlwaysLitTag(TEXT("AlwaysLit"));
 }
 
 /** Something an event puts out for a kid to use with E. */
@@ -30,15 +41,55 @@ class AHouseEventPickup : public AHouseMischiefActor
 public:
     virtual FVector GetInteractPoint() const { return GetActorLocation() + FVector(0.f, 0.f, 45.f); }
     virtual bool IsAvailable() const { return !IsActorBeingDestroyed(); }
+    virtual bool IsUsableBy(const AHouseHider& Kid) const { return IsAvailable(); }
+    /** Close enough and in plain sight. Slack is the extra reach the server allows a moving player. */
+    virtual bool IsInReach(const AHouseCharacter& Body, float Slack, double& OutDistanceSq) const;
     virtual const TCHAR* GetKidPrompt() const { return TEXT(""); }
     /** Marked on everyone's screen. */
     virtual bool ShowsWaypoint() const { return true; }
+    /** E goes to this rather than to a hiding spot, even to a closer one. */
+    virtual bool BeatsSpots() const { return false; }
     /** Server. */
     virtual bool UseByKid(AHouseHider& Kid) { return false; }
 
 protected:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+};
+
+/** Something a kid holds E at. Letting go, wandering off or being bonked starts it over. */
+UCLASS(Abstract)
+class AHouseHeldPickup : public AHouseEventPickup
+{
+    GENERATED_BODY()
+
+public:
+    virtual void Tick(float DeltaSeconds) override;
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+    virtual bool IsAvailable() const override { return !Holder && Super::IsAvailable(); }
+    /** Server: the kid starts. It goes on until LetGo, or until it is done. With no time to hold it is done at once. */
+    virtual bool UseByKid(AHouseHider& Kid) override;
+    virtual float GetHoldSeconds() const { return 0.f; }
+
+    /** Server: the kid released E. */
+    static void LetGo(const AHouseHider& Kid);
+    /** What this kid has their hands on, on any machine. */
+    static AHouseHeldPickup* FindHeldBy(const AHouseHider& Kid);
+    AHouseHider* GetHolder() const { return Holder; }
+    /** 0 to 1 while somebody is at it. */
+    float GetProgress() const;
+
+protected:
+    /** Server. May destroy this. */
+    virtual void FinishHold(AHouseHider& Kid) {}
+    void StopHolding();
+
+private:
+    UPROPERTY(Replicated)
+    TObjectPtr<AHouseHider> Holder;
+
+    UPROPERTY(Replicated)
+    double HeldSince = 0.0;
 };
 
 /** One Sugar Rush candy. */
@@ -50,7 +101,7 @@ class AHouseSugarCandy : public AHouseEventPickup
 public:
     AHouseSugarCandy();
     virtual void Tick(float DeltaSeconds) override;
-    virtual const TCHAR* GetKidPrompt() const override { return TEXT("EAT CANDY"); }
+    virtual const TCHAR* GetKidPrompt() const override { return TEXT("Eat"); }
     virtual bool UseByKid(AHouseHider& Kid) override;
 
 protected:
@@ -106,7 +157,7 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
     virtual FVector GetInteractPoint() const override { return GetActorLocation() + FVector(0.f, 0.f, 92.f); }
     virtual bool IsAvailable() const override { return !bAnswered && Super::IsAvailable(); }
-    virtual const TCHAR* GetKidPrompt() const override { return TEXT("PRANK HANG UP"); }
+    virtual const TCHAR* GetKidPrompt() const override { return TEXT("Unplug"); }
     virtual bool UseByKid(AHouseHider& Kid) override;
     /** Server: tells Mom which room the nearest free kid is in. */
     bool AnswerAsMom(AHouseSeeker& Mom);
@@ -137,20 +188,10 @@ private:
     TObjectPtr<USoundBase> RingSound;
 };
 
-/** What the banner on screen should say right now. */
-struct FHouseChaosBanner
-{
-    FString Title;
-    FString Subtitle;
-    FLinearColor Accent = FLinearColor::White;
-    float Age = 0.f;
-    float Length = 1.f;
-};
-
 /**
  * The House Chaos director. It lives on the game state: the server schedules one random event per round and the
  * final-45-seconds Bedtime Overdrive, and replicates a single small state. Everything players see and hear (lights,
- * flashlight, glow, music, banners) is worked out from that state and the server clock on each machine, so it always
+ * flashlight, glow, music) is worked out from that state and the server clock on each machine, so it always
  * agrees and always switches itself off when the Hunt ends, however it ends.
  */
 UCLASS()
@@ -193,11 +234,17 @@ public:
     bool IsOverdrive() const;
     /** Seconds on the Hunt clock when this round's event is due, or 0 for none or already done. */
     float GetScheduledSecondsLeft() const { return EventAtSecondsLeft; }
+    /** The power is out, for an event or for good by the house rules. */
+    bool IsBlackout() const { return IsLightsOut() || IsEventActive(EHouseChaosEvent::PowerOutage); }
     /** 0 is fully lit and 1 is the blackout, with the flicker in between. Already includes the round being over. */
     float GetDarkness() const;
     /** How dark this machine's lights actually are. */
     float GetAppliedDarkness() const { return AppliedDarkness; }
-    bool GetBanner(FHouseChaosBanner& OutBanner, bool bMom) const;
+    /** Midnight Snack Run is played at night: 1, and a little less as the sun comes up. */
+    float GetNight() const;
+    float GetAppliedNight() const { return AppliedNight; }
+    /** The wall switches have changed. */
+    void RefreshLamps();
     static const TCHAR* GetTitle(EHouseChaosEvent Event);
     static FLinearColor GetAccent(EHouseChaosEvent Event);
 
@@ -208,14 +255,21 @@ private:
         float Intensity = 0.f;
         /** How much of it is left in a blackout. */
         float Floor = 0.f;
+        /** And how much of it at night. */
+        float NightFloor = 1.f;
+        /** Whose wall switch it hangs on, or INDEX_NONE. */
+        int32 Room = INDEX_NONE;
     };
 
     AHouseGameState* GameState() const;
     double ServerNow() const;
     bool IsHunting() const;
+    /** The house rules keep the lights off, from the moment the kids run in until the round is over. */
+    bool IsLightsOut() const;
     void UpdateDirector();
     void UpdatePresentation();
-    void ApplyDarkness(float Darkness);
+    /** Every lamp in the house and the light from outside, from how dark an outage makes it, which rooms are switched off and how late it is. */
+    void ApplyLamps(float Darkness, uint32 RoomMask, float Night);
     void SyncLoop(TObjectPtr<UAudioComponent>& Loop, USoundBase* Sound, bool bPlay, float Volume, float Pitch);
     void PlayOnce(USoundBase* Sound, float Volume = 1.f) const;
     EHouseChaosEvent DrawEvent();
@@ -240,6 +294,9 @@ private:
     TObjectPtr<USoundBase> ToyBoxMusic;
     UPROPERTY()
     TObjectPtr<USoundBase> ChaseMusic;
+    /** Its "Power" is how brightly every bulb, tube and lampshade of the house glows. */
+    UPROPERTY()
+    TObjectPtr<UMaterialParameterCollection> Mains;
 
     UPROPERTY(Transient)
     TObjectPtr<UAudioComponent> ToyBoxAudio;
@@ -255,8 +312,19 @@ private:
     bool bCandyOut = false;
 
     TArray<FDimmedLight> DimmedLights;
+    TWeakObjectPtr<UExponentialHeightFogComponent> Haze;
+    FLinearColor HazeColor = FLinearColor::Black;
+    /** The house's own grade. It hurries bounced light along while the lamps change: too dear for a whole round. */
+    TWeakObjectPtr<APostProcessVolume> Grade;
+    double LampsChangedAt = 0.0;
     float AppliedDarkness = 0.f;
+    float AppliedNight = 0.f;
+    /** Of the sun, in kelvin. The moon is much bluer. */
+    float SunTemperature = 0.f;
+    FLinearColor SkyColor = FLinearColor::White;
+    uint32 AppliedRooms = MAX_uint32;
     double HeardEventAt = 0.0;
+    double HeardLightsOutAt = 0.0;
     double HeardOverdriveAt = 0.0;
     double HeardPowerUpFor = 0.0;
 };
